@@ -1,8 +1,9 @@
 # Proposed amendments for Rex
 
-For owner review. The [current Constitution](../CONSTITUTION.md) remains in force.
-Adopt these changes in a dedicated owner-reviewed PR before product implementation.
-Keep §§4, 6, 8, 10–12 and the remaining guarantees intact.
+This is the original [Rex proposal](https://github.com/TimmyMC/PlanBan/pull/192).
+The [Constitution](../CONSTITUTION.md) on protected trunk is authoritative.
+Only an owner-reviewed amendment can change it. The proposal leaves §§4, 6,
+8, 10–12 and the remaining guarantees intact.
 
 ## Replace §1 with Human-directed execution
 
