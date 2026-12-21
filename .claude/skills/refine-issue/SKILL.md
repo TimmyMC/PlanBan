@@ -1,4 +1,15 @@
+---
+name: refine-issue
+description: Refine a Clabby GitHub issue with the operator, validate its metadata and stop before human authorization.
+disable-model-invocation: true
+---
+
 # Skill: refine-issue
+
+Read [tracker conventions](../../../docs/agents/issue-tracker.md) and
+[label roles](../../../docs/agents/triage-labels.md) first. Use this procedure
+for an explicitly requested local refinement. Draft only unless GitHub edits
+are authorized. A planning skill may propose a brief without changing GitHub.
 
 Pick the next unrefined issue and grill the user with clarifying questions
 until the issue is ready to hand to an agent. The final rewrite must contain zero
@@ -6,7 +17,10 @@ alternatives or open decisions — just the minimal, focused, final description.
 
 ## 1. Fetch the issue
 
-Run `.claude/skills/refine-issue/pick-issue.sh` to get the issue. The caller cannot see
+For a supplied number, fetch that issue. Otherwise run
+`.claude/skills/refine-issue/pick-issue.sh`. Stop if no issue is found.
+For either path, confirm the issue is open and its only status is
+`status:unrefined`. Read all comments before evaluating. The caller cannot see
 the script's output, so **immediately announce which issue was picked** — lead with
 `#<N> — <title>` plus a one-clause note on what it is — before any evaluation or questions.
 
@@ -30,16 +44,16 @@ alternatives just to have something to say; only raise one if it is genuinely be
 
 - **Already handled / redundant →** close it instead of refining:
   `gh issue close <N> --reason "not planned" --comment "<why, + where the work now lives>"`.
-- **Too broad → split.** Scope this issue down, and `gh issue create` the carved-out
-  sibling(s) with a full label set (§5) and a `Depends on #<N>` / `Follow-ups: #<M>` link
-  in both bodies. A sibling that still needs grilling gets `status:unrefined`.
+- **Too broad → split.** Draft each sibling with the metadata from §5.
+  Follow the tracker guide for publication, parent links and blockers.
+  Start every new sibling at `status:unrefined`.
 - **Too narrow →** fold the missing case in, or note the related issue it pairs with.
 
 ## 3. Grill the user
 
-Don't ask what you can answer yourself by reading the code — only escalate genuine
-decisions. Batch related questions in one `AskUserQuestion`; keep drilling until every
-ambiguity is gone:
+Use the plugin's `grilling` skill when available. For design decisions consult
+the shared glossary. With or without the plugin, read the
+code first and ask only about unresolved decisions. Cover these questions:
 
 - What exact behavior changes? (inputs → outputs, or acceptance criteria)
 - Which files / modules are in scope?
@@ -65,11 +79,11 @@ An issue is **not refined** until it carries all four: exactly one `priority:*`,
 `complexity:*`, at least one `area:*`, and one `type:*` label.
 
 **`priority:` and `complexity:` — suggest, then confirm.** Propose a value for each
-(with a one-line rationale) and **confirm with the user** via `AskUserQuestion` before
+(with a one-line rationale) and **confirm with the user** before
 applying — don't set them silently. If the issue already has one, still surface your
 suggestion and confirm it's still right.
 
-- `priority:` — `low` (nice-to-have), `medium` (normal queue), `high` (next cycle).
+- `priority:` — `low` (nice-to-have), `medium` (normal queue), `high` (next cycle), `critical` (crash or data loss).
 - `complexity:` — `haiku` (one-shot, self-contained), `sonnet` (multi-file / needs
   iteration), `opus` (large; multi-session, needs a plan first), `manual-only` (needs
   human action in an external system), `mythos` (foundational; needs a human
@@ -79,7 +93,10 @@ suggestion and confirm it's still right.
 touches and its nature; pick them yourself. Run `gh label list` if unsure which
 `area:*`/`type:*` values exist.
 
-Apply the labels (replacing any stale one). **Never put the same label in both
+In draft mode, return the proposed body, labels and dependencies here and stop.
+For authorized edits, fetch the current issue again. Stop if its state, body or
+labels changed during refinement. Apply only the label differences.
+**Never put the same label in both
 `--remove-label` and `--add-label` in one call — they cancel and the label ends up
 unset.**
 
@@ -98,19 +115,32 @@ escaping:
 gh issue edit <N> --body-file - <<'EOF'
 <final body>
 EOF
-gh issue edit <N> --remove-label "status:unrefined" --add-label "status:refined"
 ```
 
 Never apply `status:ready` — that's the human's go decision, not the refiner's.
 
-**Verify before you're done** — fail loudly if any required class is missing (this catches
-a cancelled label or a typo'd name):
+Re-read the issue and check the saved body and dependency links. Replace
+`<N>` with the issue number. Run the following in Bash. Stop on any failure
+and report it. Only proceed from a single unrefined status.
 
 ```bash
-gh issue view <N> --json labels --jq '[.labels[].name] as $l
-  | {priority: ($l|map(select(startswith("priority:")))|length==1),
-     complexity:($l|map(select(startswith("complexity:")))|length==1),
-     area:     ($l|map(select(startswith("area:")))|length>=1),
-     type:     ($l|map(select(startswith("type:")))|length==1),
-     refined:  ($l|contains(["status:refined"]))}'
+(
+  set -euo pipefail
+  issue='<N>'
+  [[ $issue =~ ^[1-9][0-9]*$ ]] || exit 1
+  check_issue() {
+    result=$(gh issue view "$issue" --json state,labels --jq '
+      def names($prefix): [.labels[].name | select(startswith($prefix))];
+      select(.state == "OPEN" and
+        (names("priority:") | length == 1) and
+        (names("complexity:") | length == 1) and
+        (names("area:") | length >= 1) and
+        (names("type:") | length == 1))
+      | names("status:") | join(",")')
+    test "$result" = "$1"
+  }
+  check_issue status:unrefined
+  gh issue edit "$issue" --remove-label status:unrefined --add-label status:refined
+  check_issue status:refined
+)
 ```

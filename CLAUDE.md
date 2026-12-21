@@ -10,6 +10,23 @@ explicitly **not** an autonomous agent runner: it enforces the workflow; the hum
 decides. Read [`CONSTITUTION.md`](docs/CONSTITUTION.md) first — its articles
 govern every change. If a change violates an article, the change is wrong.
 
+## Agent skills
+
+### Issue tracker
+
+For local planning with Matt Pocock's skills, read [GitHub conventions](docs/agents/issue-tracker.md)
+before triage, specs or tickets. Draft locally by default. Keep implementation, review
+and merge in Clabby's existing pipeline. CI requires no plugin.
+
+### Triage labels
+
+Use [Clabby's role mapping](docs/agents/triage-labels.md). A complete brief can reach
+`status:refined` only after validation. Only a human authorizes new work with `status:ready`.
+
+### Domain docs
+
+Use the [single glossary](GLOSSARY.md) and [domain guidance](docs/agents/domain.md).
+
 ## Commands (run from the repo root)
 
 ```sh
