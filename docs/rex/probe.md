@@ -14,7 +14,22 @@ No live agent permissions were requested or answered.
 | Observe real permission requests and completion per harness | Pending | Pending |
 | Reclaim the test resources | Clean worktrees and empty sessions removed | Pending |
 
-## Reproduce the transport checks
+## Run the isolated smoke test
+
+From the repository root on the same machine as the Rex server, run
+`cargo run -p clabby --example rex_probe`. The [Rust example](../../crates/cli/examples/rex_probe.rs)
+creates a new session with two self-exiting timers. In about 12 seconds it
+checks the synthetic permission record, focus and disappearance of the target
+while its namesake is still present. It removes the session after verifying
+there are no blocks left. Leave the temporary session untouched during the run.
+If interrupted, inspect the printed session ID before cleaning up.
+
+The test uses the same executable for the timers and requires no agent
+credentials. It keeps IDs in memory. Use the manual procedure below for
+cross-process recovery. Run `cargo test -p clabby --example rex_probe` to
+check ID matching without a Rex server.
+
+## Reproduce the transport checks manually
 
 1. Use a disposable session. Run `rex new clabby-probe --json --shell=none -- node -e "setTimeout(()=>{},120000)"`.
    Save the returned full session ID as `S`. Substitute the IDs below literally.

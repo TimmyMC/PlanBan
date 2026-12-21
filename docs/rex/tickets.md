@@ -1,9 +1,20 @@
 # Rex dogfooding milestone
 
-Draft parent for GitHub, labeled `roadmap`. Each numbered heading is a child
-issue. Numbers below are local references. Translate them into native GitHub
-blockers when publishing. Start children at `status:unrefined`. Priority and
-complexity below are proposals for human confirmation. None grants authorization.
+[Roadmap #194](https://github.com/TimmyMC/PlanBan/issues/194) tracks this milestone.
+The numbers in the dependency descriptions refer to the sections below.
+Use GitHub for current status and blockers. Priority and complexity below
+are proposals for human confirmation. None grants authorization.
+
+| Section | GitHub issue |
+| --- | --- |
+| 1 | [#195 Rex transport](https://github.com/TimmyMC/PlanBan/issues/195) |
+| 2 | [#196 Read-only GitHub board](https://github.com/TimmyMC/PlanBan/issues/196) |
+| 3 | [#197 Ratatui board](https://github.com/TimmyMC/PlanBan/issues/197) |
+| 4 | [#198 Managed worktree](https://github.com/TimmyMC/PlanBan/issues/198) |
+| 5 | [#199 Agent attention](https://github.com/TimmyMC/PlanBan/issues/199) |
+| 6 | [#200 Workflow recovery](https://github.com/TimmyMC/PlanBan/issues/200) |
+| 7 | [#201 PR verification](https://github.com/TimmyMC/PlanBan/issues/201) |
+| 8 | [#202 Mandatory cleanup](https://github.com/TimmyMC/PlanBan/issues/202) |
 
 The [product spec](README.md) defines the common boundaries. Start with a
 disposable spike. Require owner acceptance of the [policy changes](constitution-proposal.md)

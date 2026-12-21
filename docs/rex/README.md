@@ -6,7 +6,7 @@ Use that workflow to build tickets 5–8. Continue using the existing PR checks
 and human authorization during the pilot.
 
 Read the [proposed Constitution changes](constitution-proposal.md), the
-[eight ticket drafts](tickets.md) and the [backlog decisions](backlog.md).
+[eight milestone tickets](tickets.md) and the [backlog decisions](backlog.md).
 The [current Constitution](../CONSTITUTION.md) governs until amended.
 
 ## What the operator sees
