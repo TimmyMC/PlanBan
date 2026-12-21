@@ -1,0 +1,33 @@
+# Read-only dogfooding profile. The offline GitHub demo remains in ../github.
+[project]
+name = "Clabby / PlanBan"
+db_path = ".clabby/github.db"
+worktrees_dir = ".clabby/worktrees"
+
+[tracker]
+fetch = "node fetch.mjs"
+
+[tracker.map]
+items = "$"
+key = "key"
+summary = "title"
+status = "status"
+url = "url"
+labels = "labels"
+
+[[states]]
+name = "unclassified"
+[[states]]
+name = "unrefined"
+[[states]]
+name = "needs-decision"
+[[states]]
+name = "refined"
+[[states]]
+name = "ready"
+[[states]]
+name = "in-progress"
+[[states]]
+name = "blocked"
+[[states]]
+name = "deferred"
