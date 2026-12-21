@@ -74,3 +74,9 @@ The empty Rex sessions persisted after their commands ended. Both test sessions
 and worktrees were removed after checking ownership, emptiness and Git state.
 This tests the integration mechanism. Ticket 1 still requires live harness
 signals, failure cases and macOS verification before a frontend cutover.
+
+See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
+checks. The [live GitHub example](../examples/github-live/README.md) runs
+independently of Rex. Its first verified sync matched 21 workflow issues out
+of 49 open items and reported five native blocking links. The 28 excluded
+items included the 27 weekly digests and roadmap-only issue #106.
