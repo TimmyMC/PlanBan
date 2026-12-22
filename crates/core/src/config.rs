@@ -31,6 +31,10 @@ pub struct Config {
     #[serde(default)]
     pub hooks: HooksConfig,
 
+    /// How to start an agent on an issue in its own workspace. Off when absent.
+    #[serde(default)]
+    pub start: Option<StartConfig>,
+
     /// Absolute path of the config file's directory. Filled in by [`Config::load`];
     /// not part of the TOML. Relative paths in config resolve against this.
     #[serde(skip)]
@@ -103,6 +107,36 @@ pub struct AgentConfig {
     pub cwd: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+}
+
+/// Managed starts. Command templates see `key`, `branch` and `worktree_path`;
+/// issue text is deliberately not available to them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartConfig {
+    /// Status an issue must have in the tracker to be started.
+    pub from: String,
+    /// Status pushed to the tracker to claim it.
+    pub claim: String,
+    /// Eligibility check. Any non-zero exit refuses the start.
+    pub check: String,
+    /// Commit or ref new branches start from.
+    pub base: String,
+    /// Optional command that updates `base` first.
+    #[serde(default)]
+    pub refresh: Option<String>,
+    /// Branch name template.
+    pub branch: String,
+    /// Default entry of `launch`.
+    pub agent: String,
+    /// Interactive agents by name, as argument-list templates run without a shell.
+    pub launch: HashMap<String, Vec<String>>,
+    /// Exits zero once the commit `head` has been delivered.
+    #[serde(default)]
+    pub delivered: Option<String>,
+    /// Ignored directories or files that may be deleted with a workspace.
+    #[serde(default)]
+    pub disposable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,6 +247,12 @@ impl Config {
     /// Absolute path to the SQLite database file.
     pub fn db_file(&self) -> PathBuf {
         self.resolve_path(&self.project.db_path)
+    }
+
+    /// Directory for new worktrees.
+    pub fn worktrees_dir(&self) -> PathBuf {
+        let dir = self.project.worktrees_dir.as_deref();
+        self.resolve_path(dir.unwrap_or("../clabby-worktrees"))
     }
 
     /// Repo the worktrees come from (defaults to the config directory).

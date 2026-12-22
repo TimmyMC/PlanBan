@@ -280,6 +280,73 @@ pub struct StepRun {
     pub created_at: DateTime<Utc>,
 }
 
+// ---- Managed starts ---------------------------------------------------------
+
+/// The last step of a managed start known to have completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    /// Saved locally; the tracker may or may not have received the claim.
+    Claiming,
+    /// The tracker accepted the claim; the worktree may exist.
+    Claimed,
+    /// The worktree exists; an agent terminal may exist.
+    Launching,
+    /// The agent terminal is recorded.
+    Active,
+    /// Workspace removed; the issue can be started again.
+    Released,
+}
+
+impl RunState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunState::Claiming => "claiming",
+            RunState::Claimed => "claimed",
+            RunState::Launching => "launching",
+            RunState::Active => "active",
+            RunState::Released => "released",
+        }
+    }
+}
+
+impl std::str::FromStr for RunState {
+    type Err = crate::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "claiming" => RunState::Claiming,
+            "claimed" => RunState::Claimed,
+            "launching" => RunState::Launching,
+            "active" => RunState::Active,
+            "released" => RunState::Released,
+            other => return Err(crate::Error::other(format!("unknown run state: {other}"))),
+        })
+    }
+}
+
+/// One managed start of an issue: its claim, workspace and agent terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: i64,
+    pub issue_key: String,
+    pub agent: String,
+    pub state: RunState,
+    pub branch: String,
+    pub worktree_path: String,
+    /// Where the agent runs. Written and read only by the driver.
+    pub terminal: Option<String>,
+    pub session_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Run {
+    /// Name for the agent's terminal, unique within a project database.
+    pub fn label(&self) -> String {
+        format!("{} #{}", self.issue_key, self.id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +391,14 @@ mod tests {
             assert_eq!(s.as_str().parse::<StepStatus>().unwrap(), s);
         }
         assert!("x".parse::<StepStatus>().is_err());
+    }
+
+    #[test]
+    fn run_state_roundtrips() {
+        use RunState::{Active, Claimed, Claiming, Launching, Released};
+        for s in [Claiming, Claimed, Launching, Active, Released] {
+            assert_eq!(s.as_str().parse::<RunState>().unwrap(), s);
+        }
+        assert!("x".parse::<RunState>().is_err());
     }
 }
