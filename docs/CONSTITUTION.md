@@ -14,10 +14,12 @@ stays in the loop.
 
 ## Articles
 
-### 1. Human-in-the-loop, never autonomous
-Clabby orchestrates and *enforces*; the human thinks and decides. Agents are
-constrained subprocesses inside guardrails — never the driver. This is the line that
-separates Clabby from autonomous agent runners.
+### 1. Human-directed execution
+The operator sets the goal, permitted actions and escalation boundaries. Clabby
+may execute authorized steps without asking again, including low-risk transitions
+explicitly enabled by project policy. When authority is unclear, stop and ask.
+Surface permission requests to the operator. Never answer on their behalf.
+Agents cannot expand their permissions, approve their own work or waive checks.
 
 ### 2. Determinism over cleverness
 Mandatory workflow steps run exactly and every time. No skipped steps, no "the agent
@@ -25,25 +27,42 @@ usually does it." Failures gate the workflow; overriding a gate is an explicit a
 that records a reason — for debugging and operational clarity ("why was this bypassed?"),
 not as a regulatory compliance trail. Logging exists to be useful, not to certify.
 
+Persist step attempts, evidence and outcomes. Verify completion independently
+where an objective check exists. An agent's message or silence cannot satisfy
+a mandatory gate. Reconcile uncertain effects before retrying. Bound retries
+and surface exhaustion. A recorded local override cannot waive GitHub rules.
+
+Always reconcile cleanup of managed resources at completion, abandonment and
+restart. Automatically release only resources verified safe to remove. Preserve
+unsafe workspaces, show why and retry when safe. Never discard work or terminate
+an unverified process to complete cleanup.
+
 ### 3. Overview first
 The primary job is situational awareness across many concurrent work streams. If a
 feature doesn't help you understand or control what's in flight, it's secondary.
+Show workflow progress and requests for attention together. Tracker status,
+workflow position and agent activity are separate facts. Cached data is
+read-only when the tracker is unavailable.
 
 ### 4. The issue tracker is the source of truth
 Clabby mirrors and may write, but never silently diverges. Conflicts are surfaced and
 reconciled transparently; on conflict, the tracker wins and the divergence is flagged.
 
-### 5. Harness- and tool-agnostic
-Every external action (agent CLI, issue tracker, VCS host, git) is a configurable
-command template. No vendor or agent is hardcoded. Config and hooks are first-class
-and editable without code changes.
+### 5. Explicit integrations, configurable agents
+Rex is the interactive terminal. Target Apple Silicon macOS first and Windows 11
+second. Support Git, GitHub hosting and GitHub Issues or Jira. Keep agent
+harnesses, roles, prompt templates, external commands and hooks configurable
+without changing engine code. Headless CLI tasks independent of Rex must work
+without a running Rex server.
 
 ### 6. Local-first, single-user
 Runs on your machine; your data stays local. No cloud dependency, no telemetry.
 
 ### 7. Core stays UI-free
-The engine is a library with no UI/Tauri dependency. CLI, cron, and GUI are thin,
-interchangeable drivers over one engine — so behavior never diverges by entry point.
+The CLI, scheduler, desktop and terminal interfaces use the same Rust engine
+and enforce the same workflow rules. Ratatui renders the terminal board. Rex
+owns interactive processes, windows and panes. Lua handles Rex integration.
+Keep UI and Rex dependencies outside the engine.
 
 ### 8. Rapid feedback loops are a feature
 The system must be verifiable in seconds, headless, without the GUI. Slow or GUI-only
@@ -69,6 +88,12 @@ strategy is layered:
   Playwright tests covering the user *flows* — not just rendering — are how frontend
   correctness is asserted. A coverage gate fails the build if an `api` seam method or a listed
   UX flow has no tagged e2e test (see `docs/testing.md`).
+- **Terminal UI.** Cover supported flows with headless interaction tests,
+  including keyboard focus, attention, recovery and failed gates. Maintain a
+  machine-checked flow registry and platform smoke tests. Keep the existing
+  frontend gates while React/Tauri ships. Before removing that stack, map each
+  supported behavior to a passing replacement test or an explicitly approved
+  retirement. Changes to gates and protected files require owner review.
 
 Tests run on every commit; the trunk stays green (§12).
 
