@@ -1,13 +1,14 @@
 # Rex feasibility checks
 
 Tested on Windows on 2026-12-22 with Rex 1.1.0-preview.1 (API 57), Codex CLI
-0.179.0 and Claude Code 2.1.355. No permission request was approved by the
-operator or the test. The Apple Silicon macOS run is pending: no host was available.
+0.179.0 and Claude Code 2.1.355. Rows citing 2.1.223 come from an earlier run
+that day. Neither the operator nor the test approved a permission request, but
+Codex approved one itself, as described below. The Apple Silicon macOS run is pending: no host was available.
 
 | Check | Windows | Apple Silicon macOS |
 | --- | --- | --- |
 | Launch Codex and Claude from Rust in separate worktrees | Passed on Claude Code 2.1.223; see the [issue evidence](https://github.com/TimmyMC/PlanBan/issues/195) | Pending |
-| Focus the saved pane among windows all named `probe` | Correct window and block verified | Pending |
+| Read and focus the saved pane from a fresh process, all windows named `probe` | Correct window and block verified | Pending |
 | Detect a synthetic permission request | Reported blocked with permission kind | Pending |
 | Read a quiet timer block | Empty records, activity unknown | Pending |
 | Focus a missing block while namesakes remain | Exit 3, not found, focus unchanged | Pending |
@@ -15,6 +16,7 @@ operator or the test. The Apple Silicon macOS run is pending: no host was availa
 | Claude tool permission request | `claude-code`, blocked, permission | Pending |
 | Cancel the request | Both changed to idle, no kind | Pending |
 | Quit after cancellation | Both exited 0, then the block was missing | Pending |
+| Cancel the Claude workspace trust prompt | `rex wait` exited 1 on Claude Code 2.1.223 | Pending |
 | Headless completion | Both printed `PROBE_OK` and exited 0, records empty | Pending |
 | Reclaim the test resources | Clean worktrees and empty sessions removed | Pending |
 
@@ -23,7 +25,7 @@ operator or the test. The Apple Silicon macOS run is pending: no host was availa
 | Signal | Codex | Claude |
 | --- | --- | --- |
 | Tool permission, idle | Native | Native |
-| Turn done | Native, `done` observed | Not tested |
+| Turn done | Native, `done` observed after the self-approved request | Not tested |
 | Workspace trust prompt | Not tested | Unavailable on 2.1.223, activity unknown |
 | Process exit | `rex wait` | `rex wait` |
 
@@ -35,6 +37,7 @@ still reported the request with user settings, including the Rex hooks, excluded
 - **A Codex request may never reach the operator.** With
   `approvals_reviewer = "auto_review"` in the user's Codex configuration, Codex
   approved its own request and wrote the file. Only `done` was observed afterwards.
+  The file was deleted before removing the worktree.
 - **One Ctrl+C did not cancel the Claude request.** Escape did.
 
 ## Run the isolated smoke test
@@ -97,6 +100,8 @@ exits nonzero. Record process exit separately with `rex run --wait`.
 1. Create two detached worktrees at the same commit, for example under
    `.claude/worktrees/`. Claude showed no trust prompt there because the
    operator already trusted this repository. Never accept trust for a test.
+   To repeat the launch from Rust, pass the arguments below to
+   `std::process::Command::new("rex")`.
 2. In a disposable session, run each command with `CWD` set to its own worktree.
    `PROMPT` asks for one harmless file written through the approval dialog.
    The Codex override sends the request to the operator for this launch only.
@@ -111,13 +116,20 @@ exits nonzero. Record process exit separately with `rex run --wait`.
    Claude command to exclude user hooks.
 4. Start `rex wait -s S B --json`. Cancel with Escape in Claude or Ctrl+C in
    Codex, and observe again. Never choose an approval option. Quit with Ctrl+C,
-   pressed twice in Claude. Record the exit code.
+   pressed twice in Claude. Record the exit code. Keep one other `probe`
+   window open for the next step.
 5. Run `rex focus -s S B` for the exited block and check that focus is unchanged.
-6. For normal completion, use `rex run --wait --keep-open` with
-   `claude -p "Reply with PROBE_OK."` and `codex exec --sandbox read-only "Reply with PROBE_OK."`.
-7. Close exited panes, then remove the empty session and clean worktrees.
+6. Check normal completion. `--wait` returns the harness exit code directly.
+
+   ```sh
+   rex run -s S --focus=false --json --wait --keep-open --shell=none -c CWD -- claude -p "Reply with PROBE_OK. Do not execute commands or call tools." --permission-mode manual --tools Read
+   rex run -s S --focus=false --json --wait --keep-open --shell=none -c CWD -- codex exec --sandbox read-only "Reply with PROBE_OK. Do not execute commands or call tools."
+   ```
+
+7. Close exited panes, delete any probe file, then remove the empty session and clean worktrees.
 
 ## Remaining evidence
 
 Repeat every check on Apple Silicon macOS, including the synthetic smoke test.
-Missing evidence stays unknown. Keep the existing desktop UI until validated.
+On Windows, the signals marked not tested are still open. Missing evidence
+stays unknown. Keep the existing desktop UI until validated.
