@@ -33,7 +33,8 @@ updates:
     directory: "/src-tauri"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    # Paused with the desktop app (#232); security updates still arrive. Was 5.
+    open-pull-requests-limit: 0
     cooldown:
       semver-major-days: 7
       semver-minor-days: 3
@@ -47,7 +48,8 @@ updates:
     directory: "/ui"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    # Paused with the desktop app (#232); security updates still arrive. Was 5.
+    open-pull-requests-limit: 0
     cooldown:
       semver-major-days: 7
       semver-minor-days: 3

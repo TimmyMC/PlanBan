@@ -81,7 +81,9 @@ block never redirected focus. Both harnesses also exit 0 when quit after a
 cancelled request, so exit status alone never proves success.
 The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195) is
 complete on Windows. The [Apple Silicon macOS checks (#213)](https://github.com/TimmyMC/PlanBan/issues/213)
-are deferred. They do not block the board but are required before a frontend cutover.
+are shelved until a Mac is available. They do not block the board but are required before a
+frontend cutover. The desktop app is paused, not removed
+([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
 
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
 checks. The [live GitHub example](../examples/github-live/README.md) runs

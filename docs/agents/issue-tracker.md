@@ -24,8 +24,9 @@ stop after presenting the draft. Never post comments or edit labels in draft mod
 
 Use the approved non-owner identity and explicit target repository. Never
 give an agent owner credentials. If unavailable, hand the drafts to the operator.
-Opening issues can trigger automation. Use `roadmap` for a tracking-only
-parent. Publish approved work items in dependency order, starting with
+Opening issues can trigger automation. Use `roadmap` without a status for a
+tracking-only parent or a shelved issue. To return a shelved issue, replace
+`roadmap` with `status:unrefined`. Publish approved work items in dependency order, starting with
 `status:unrefined`. Do not send a second refiner if automation has claimed
 the issue. Re-read state and labels before editing. Stop on concurrent changes.
 
