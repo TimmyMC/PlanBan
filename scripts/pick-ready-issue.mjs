@@ -1,4 +1,5 @@
-// Select the next trusted, ready and unblocked issue.
+// Select the next trusted, ready and unblocked issue. Ready means status:ready, or
+// status:refined with an admin's rocket reaction.
 //
 // Usage: node scripts/pick-ready-issue.mjs [NUMBER]
 // Prints "<number>", or nothing when no issue is eligible.
@@ -8,10 +9,12 @@
 // agent. Trusted authors are write collaborators, read live from GitHub.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { APPROVAL_FIELDS, approved } from "../docs/examples/github-live/approved.mjs";
 
 const FIELDS = `number state body createdAt author { login }
   labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
-  blockedBy(first: 100) { nodes { state number url } pageInfo { hasNextPage } }`;
+  blockedBy(first: 100) { nodes { state number url } pageInfo { hasNextPage } }
+  ${APPROVAL_FIELDS}`;
 const PRIORITIES = ["priority:critical", "priority:high", "priority:medium", "priority:low"];
 
 const args = process.argv.slice(2);
@@ -25,10 +28,14 @@ const github = () => {
   const query = (q, ...vars) =>
     JSON.parse(gh("api", "graphql", "-f", `query=${q}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...vars)).data
       .repository;
+  const logins = (permission) =>
+    gh("api", "--paginate", `repos/${repo}/collaborators?permission=${permission}`, "--jq", ".[].login")
+      .split(/\s+/)
+      .filter(Boolean);
   return {
     repo,
-    collaborators: () =>
-      gh("api", "--paginate", `repos/${repo}/collaborators?permission=push`, "--jq", ".[].login").split(/\s+/),
+    collaborators: () => logins("push"),
+    admins: () => logins("admin"),
     issue: (n) =>
       query(
         `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){${FIELDS}}}}`,
@@ -38,9 +45,9 @@ const github = () => {
     ready: () => {
       const { issues } = query(
         `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-          issues(first:100,states:OPEN,labels:["status:ready"]){nodes{${FIELDS}} pageInfo{hasNextPage}}}}`,
+          issues(first:100,states:OPEN,labels:["status:ready","status:refined"]){nodes{${FIELDS}} pageInfo{hasNextPage}}}}`,
       );
-      if (issues.pageInfo.hasNextPage) throw new Error("more than 100 ready issues");
+      if (issues.pageInfo.hasNextPage) throw new Error("more than 100 ready or refined issues");
       return issues.nodes;
     },
   };
@@ -48,12 +55,13 @@ const github = () => {
 const offline = () => ({
   repo: fixture.repo,
   collaborators: () => fixture.collaborators,
+  admins: () => fixture.admins ?? [],
   issue: (n) => {
     const issue = fixture.issues.find((i) => i.number === n);
     if (!issue) throw new Error(`cannot read #${n}`);
     return issue;
   },
-  ready: () => fixture.issues.filter((i) => names(i).includes("status:ready")),
+  ready: () => fixture.issues.filter((i) => names(i).some((n) => ["status:ready", "status:refined"].includes(n))),
 });
 
 const names = (issue) => issue.labels.nodes.map((l) => l.name);
@@ -91,14 +99,15 @@ function openBlockers(source, issue) {
 }
 
 /** Why an issue may not be started, or null when it is eligible. */
-function rejection(source, trusted, issue) {
+function rejection(source, trusted, admins, issue) {
   const labels = names(issue);
   const author = issue.author?.login ?? "ghost";
   if (issue.state !== "OPEN") return "not open.";
   if (issue.labels.pageInfo.hasNextPage) return "incomplete labels.";
   if (!trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
-  if (!labels.includes("status:ready")) return "not status:ready.";
+  if (!labels.includes("status:ready") && !approved(issue, admins))
+    return "not status:ready, and no admin rocket since it was last refined or edited.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);
   return blockers.length ? `blocked by ${blockers.join(", ")}.` : null;
@@ -108,13 +117,14 @@ try {
   const [target] = args;
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error(`not an issue number: ${target}`);
   const source = fixture ? offline() : github();
-  const trusted = new Set(source.collaborators().filter(Boolean).map((l) => l.toLowerCase()));
+  const trusted = new Set(source.collaborators().map((l) => l.toLowerCase()));
+  const admins = source.admins();
   const candidates = target
     ? [source.issue(Number(target))]
     : source.ready().sort((a, b) => priority(a) - priority(b) || a.createdAt.localeCompare(b.createdAt));
   for (const issue of candidates) {
     if (!issue) throw new Error(`cannot read #${target}`);
-    const reason = rejection(source, trusted, issue);
+    const reason = rejection(source, trusted, admins, issue);
     if (!reason) {
       console.log(issue.number);
       break;
