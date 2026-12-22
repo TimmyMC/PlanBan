@@ -1,0 +1,58 @@
+import unittest
+
+from ci_policy import jobs_pass, review_ready, verdict
+
+
+class RequiredJobs(unittest.TestCase):
+    def test_only_unaffected_jobs_can_skip(self):
+        flags = dict(rust="true", desktop="true", any_code="true", frontend="false")
+        jobs = {name: {"result": "success"} for name in
+                ("changes", "secret-scan", "gate-integrity", "check", "coverage", "desktop")}
+        jobs["changes"]["outputs"] = flags
+        jobs["frontend"] = {"result": "skipped"}
+        self.assertTrue(jobs_pass(jobs))
+        for job in jobs:
+            for result in ("failure", "cancelled", "skipped"):
+                if job == "frontend" and result == "skipped":
+                    continue
+                with self.subTest(job=job, result=result):
+                    self.assertFalse(jobs_pass({**jobs, job: {"result": result}}))
+        flags["frontend"] = "true"
+        self.assertFalse(jobs_pass(jobs))
+        del flags["frontend"]
+        self.assertFalse(jobs_pass(jobs))
+
+
+class Reviewer(unittest.TestCase):
+    def test_wait_for_ci_and_codeql_on_the_selected_head(self):
+        ci = dict(name="CI complete", workflowName="CI complete", conclusion="SUCCESS", status="COMPLETED")
+        scan = dict(ci, name="Analyze (rust)", workflowName="CodeQL")
+        pr = dict(headRefOid="abc", statusCheckRollup=[ci, scan])
+        self.assertTrue(review_ready(pr, "abc"))
+        self.assertFalse(review_ready(pr, "old"))
+        for checks in ([], [ci], [scan], [ci, dict(scan, status="IN_PROGRESS")],
+                       [ci, dict(scan, conclusion="FAILURE")], [dict(ci, conclusion="SKIPPED"), scan]):
+            self.assertFalse(review_ready(dict(pr, statusCheckRollup=checks), "abc"))
+
+    def test_only_advisory_review_can_run_while_waiting_for_owner(self):
+        def check(name, result, workflow="CI complete"):
+            return dict(name=name, workflowName=workflow, conclusion=result, status="COMPLETED")
+        checks = [check("CI complete", "FAILURE"), check("Gate integrity", "FAILURE"),
+                  check("Lint & test", "SUCCESS"), check("Analyze (rust)", "SUCCESS", "CodeQL")]
+        pr = dict(headRefOid="abc", statusCheckRollup=checks)
+        self.assertFalse(review_ready(pr, "abc"))
+        self.assertTrue(review_ready(pr, "abc", advisory=True))
+        checks.append(check("Coverage", "FAILURE"))
+        self.assertFalse(review_ready(pr, "abc", advisory=True))
+
+    def test_only_a_verdict_from_the_reviewer_on_this_commit_counts(self):
+        review = dict(user={"login": "claude[bot]"}, commit_id="abc", state="APPROVED")
+        self.assertEqual(verdict([review], "abc", False), "APPROVED")
+        self.assertEqual(verdict([review, dict(review, state="CHANGES_REQUESTED")],
+                                 "abc", False), "CHANGES_REQUESTED")
+        for reviews in ([], [dict(review, user={"login": "someone"})],
+                        [dict(review, commit_id="old")], [dict(review, state="COMMENTED")],
+                        [review, dict(review, state="DISMISSED")]):
+            self.assertIsNone(verdict(reviews, "abc", False))
+        self.assertIsNone(verdict([review], "abc", True))
+        self.assertEqual(verdict([dict(review, state="COMMENTED")], "abc", True), "COMMENTED")

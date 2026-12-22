@@ -1,50 +1,20 @@
 name: CI complete
 
-# PRs only. Trunk changes exclusively via auto-merged PRs whose CI already
-# passed, and the ruleset requires branches be up to date before merging (so the
-# merged result was tested) — a post-merge `push` run on trunk would just be a
-# redundant re-run. Running on both `push` and `pull_request` is also what
-# doubles every check on a branch that has an open PR.
-# `labeled`/`unlabeled` are included so that applying the `gate-change-approved`
-# label re-runs CI — that re-evaluates the Gate integrity job, which reads the
-# label, and lets a green run flow into auto-merge. On a pure label event only
-# Gate integrity re-runs: the expensive jobs (check/coverage/frontend/desktop)
-# skip (`github.event.action != 'labeled'/'unlabeled'`) since no code changed and
-# their prior results stand — the `CI complete` aggregator passes on skipped, so
-# auto-merge still fires without burning a full matrix on a label toggle.
+# Only code events produce the required check. Owner approval reruns the
+# existing failed run in place via rerun-ci-on-approval.yml.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-  # NO `pull_request_review` trigger. Neither `submitted` nor `dismissed` may spawn a
-  # CI run here — both leave a SECOND `CI complete` check on the commit alongside the
-  # existing one, and the ruleset's required-status-check evaluation then reports the
-  # stale/cancelled run's failure and blocks the merge forever (the bug that stalled
-  # every gate-change PR).
-  #   * `submitted` (an approval) is handled by rerun-ci-on-approval.yml, which re-runs
-  #     the EXISTING failed run in place so gate-integrity re-evaluates with the approval
-  #     present and the SAME check flips green — one check run, no stale failure.
-  #   * `dismissed` is intentionally NOT handled: a push that revokes an approval already
-  #     fires `synchronize` (which re-runs CI), and that `dismissed` event racing the
-  #     `synchronize` run under this workflow's cancel-in-progress is exactly what left a
-  #     cancelled, permanently-failing duplicate `CI complete` check. Re-failing
-  #     gate-integrity on a dismissal is redundant anyway: a revoked approval sets
-  #     reviewDecision=REVIEW_REQUIRED, which blocks the merge on its own.
+    types: [opened, synchronize, reopened]
 
-# Restrict GITHUB_TOKEN to read-only by default; override per-job when more is needed.
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
-# Keyed on the PR number (stable across pull_request and pull_request_review; falls
-# back to the ref). Only a new *push* supersedes in-progress CI. An approval
-# (pull_request_review) must NOT cancel a running push — that would kill the expensive
-# jobs, which the review run itself skips, leaving them red. Instead the approval run
-# queues behind the push, then re-evaluates Gate integrity green.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # Detect which areas of the codebase changed so downstream jobs can skip
@@ -62,28 +32,13 @@ jobs:
       any_code: ${{ steps.filter.outputs.any_code }}
     steps:
       - uses: actions/checkout@v7
-      # paths-filter resolves changed paths from PR context; it only applies on
-      # pull_request events. On pull_request_review the step is skipped and the
-      # outputs are empty (falsey) — every expensive job then skips (each also
-      # requires event_name == 'pull_request'), while gate-integrity still runs
-      # via its pull_request_review clause. The job itself still succeeds.
       - uses: dorny/paths-filter@v4
-        if: github.event_name == 'pull_request'
         id: filter
         with:
           # Filters live in .github/filters.yml (DRY'd with YAML anchors; see the
           # change-to-impact matrix there).
           filters: .github/filters.yml
 
-  # Stops an agent from making CI green by deleting a test or loosening a gate
-  # instead of fixing the code. Rides the CI-success rail: if this fails, the
-  # whole run fails and auto-merge (gated on CI success) never fires. A deliberate
-  # gate change is cleared *only* by an approving PR review from an owner-allowlisted
-  # login (computed in the "owner gate approval" step) — never by a label an agent
-  # could apply to its own PR. On an owner APPROVAL the guard re-evaluates via
-  # rerun-ci-on-approval.yml re-running this run in place (reading the approval at
-  # runtime); it also fires directly on label and review-`dismissed` events so a
-  # revoked approval re-locks the gate even when no new code was pushed.
   gate-integrity:
     name: Gate integrity
     needs: changes
@@ -93,19 +48,14 @@ jobs:
       # Reading PR reviews + posting the unblock comment go through endpoints
       # governed by pull-requests write for a PR.
       pull-requests: write
-    if: needs.changes.outputs.any_code == 'true' || github.event.action == 'labeled' || github.event.action == 'unlabeled' || github.event_name == 'pull_request_review'
+    if: needs.changes.outputs.any_code == 'true'
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
-      # The ONLY signal that clears a gate change: an APPROVED review whose author
-      # is in the owner allowlist. Reviews are identity-bound — an agent cannot
-      # submit one as the owner — so unlike the old `gate-change-approved` label
-      # this can't be self-applied by the PR's author. We take each allowlisted
-      # login's *latest* non-comment review state, so a later CHANGES_REQUESTED or
-      # DISMISSED revokes a prior approval.
+      # Only the owner's latest decision on this exact commit counts.
       - name: Owner gate approval
         id: approval
         shell: bash
@@ -113,22 +63,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          # Space-separated logins whose approving review clears a gate change.
-          OWNERS: "TimmyMC"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          approved=false
-          if [ -n "$PR" ]; then
-            declare -A last
-            while IFS=$'\t' read -r login state; do
-              case "$state" in
-                APPROVED|CHANGES_REQUESTED|DISMISSED) last["$login"]="$state" ;;
-              esac
-            done < <(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
-                       --jq '.[] | [.user.login, .state] | @tsv')
-            for o in $OWNERS; do
-              [ "${last[$o]:-}" = "APPROVED" ] && approved=true
-            done
-          fi
+          set -euo pipefail
+          approved=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews" |
+            jq --arg head "$HEAD_SHA" '[.[][] | select(.user.login == "TimmyMC" and .commit_id == $head)
+              | .state | select(. == "APPROVED" or . == "CHANGES_REQUESTED" or . == "DISMISSED")]
+              | last == "APPROVED"')
           echo "approved=$approved" >> "$GITHUB_OUTPUT"
           echo "Owner gate approval: $approved"
 
@@ -196,7 +137,6 @@ jobs:
     name: Secret scanning
     runs-on: ubuntu-latest
     # Code scan — only on actual PR code events, not label/review toggles.
-    if: github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled'
     permissions:
       contents: read
       pull-requests: read
@@ -216,7 +156,7 @@ jobs:
     # Windows matches the dev environment and the cfg(windows) cmd-quoting path.
     # (Adding an ubuntu leg to exercise the sh path is tracked in BACKLOG.md.)
     runs-on: windows-latest
-    if: needs.changes.outputs.rust == 'true' && github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v7
 
@@ -259,7 +199,7 @@ jobs:
     name: Coverage
     needs: changes
     runs-on: windows-latest
-    if: needs.changes.outputs.rust == 'true' && github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v7
 
@@ -315,7 +255,7 @@ jobs:
     name: Frontend
     needs: changes
     runs-on: windows-latest
-    if: needs.changes.outputs.frontend == 'true' && github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    if: needs.changes.outputs.frontend == 'true'
     defaults:
       run:
         working-directory: ui
@@ -391,7 +331,7 @@ jobs:
     # deps), so the workspace lint/test/coverage jobs never touch it. This job
     # is what actually gates the desktop shell: it must compile + pass clippy.
     runs-on: windows-latest
-    if: needs.changes.outputs.desktop == 'true' && github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    if: needs.changes.outputs.desktop == 'true'
     steps:
       - uses: actions/checkout@v7
 
@@ -432,17 +372,18 @@ jobs:
       - name: Test (shell unit tests)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-  # Aggregator: always runs so branch protection has a single stable required
-  # check ("CI complete") even when upstream jobs are skipped for docs-only PRs.
-  # Passes when every upstream job either succeeded or was skipped.
-  # Branch protection must require this job's name ("CI complete").
   ci-complete:
     name: CI complete
     needs: [changes, gate-integrity, secret-scan, check, coverage, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
     steps:
-      - name: CI complete — all checks passed or were skipped
-        run: |
-          echo '${{ toJSON(needs) }}' \
-            | jq -e '[.[].result] | all(. == "success" or . == "skipped")'
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test workflow policy
+        run: python3 -B -m unittest discover -s .github -p test_ci_policy.py
+      - name: Require each applicable job to pass
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: python3 .github/ci_policy.py <<< "$JOBS"

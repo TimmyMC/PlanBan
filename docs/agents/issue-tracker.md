@@ -42,5 +42,5 @@ Hand off to the existing [pipeline](../agent-pipeline.md). Keep independent
 review and owner approval for gate changes. Use `tdd` with the black-box
 tests in [testing.md](../testing.md). Use `code-review` for feedback and
 `pr` for drafting only. Never substitute plugin commands for the trusted
-selector, draft PR procedure, independent approval or merge checks.
+selector, ready-for-review PR procedure, independent approval or merge checks.
 Codex does not inherit Claude's command hooks.
