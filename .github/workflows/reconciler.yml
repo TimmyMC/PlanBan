@@ -7,7 +7,6 @@ name: Agent · reconciler
 #                                        the local implementer routine polls ready)
 #   * stale status:in-progress with no PR → re-queued (a run that died mid-flight)
 #   * nudges the oldest status:unrefined issue + the oldest un-reviewed agent PR
-#   * weekly: opens a quality digest issue so the human keeps Overview (§3)
 #
 # Serialized with the agent workflows via agents-global so a nudge can't run a
 # second model session concurrently.
@@ -111,22 +110,3 @@ jobs:
             echo "Dispatching review for oldest un-reviewed agent PR #$pr"
             gh workflow run agent-review.yml -f pr="$pr" || true
           fi
-
-      - name: Weekly quality digest
-        # Once a week (Monday early UTC) so the cadence doesn't depend on a separate cron.
-        if: github.event_name == 'schedule'
-        run: |
-          set -euo pipefail
-          [ "$(date -u +%u)" = "1" ] && [ "$(date -u +%H)" -lt 6 ] || { echo "Not the weekly window."; exit 0; }
-          since=$(date -u -d '7 days ago' +%Y-%m-%d)
-          merged=$(gh pr list --state merged --label agent-review --search "merged:>=$since" \
-                     --json number,title --jq '[.[] | "- #\(.number) \(.title)"] | join("\n")' || true)
-          counts=""
-          for s in unrefined refined ready in-progress needs-decision deferred; do
-            c=$(gh issue list --state open --label "status:$s" --json number --jq 'length' || echo 0)
-            counts="${counts}- status:${s}: ${c}\n"
-          done
-          mutants_url="https://github.com/${GH_REPO}/actions/workflows/mutants.yml"
-          body=$(printf "## Agent pipeline — weekly digest\n\n**Agent PRs merged (last 7 days):**\n%s\n\n**Open pipeline state:**\n%b\n**Coverage floors:** see \`.github/coverage-thresholds.json\` (machine-enforced, ratchet-only).\n**Mutation testing:** %s\n\n_Automation rides on top of the deterministic gates; it never relaxes them. Review anything surprising above._" \
-                   "${merged:-_(none)_}" "$counts" "$mutants_url")
-          gh issue create --title "Quality digest — $(date -u +%Y-%m-%d)" --label roadmap --body "$body" || true

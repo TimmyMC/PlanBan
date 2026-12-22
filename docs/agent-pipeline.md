@@ -128,8 +128,7 @@ concurrency group so **at most one model session runs at a time** — the main l
 bursting the usage limit. If a run can't finish (usage limit or transient), the implement
 workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
 green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
-`status:in-progress`, nudges the oldest unrefined issue and un-reviewed PR, and posts a weekly
-quality digest. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
+`status:in-progress`, and nudges the oldest unrefined issue and un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
 
 ## Setup (owner, one-time)
 
@@ -201,7 +200,7 @@ by `label-sync.yml`.
    approval). The pipeline's own files live under `.github/`, so an agent can't edit them either.
 3. Coverage can't be gamed silently — weekly `cargo-mutants` catches non-asserting tests.
 4. One issue per PR; reviewer checks the PR against the issue's acceptance criteria.
-5. `ATTEMPT_CAP` stops infinite failure loops; the weekly digest keeps the human in Overview (§3).
+5. `ATTEMPT_CAP` stops infinite failure loops.
 
 ## Rolling out
 
