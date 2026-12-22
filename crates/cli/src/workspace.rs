@@ -1,5 +1,6 @@
 //! Managed workspaces: joins the engine's start and release steps to Rex.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -9,7 +10,7 @@ use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Prepared};
 
-use crate::rex::{self, Pane};
+use crate::rex::{self, Activity, Pane};
 
 fn pane(run: &Run) -> Result<Option<Pane>> {
     let saved = run.terminal.as_deref().map(serde_json::from_str);
@@ -62,6 +63,22 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
         "Started {} on {key} in {}",
         run.agent, run.worktree_path
     ))
+}
+
+/// What the agent of every open run is doing right now, by issue key. Read-only.
+pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
+    let mut reads = tokio::task::JoinSet::new();
+    for run in db.open_runs().await? {
+        let pane = pane(&run).ok().flatten();
+        reads.spawn(async move {
+            let activity = match pane {
+                Some(pane) => rex::activity(&pane).await,
+                None => Activity::Unknown,
+            };
+            (run.issue_key, activity)
+        });
+    }
+    Ok(reads.join_all().await.into_iter().collect())
 }
 
 pub async fn focus_agent(db: &Db, key: &str) -> Result<()> {

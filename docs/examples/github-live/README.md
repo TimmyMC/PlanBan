@@ -36,6 +36,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | --- | --- | --- |
 | `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a new Rex window |
 | `g` | `focus KEY` | Goes to that agent's pane |
+| `a` | | Selects the next issue needing attention |
 | | `focus` | Returns to the board from any pane |
 | | `release [KEY]` | Removes a finished workspace |
 
@@ -43,6 +44,22 @@ A person must apply `status:ready` first. A start also needs a trusted author, a
 complexity label and no open blockers. The only change it makes on GitHub is
 replacing `status:ready` with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
+
+While the board is open, it reads every two seconds what each agent's harness
+reports to Rex. This changes nothing in the tracker or in the agent's pane.
+
+| State | Meaning |
+| --- | --- |
+| `working` | The agent is busy |
+| `needs permission` | A permission request is waiting in the pane |
+| `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
+| `turn finished` | The agent stopped after a turn. Check its work |
+| `idle` | The agent is waiting for input |
+| `disconnected` | The pane is no longer open |
+| `unknown` | The harness reports nothing, or Rex cannot be read |
+
+The two `needs` states mark the card with `!` and count toward the total in the
+header. Press `a` to select the next one, then `g` to go to its pane.
 
 Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
 cannot confirm as its own, the start stops and says how to discard it.

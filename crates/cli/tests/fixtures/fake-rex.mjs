@@ -1,7 +1,8 @@
 // A stand-in for the Rex CLI. State lives in rex.json beside this script:
-// { calls, blocks: [{ block_id, label, cwd, argv }], focused, fail }
-// `fail` is "before-run", "after-run" or "all", to interrupt a start.
-import { readFileSync, writeFileSync } from "node:fs";
+// { blocks: [{ block_id, label, cwd, argv, records }], focused, fail }
+// `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
+// Every call is appended to rex-calls.log. Only `run` and `focus` change the state.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const file = new URL("rex.json", import.meta.url);
 const state = JSON.parse(readFileSync(file, "utf8"));
@@ -9,11 +10,13 @@ const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
 const print = (value) => console.log(JSON.stringify(value));
 const stop = (code, message) => {
-  writeFileSync(file, JSON.stringify(state));
+  if (["run", "focus"].includes(args[0])) writeFileSync(file, JSON.stringify(state));
   if (message) console.error(message);
   process.exit(code);
 };
 
+appendFileSync(new URL("rex-calls.log", import.meta.url), `${args.join(" ")}\n`);
+if (state.fail === "hang") await new Promise((resolve) => setTimeout(resolve, 60_000));
 if (state.fail === "all") stop(1, "server unavailable");
 if (args[0] === "whoami") {
   print({ session_id: "session:1", block_id: process.env.REX_BLOCK });
@@ -26,6 +29,10 @@ if (args[0] === "whoami") {
   print({ window_id: "window:1", block_ids: [block_id] });
 } else if (args[0] === "block" && args[1] === "ls") {
   print({ blocks: state.blocks });
+} else if (args[0] === "block" && args[1] === "call" && args.includes("program_status")) {
+  const block = state.blocks.find((b) => b.block_id === option("-b"));
+  if (!block) stop(3, "not found");
+  print({ records: block.records ?? [] });
 } else if (args[0] === "focus") {
   const target = args.at(-1);
   if (target !== "block:board" && !state.blocks.some((b) => b.block_id === target)) stop(3, "not found");
