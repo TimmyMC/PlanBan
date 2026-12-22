@@ -80,7 +80,8 @@ without an adapter. Claude's workspace trust prompt gave no signal. A missing
 block never redirected focus. Both harnesses also exit 0 when quit after a
 cancelled request, so exit status alone never proves success.
 The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195)
-still requires verification on Apple Silicon macOS before a frontend cutover.
+still requires Claude's turn-done signal and Codex's workspace trust prompt on
+Windows, plus every check on Apple Silicon macOS, before a frontend cutover.
 
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
 checks. The [live GitHub example](../examples/github-live/README.md) runs

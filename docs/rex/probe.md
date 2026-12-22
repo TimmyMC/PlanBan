@@ -105,6 +105,8 @@ exits nonzero. Record process exit separately with `rex run --wait`.
 2. In a disposable session, run each command with `CWD` set to its own worktree.
    `PROMPT` asks for one harmless file written through the approval dialog.
    The Codex override sends the request to the operator for this launch only.
+   To check that Claude's signal does not depend on user hooks, repeat its
+   command with `--setting-sources project` added.
 
    ```sh
    rex run -s S --focus=false --json --shell=none -c CWD -- claude "PROMPT" --permission-mode manual --tools Write
@@ -112,8 +114,7 @@ exits nonzero. Record process exit separately with `rex run --wait`.
    ```
 
 3. Save the full IDs, name every window `probe` with `rex window rename -s S W probe`,
-   then observe and focus each pane. Add `--setting-sources project` to the
-   Claude command to exclude user hooks.
+   then observe and focus each pane.
 4. Start `rex wait -s S B --json`. Cancel with Escape in Claude or Ctrl+C in
    Codex, and observe again. Never choose an approval option. Quit with Ctrl+C,
    pressed twice in Claude. Record the exit code. Keep one other `probe`
