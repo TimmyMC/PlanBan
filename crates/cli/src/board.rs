@@ -186,7 +186,8 @@ enum Done {
 }
 
 struct Synced {
-    started: DateTime<Utc>,
+    synced_from: Option<DateTime<Utc>>,
+    skipped: usize,
     rows: Vec<OverviewRow>,
     /// Outcomes of releasing delivered workspaces.
     released: Vec<String>,
@@ -210,11 +211,14 @@ async fn start_job(
 
 async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
     let started = Utc::now();
-    sync::sync(db, config, &EventBus::new()).await?;
+    let outcome = sync::sync(db, config, &EventBus::new()).await?;
     let released = workspace::release_delivered(config, db).await?;
-    let rows = current_rows(db, Some(started)).await?;
+    // A skipped record could be any cached issue, so absence proves nothing.
+    let synced_from = (outcome.skipped == 0).then_some(started);
+    let rows = current_rows(db, synced_from).await?;
     Ok(Synced {
-        started,
+        synced_from,
+        skipped: outcome.skipped,
         rows,
         released,
     })
@@ -297,7 +301,8 @@ struct Board {
     syncing: bool,
     /// Whether the most recent sync succeeded; otherwise the rows are cached.
     fresh: bool,
-    /// Start of the last successful sync. Rows last seen before it were not returned.
+    skipped: usize,
+    /// Only a complete sync can establish which issues are missing.
     synced_from: Option<DateTime<Utc>>,
     error: Option<String>,
     /// Outcome of the last action, shown until the next one.
@@ -317,6 +322,7 @@ impl Board {
             details: None,
             syncing: false,
             fresh: false,
+            skipped: 0,
             synced_from: None,
             error: None,
             notice: None,
@@ -411,7 +417,8 @@ impl Board {
         match result {
             Ok(synced) => {
                 self.error = None;
-                self.synced_from = Some(synced.started);
+                self.synced_from = synced.synced_from;
+                self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
                 if !synced.released.is_empty() {
                     self.notice = Some(synced.released.join("; "));
@@ -546,6 +553,9 @@ impl Board {
         } else {
             format!("cached, {last}")
         };
+        if self.skipped > 0 {
+            state.push_str(&format!(", {} skipped", self.skipped));
+        }
         if self.syncing {
             state.push_str(", syncing…");
         }
@@ -925,7 +935,8 @@ mod tests {
         let mut seen = row("A-2", "Done");
         seen.issue.last_synced = Some(started);
         b.finish_sync(Ok(Synced {
-            started,
+            synced_from: Some(started),
+            skipped: 0,
             rows: vec![gone, seen],
             released: vec![],
         }));
@@ -956,6 +967,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partial_sync_keeps_cached_rows_until_the_next_complete_sync() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let mut b = board();
+        b.finish_sync(refresh(&config, &db).await);
+        assert_eq!(b.rows.len(), 3);
+
+        let tracker = tmp.path().join("tracker.mjs");
+        std::fs::write(&tracker, "console.log('[{},null]')").unwrap();
+        b.finish_sync(refresh(&config, &db).await);
+        assert_eq!(b.rows.len(), 3);
+        assert_eq!(current_rows(&db, b.synced_from).await.unwrap().len(), 3);
+        let rendered = screen(&b, 80, 20);
+        assert!(rendered.contains("2 skipped"), "{rendered}");
+        assert!(!rendered.contains("not in last sync"), "{rendered}");
+
+        std::fs::write(&tracker, "console.log('[]')").unwrap();
+        b.finish_sync(refresh(&config, &db).await);
+        assert!(b.rows.is_empty());
+        assert!(!screen(&b, 80, 20).contains("skipped"));
+    }
+
+    #[tokio::test]
     async fn issues_the_tracker_stops_returning_leave_unless_work_remains() {
         let tmp = assert_fs::TempDir::new().unwrap();
         tmp.copy_from("tests/fixtures", &["*"]).unwrap();
@@ -975,7 +1011,7 @@ mod tests {
 
         run.state = RunState::Released;
         db.update_run(&run).await.unwrap();
-        let since = Some(after.started);
+        let since = after.synced_from;
         assert!(current_rows(&db, since).await.unwrap().is_empty());
         // Until a sync succeeds nothing is known to be gone.
         assert_eq!(current_rows(&db, None).await.unwrap().len(), 3);
