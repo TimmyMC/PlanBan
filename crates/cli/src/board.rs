@@ -36,6 +36,7 @@ use crate::rex::{self, Activity, Pane};
 use crate::workspace;
 
 const COLUMN_WIDTH: u16 = 28;
+const NO_AGENT: &str = "no agent";
 const POLL: Duration = Duration::from_secs(2);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
@@ -108,6 +109,7 @@ where
             }
             stored = Some(saved.clone());
         }
+        board.narrow = terminal.size()?.width < 2 * COLUMN_WIDTH;
         terminal.draw(|frame| board.draw(frame))?;
         tokio::select! {
             event = input.recv() => {
@@ -298,6 +300,8 @@ struct Board {
     selected: Option<String>,
     /// Scroll offset of the open details view.
     details: Option<u16>,
+    /// Too narrow for columns side by side, such as a phone: one list of every status.
+    narrow: bool,
     syncing: bool,
     /// Whether the most recent sync succeeded; otherwise the rows are cached.
     fresh: bool,
@@ -320,6 +324,7 @@ impl Board {
             starter: None,
             selected: None,
             details: None,
+            narrow: false,
             syncing: false,
             fresh: false,
             skipped: 0,
@@ -494,11 +499,20 @@ impl Board {
         let columns = self.columns();
         // Sideways moves skip empty columns, since a selection is always an issue.
         let filled = |c: &usize| !columns[*c].1.is_empty();
+        let above = (0..col).rfind(filled);
+        let below = (col + 1..columns.len()).find(filled);
         let target = match code {
+            // The single list runs on into the next status, and sideways skips to one.
+            KeyCode::Up if self.narrow && pos == 0 => above.map(|c| (c, usize::MAX)),
+            KeyCode::Down if self.narrow && pos + 1 == columns[col].1.len() => {
+                below.map(|c| (c, 0))
+            }
+            KeyCode::Left if self.narrow => above.map(|c| (c, 0)),
+            KeyCode::Right if self.narrow => below.map(|c| (c, 0)),
             KeyCode::Up => pos.checked_sub(1).map(|p| (col, p)),
             KeyCode::Down => Some((col, pos + 1)),
-            KeyCode::Left => (0..col).rfind(filled).map(|c| (c, pos)),
-            KeyCode::Right => (col + 1..columns.len()).find(filled).map(|c| (c, pos)),
+            KeyCode::Left => above.map(|c| (c, pos)),
+            KeyCode::Right => below.map(|c| (c, pos)),
             _ => None,
         };
         let Some((c, p)) = target else { return };
@@ -508,32 +522,33 @@ impl Board {
     }
 
     fn draw(&self, frame: &mut Frame) {
+        let showing = self.details.zip(self.selected_row());
+        let help = if showing.is_some() {
+            "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit"
+        } else if self.narrow {
+            "↑↓ move  ←→ status  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+        } else {
+            "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+        };
+        let help = pack(help, usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
-            Constraint::Length(1),
+            Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
 
         frame.render_widget(Paragraph::new(self.header()), header);
-        match (self.details, self.selected_row()) {
-            (Some(scroll), Some(row)) => {
+        frame.render_widget(Text::from_iter(help), footer);
+        match showing {
+            Some((scroll, row)) => {
                 let details = Paragraph::new(self.details_lines(row))
                     .wrap(Wrap { trim: false })
                     .scroll((scroll, 0));
                 frame.render_widget(details, body);
-                frame.render_widget(
-                    "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit",
-                    footer,
-                );
             }
-            _ => {
-                self.draw_columns(frame, body);
-                frame.render_widget(
-                    "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit",
-                    footer,
-                );
-            }
+            None if self.narrow && !self.rows.is_empty() => self.draw_list(frame, body),
+            None => self.draw_columns(frame, body),
         }
     }
 
@@ -542,10 +557,12 @@ impl Board {
         let last = last.map_or_else(
             || "never synced".to_owned(),
             |t| {
-                format!(
-                    "synced {}",
-                    t.with_timezone(&Local).format("%Y-%m-%d %H:%M")
-                )
+                let format = if self.narrow {
+                    "%H:%M"
+                } else {
+                    "%Y-%m-%d %H:%M"
+                };
+                format!("synced {}", t.with_timezone(&Local).format(format))
             },
         );
         let mut state = if self.fresh {
@@ -612,6 +629,48 @@ impl Board {
         }
     }
 
+    /// Every status in one list, a line per issue unless there is more to say.
+    fn draw_list(&self, frame: &mut Frame, area: Rect) {
+        let mut items = Vec::new();
+        let mut selected = None;
+        for (name, rows) in self.columns() {
+            if rows.is_empty() {
+                continue;
+            }
+            let heading = Line::from(format!("{name} ({})", rows.len()));
+            items.push(ListItem::new(heading.bold().fg(Color::Cyan)));
+            for row in rows.iter().map(|&i| &self.rows[i]) {
+                if Some(&row.issue.key) == self.selected.as_ref() {
+                    selected = Some(items.len());
+                }
+                let mark = if self.needs_attention(row) { "! " } else { "" };
+                let mut line = Line::from(vec![
+                    format!("{mark}{} ", row.issue.key).bold(),
+                    row.issue.summary.as_str().into(),
+                ]);
+                if !mark.is_empty() {
+                    line = line.fg(Color::Yellow);
+                }
+                let mut notes = self.warnings(row);
+                let agent = self.agent_state(row);
+                if agent != NO_AGENT {
+                    notes.insert(0, &agent);
+                }
+                let mut lines = vec![line];
+                if !notes.is_empty() {
+                    lines.push(Line::from(format!("  {}", notes.join(", "))).dim());
+                }
+                items.push(ListItem::new(Text::from(lines)));
+            }
+        }
+        let list = List::new(items)
+            .highlight_symbol("> ")
+            .highlight_spacing(HighlightSpacing::Always)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        let mut state = ListState::default().with_selected(selected);
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+
     fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
         let key = if self.needs_attention(row) {
             Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
@@ -632,7 +691,7 @@ impl Board {
         let name = name.unwrap_or("agent");
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
-            None if row.sessions.is_empty() => "no agent".to_owned(),
+            None if row.sessions.is_empty() => NO_AGENT.to_owned(),
             None => format!("{name} {}", session_cell(&row.sessions)),
         }
     }
@@ -678,6 +737,21 @@ impl Board {
         }
         lines
     }
+}
+
+/// Break key help into lines between keys, never inside one.
+fn pack(help: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for key in help.split("  ") {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 2 + key.chars().count() <= width => {
+                line.push_str("  ");
+                line.push_str(key);
+            }
+            _ => lines.push(key.to_owned()),
+        }
+    }
+    lines
 }
 
 fn needs_attention(row: &OverviewRow) -> bool {
@@ -944,6 +1018,41 @@ mod tests {
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
         assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
         assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[test]
+    fn a_narrow_board_is_one_list_that_runs_through_every_status() {
+        let mut b = board();
+        b.narrow = true;
+        b.set_agents(Ok([("A-3".to_owned(), Activity::NeedsPermission)].into()));
+        let s = screen(&b, 48, 16);
+        for text in [
+            "To do (2)",
+            "> A-1 Summary of A-1",
+            "Done (1)",
+            "! A-3 Summary",
+            "agent needs permission",
+            "Odd (1)",
+            "A-4",
+            "q quit",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("Empty") && !s.contains("no agent"), "{s}");
+
+        let mut visit = |code, expected: &[&str]| {
+            for key in expected {
+                press(&mut b, code);
+                assert_eq!(b.selected.as_deref(), Some(*key), "{code:?}");
+            }
+        };
+        visit(KeyCode::Down, &["A-2", "A-3", "A-4", "A-4"]);
+        visit(KeyCode::Up, &["A-3", "A-2", "A-1", "A-1"]);
+        visit(KeyCode::Right, &["A-3", "A-4", "A-4"]);
+        visit(KeyCode::Left, &["A-3", "A-1", "A-1"]);
+        for height in 0..12 {
+            screen(&b, 10, height); // must not panic
+        }
     }
 
     #[test]

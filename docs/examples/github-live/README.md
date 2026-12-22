@@ -62,6 +62,10 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 The two `needs` states mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
 
+In a narrow pane, such as on a phone, the board is one list of every status. Up
+and down run through all of it, left and right skip to the previous or next
+status.
+
 Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
 cannot confirm as its own, the start stops and says how to discard it.
 
