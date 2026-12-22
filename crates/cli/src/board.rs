@@ -81,6 +81,13 @@ where
     let states = config.states.iter().map(|s| s.name.clone()).collect();
     let mut board = Board::new(&config.project.name, states);
     board.selected.clone_from(&saved.selected);
+    if let Some(start) = &config.start {
+        board.starters = start.launch.keys().cloned().collect();
+        board.starters.sort();
+        let known = |agent: &String| board.starters.contains(agent);
+        let agent = saved.agent.take().filter(known);
+        board.starter = agent.or_else(|| Some(start.agent.clone()));
+    }
     board.set_rows(overview::build(db).await?);
 
     let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
@@ -94,6 +101,7 @@ where
     loop {
         // Save as it changes: closing the pane kills the process without a quit.
         saved.selected.clone_from(&board.selected);
+        saved.agent.clone_from(&board.starter);
         if stored.as_ref() != Some(&saved) {
             if let Err(e) = save(&file, &saved) {
                 board.notice = Some(format!("could not save selection: {e}"));
@@ -113,7 +121,8 @@ where
                     }
                     Action::Start(key) if job.is_none() => {
                         board.notice = Some(format!("starting {key}…"));
-                        job = Some(Box::pin(start_job(config, db, key, board.synced_from)));
+                        let agent = board.starter.clone();
+                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
                     }
                     Action::Start(_) => {
                         board.notice = Some("busy; press s again when it finishes".to_owned());
@@ -191,9 +200,10 @@ async fn start_job(
     config: &Config,
     db: &Db,
     key: String,
+    agent: Option<String>,
     synced_from: Option<DateTime<Utc>>,
 ) -> Done {
-    let result = workspace::start(config, db, &key, None).await;
+    let result = workspace::start(config, db, &key, agent.as_deref()).await;
     let message = result.unwrap_or_else(|e| format!("{e:#}"));
     Done::Start(message, current_rows(db, synced_from).await)
 }
@@ -239,6 +249,8 @@ fn missing_from_sync(row: &OverviewRow, synced_from: Option<DateTime<Utc>>) -> b
 struct Saved {
     selected: Option<String>,
     pane: Option<Pane>,
+    /// Agent chosen for new starts.
+    agent: Option<String>,
 }
 
 fn saved_file(config: &Config) -> PathBuf {
@@ -276,6 +288,9 @@ struct Board {
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
+    /// Agents that can be started, and the one `s` uses.
+    starters: Vec<String>,
+    starter: Option<String>,
     selected: Option<String>,
     /// Scroll offset of the open details view.
     details: Option<u16>,
@@ -296,6 +311,8 @@ impl Board {
             states,
             rows: Vec::new(),
             agents: HashMap::new(),
+            starters: Vec::new(),
+            starter: None,
             selected: None,
             details: None,
             syncing: false,
@@ -416,6 +433,7 @@ impl Board {
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('r') => return Action::Refresh,
             KeyCode::Char('a') => self.next_attention(),
+            KeyCode::Char('t') => self.toggle_starter(),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
@@ -436,6 +454,19 @@ impl Board {
             },
         }
         Action::None
+    }
+
+    /// Use the next agent for new starts, wrapping around.
+    fn toggle_starter(&mut self) {
+        let current = self
+            .starters
+            .iter()
+            .position(|a| Some(a) == self.starter.as_ref());
+        let next = current.map_or(0, |i| (i + 1) % self.starters.len());
+        match self.starters.get(next) {
+            Some(agent) => self.starter = Some(agent.clone()),
+            None => self.notice = Some("no agents are configured to start".to_owned()),
+        }
     }
 
     fn scroll_details(&mut self, code: KeyCode, scroll: u16) {
@@ -485,14 +516,14 @@ impl Board {
                     .scroll((scroll, 0));
                 frame.render_widget(details, body);
                 frame.render_widget(
-                    "Esc back  ↑↓ scroll  a attention  s start  g go to agent  r refresh  q quit",
+                    "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit",
                     footer,
                 );
             }
             _ => {
                 self.draw_columns(frame, body);
                 frame.render_widget(
-                    "←↑↓→ move  Enter details  a attention  s start  g agent  r refresh  q quit",
+                    "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit",
                     footer,
                 );
             }
@@ -517,6 +548,9 @@ impl Board {
         };
         if self.syncing {
             state.push_str(", syncing…");
+        }
+        if let Some(agent) = &self.starter {
+            state.push_str(&format!(" | agent: {agent}"));
         }
         let attention = self.rows.iter().filter(|r| self.needs_attention(r));
         let attention = format!("{} need attention", attention.count());
@@ -584,10 +618,12 @@ impl Board {
     }
 
     fn agent_state(&self, row: &OverviewRow) -> String {
+        let name = row.sessions.last().and_then(|s| s.agent.as_deref());
+        let name = name.unwrap_or("agent");
         match self.agents.get(&row.issue.key) {
-            Some(activity) => format!("agent {}", activity.as_str()),
+            Some(activity) => format!("{name} {}", activity.as_str()),
             None if row.sessions.is_empty() => "no agent".to_owned(),
-            None => format!("agent {}", session_cell(&row.sessions)),
+            None => format!("{name} {}", session_cell(&row.sessions)),
         }
     }
 
@@ -897,6 +933,26 @@ mod tests {
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
         assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
         assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[test]
+    fn t_switches_the_agent_that_s_starts() {
+        let mut b = board();
+        assert!(!screen(&b, 130, 20).contains("agent:"));
+        press(&mut b, KeyCode::Char('t'));
+        assert!(screen(&b, 130, 20).contains("no agents are configured"));
+
+        b.starters = vec!["claude".into(), "codex".into()];
+        b.starter = Some("claude".into());
+        for expected in ["codex", "claude"] {
+            press(&mut b, KeyCode::Char('t'));
+            assert_eq!(b.starter.as_deref(), Some(expected));
+            assert!(screen(&b, 130, 20).contains(&format!("agent: {expected}")));
+        }
+        // The whole key help fits a standard terminal, also in details.
+        assert!(screen(&b, 80, 20).contains("q quit"));
+        press(&mut b, KeyCode::Enter);
+        assert!(screen(&b, 80, 20).contains("q quit"));
     }
 
     #[tokio::test]
