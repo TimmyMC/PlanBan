@@ -27,6 +27,7 @@
 # any_code's `.github/**` below.
 ci: &ci
   - '.github/workflows/**'
+  - '.github/*ci_policy.py'
   - '.github/filters.yml'
   - '.github/coverage-thresholds.json'
 

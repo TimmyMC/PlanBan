@@ -1,0 +1,70 @@
+"""Decisions shared by GitHub Actions and offline workflow tests."""
+
+import json
+import subprocess
+import sys
+
+
+def jobs_pass(jobs):
+    flags = jobs.get("changes", {}).get("outputs", {})
+    filters = {"gate-integrity": "any_code", "check": "rust", "coverage": "rust",
+               "frontend": "frontend", "desktop": "desktop"}
+    if any(flags.get(key) not in ("true", "false") for key in filters.values()):
+        return False
+    expected = {"changes": "success", "secret-scan": "success"}
+    for job, key in filters.items():
+        expected[job] = "success" if flags[key] == "true" else "skipped"
+    return {name: job["result"] for name, job in jobs.items()} == expected
+
+
+def review_ready(pr, head):
+    if pr["headRefOid"] != head:
+        return False
+    checks = pr["statusCheckRollup"]
+    ci = [c for c in checks if c.get("workflowName") == "CI complete" and c["name"] == "CI complete"]
+    scans = [c for c in checks if c.get("workflowName") == "CodeQL"]
+    return bool(ci and scans) and all(
+        c["status"] == "COMPLETED" and c["conclusion"] == "SUCCESS" for c in ci + scans
+    )
+
+
+def verdict(reviews, head, advisory):
+    for review in reversed(reviews):
+        if review["user"]["login"] != "claude[bot]" or review["commit_id"] != head:
+            continue
+        state = review["state"]
+        if state == "DISMISSED":
+            return None
+        if state == "CHANGES_REQUESTED" or state == ("COMMENTED" if advisory else "APPROVED"):
+            return state
+    return None
+
+
+def gh(*args):
+    return json.loads(subprocess.check_output(["gh", *args]))
+
+
+def review(command, number, head, mode):
+    pr = gh("pr", "view", number, "--json", "headRefOid,statusCheckRollup")
+    if pr["headRefOid"] != head:
+        sys.exit("PR head changed during review")
+    pages = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/" + number + "/reviews")
+    result = verdict([r for page in pages for r in page], head, mode == "true")
+    if command == "prepare":
+        if result:
+            print("Already reviewed:", result)
+        elif review_ready(pr, head):
+            print("ready")
+        else:
+            print("Waiting for successful CI and CodeQL")
+    elif not result:
+        sys.exit("No matching Claude review on " + head + ". Check the App permissions and OAuth token.")
+    else:
+        print(result)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        review(*sys.argv[1:])
+    elif not jobs_pass(json.load(sys.stdin)):
+        sys.exit("Required CI job missing, skipped or unsuccessful. Check Detect changes and job results.")
