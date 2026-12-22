@@ -1,7 +1,7 @@
 name: Auto-merge
 
 # Trunk-based development: a PR into `trunk` merges itself once all checks pass
-# (and, for `agent-review`-flagged PRs, once a higher-tier reviewer or an owner approves).
+# (and, for `agent-review`-flagged PRs, once a designated reviewer or an owner approves).
 #
 # Two triggers, one decision:
 #   * workflow_run (CI complete success) — the original path. Gating here means
@@ -92,9 +92,6 @@ jobs:
           [ "$isDraft" = "true" ] && { echo "PR #$pr is a draft — skip."; exit 0; }
           case ",$labels," in *",do-not-merge,"*) echo "PR #$pr held by do-not-merge — skip."; exit 0 ;; esac
 
-          # Only a human can approve the highest complexity tier.
-          case ",$labels," in *",complexity:opus,"*) REVIEWER_LOGINS="" ;; esac
-
           # 3) CI complete must be green (re-checked for the review-triggered path).
           # Take the LATEST "CI complete" run, not the first in the rollup: a gate-change
           # PR fails CI complete on the pre-approval push, so after the owner approves and
@@ -117,7 +114,7 @@ jobs:
           # manually routed for review. Without it, owner and patch/minor
           # Dependabot PRs qualify on CI green alone.
           case ",$labels," in
-            *",agent-review,"*|*",complexity:opus,"*) ;;
+            *",agent-review,"*) ;;
             *)
               if [ "$author" = "$OWNER" ] || printf '%s' "$lower" | grep -q dependabot; then
                 eligible=true

@@ -1,7 +1,7 @@
 // Select the next trusted, ready and unblocked issue.
 //
 // Usage: node scripts/pick-ready-issue.mjs [NUMBER]
-// Prints "<number> <complexity-label>", or nothing when no issue is eligible.
+// Prints "<number>", or nothing when no issue is eligible.
 // With a number, checks only that issue and exits 1 with the reason if it fails.
 //
 // Convenience, NOT a security gate: see docs/agent-pipeline.md for what contains an
@@ -57,7 +57,6 @@ const offline = () => ({
 });
 
 const names = (issue) => issue.labels.nodes.map((l) => l.name);
-const complexity = (issue) => names(issue).find((l) => l.startsWith("complexity:"));
 const priority = (issue) => {
   const rank = PRIORITIES.findIndex((p) => names(issue).includes(p));
   return rank < 0 ? 2 : rank; // unlabelled counts as medium
@@ -100,7 +99,6 @@ function rejection(source, trusted, issue) {
   if (!trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
   if (!labels.includes("status:ready")) return "not status:ready.";
-  if (!complexity(issue)) return "no complexity label.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);
   return blockers.length ? `blocked by ${blockers.join(", ")}.` : null;
@@ -118,7 +116,7 @@ try {
     if (!issue) throw new Error(`cannot read #${target}`);
     const reason = rejection(source, trusted, issue);
     if (!reason) {
-      console.log(`${issue.number} ${complexity(issue)}`);
+      console.log(issue.number);
       break;
     }
     console.error(`${target ? "REJECTED" : "skipped"} #${issue.number}: ${reason}`);

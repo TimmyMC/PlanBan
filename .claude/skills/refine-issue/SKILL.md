@@ -75,19 +75,12 @@ No "option A / option B". No "we could also…". One path only.
 
 ## 5. Set labels (required)
 
-An issue is **not refined** until it carries all four: exactly one `priority:*`, one
-`complexity:*`, at least one `area:*`, and one `type:*` label.
+Require exactly one `priority:*`, at least one `area:*`, and exactly one `type:*` label.
 
-**`priority:` and `complexity:` — suggest, then confirm.** Propose a value for each
-(with a one-line rationale) and **confirm with the user** before
-applying — don't set them silently. If the issue already has one, still surface your
-suggestion and confirm it's still right.
+**Confirm priority with the user.** Propose a priority with a one-line rationale.
+Confirm it before applying it, even if the issue already has a priority.
 
 - `priority:` — `low` (nice-to-have), `medium` (normal queue), `high` (next cycle), `critical` (crash or data loss).
-- `complexity:` — `haiku` (one-shot, self-contained), `sonnet` (multi-file / needs
-  iteration), `opus` (large; multi-session, needs a plan first), `manual-only` (needs
-  human action in an external system), `mythos` (foundational; needs a human
-  architectural decision first).
 
 **`area:` and `type:` — set without asking.** These follow from the code the issue
 touches and its nature; pick them yourself. Run `gh label list` if unsure which
@@ -101,13 +94,13 @@ labels changed during refinement. Apply only the label differences.
 unset.**
 
 ```bash
-gh issue edit <N> --add-label "priority:<x>" --add-label "complexity:<y>" \
+gh issue edit <N> --add-label "priority:<x>" \
   --add-label "area:<z>" --add-label "type:<t>"
 ```
 
 ## 6. Update GitHub
 
-Only after the body is final **and** all four label classes are set. Pass the body via
+Only after the body is final **and** all three label classes are set. Pass the body via
 stdin (`--body-file -`) with a heredoc — inline `--body "…"` forces fragile backtick
 escaping:
 
@@ -133,7 +126,6 @@ and report it. Only proceed from a single unrefined status.
       def names($prefix): [.labels[].name | select(startswith($prefix))];
       select(.state == "OPEN" and
         (names("priority:") | length == 1) and
-        (names("complexity:") | length == 1) and
         (names("area:") | length >= 1) and
         (names("type:") | length == 1))
       | names("status:") | join(",")')

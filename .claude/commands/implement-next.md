@@ -57,7 +57,7 @@ permission. Safety comes from 1–2 above. Still, follow the hygiene rules:
 
 Use the selector below to pick the issue (it is convenience, not a security gate — see the
 security model above). If `$ARGUMENTS` names an issue number it checks *that* issue
-(author write access + `status:ready` + a `complexity:*` label + not `status:in-progress` + no open blocker)
+(author write access + `status:ready` + not `status:in-progress` + no open blocker)
 and bails if any check fails; otherwise it picks the next eligible one (priority, then
 oldest), skipping non-`status:ready` and non-collaborator-authored issues.
 
@@ -66,7 +66,7 @@ node scripts/pick-ready-issue.mjs $ARGUMENTS
 ```
 
 If empty, report "nothing trusted + ready to implement" and stop. Otherwise note the
-number `<N>` and its `complexity:<tier>` label, then claim it:
+number `<N>`, then claim it:
 
 The selector skips blocked issues. Follow [the execution procedure](../../docs/agent-pipeline.md#execution).
 

@@ -1,7 +1,7 @@
 name: Agent · refine
 
-# Stage 1 of the tiered agent pipeline. Turns a raw `status:unrefined` issue into an
-# actionable spec: acceptance criteria + a *proposed* `complexity:<tier>`, then
+# Stage 1 of the agent pipeline. Turns a raw `status:unrefined` issue into an
+# actionable spec with acceptance criteria, then sets
 # `status:refined` — OR, when ambiguous, posts clarifying questions and
 # `status:needs-decision`. It NEVER marks an issue `status:ready`: deciding an issue
 # is ready to build is a human's call (Constitution §1). A human reviews the proposal
@@ -103,12 +103,9 @@ jobs:
 
             If YES — propose it for a human's go-ahead (do NOT start work or mark it ready):
               - Ensure it has a `priority:<low|medium|high|critical>` label (add one if missing).
-              - Add exactly one *proposed* `complexity:<haiku|sonnet|opus>` label estimating effort:
-                haiku = small/local, sonnet = moderate, opus = large or subtle.
               - Post a comment with a short "## Acceptance criteria" checklist (what the
                 implementation and review will be judged against) and a one-line note that a
-                human should apply `status:ready` to approve implementation (and may adjust the
-                proposed complexity first).
+                human should apply `status:ready` to approve implementation.
               - Add `status:refined`; remove `status:unrefined`.
               - Do NOT add `status:ready` — that is the human's go decision, not yours.
 
@@ -116,7 +113,6 @@ jobs:
               - Post a comment with a SHORT numbered list of the specific questions a human
                 must answer (scope, expected behavior, constraints). Be concrete.
               - Add `status:needs-decision`; remove `status:unrefined`.
-              - Do not add a complexity label.
 
             Use `gh issue edit --add-label/--remove-label` and `gh issue comment`. Make the
             labels and exactly one comment; then stop.
