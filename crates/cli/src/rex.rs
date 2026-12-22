@@ -127,6 +127,72 @@ pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> 
     })
 }
 
+/// What an agent is doing, as its harness reports it to Rex. None of these say
+/// whether the work succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Activity {
+    // Ordered so that the greatest of several records is the one to show.
+    Unknown,
+    Idle,
+    TurnFinished,
+    Working,
+    NeedsAttention,
+    NeedsPermission,
+    Disconnected,
+}
+
+impl Activity {
+    pub fn needs_operator(self) -> bool {
+        matches!(self, Activity::NeedsAttention | Activity::NeedsPermission)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Activity::Unknown => "unknown",
+            Activity::Idle => "idle",
+            Activity::TurnFinished => "turn finished",
+            Activity::Working => "working",
+            Activity::NeedsAttention => "needs attention",
+            Activity::NeedsPermission => "needs permission",
+            Activity::Disconnected => "disconnected",
+        }
+    }
+
+    /// Rex keeps the latest report for each part of a program, such as a subtask,
+    /// so all records are current and a waiting part outranks a working one.
+    /// Only the state and kind are read, never the program's own text.
+    fn from_records(status: &Value) -> Self {
+        let records = status["records"].as_array().into_iter().flatten();
+        let states = records.map(|r| match (r["state"].as_str(), r["kind"].as_str()) {
+            (Some("blocked"), Some("permission")) => Activity::NeedsPermission,
+            // An error means the program stopped, so it also waits for the operator.
+            (Some("blocked" | "error"), _) => Activity::NeedsAttention,
+            (Some("working"), _) => Activity::Working,
+            (Some("done"), _) => Activity::TurnFinished,
+            (Some("idle"), _) => Activity::Idle,
+            _ => Activity::Unknown,
+        });
+        states.max().unwrap_or(Activity::Unknown)
+    }
+}
+
+/// Read what the program in this pane reports. Never starts a Rex server.
+pub async fn activity(pane: &Pane) -> Activity {
+    let Some(block) = pane.block.as_deref() else {
+        return Activity::Unknown; // the launch has not been confirmed
+    };
+    let session = pane.session.as_str();
+    let mut args = vec!["block", "call", "-s", session, "-b", block];
+    args.extend(["program_status", "--autostart=false"]);
+    // Short, so one stuck call does not hold back the other agents.
+    match tokio::time::timeout(Duration::from_secs(2), rex(&args)).await {
+        Ok(Ok(out)) if out.status.success() => serde_json::from_slice(&out.stdout)
+            .map_or(Activity::Unknown, |v| Activity::from_records(&v)),
+        Ok(Ok(out)) if out.status.code() == Some(NOT_FOUND) => Activity::Disconnected,
+        _ => Activity::Unknown,
+    }
+}
+
 /// Focus exactly this pane.
 pub async fn focus(pane: &Pane) -> Result<()> {
     let block = pane.block.as_deref().context("no pane was recorded")?;
@@ -135,5 +201,48 @@ pub async fn focus(pane: &Pane) -> Result<()> {
         Some(0) => Ok(()),
         Some(NOT_FOUND) => bail!("its pane is no longer open in Rex"),
         _ => bail!("rex focus: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn records_map_to_the_state_that_most_needs_the_operator() {
+        use Activity::*;
+        let of = |records: Value| Activity::from_records(&json!({ "records": records }));
+        let one = |state: &str, kind: Value| of(json!([{"state": state, "kind": kind}]));
+        assert_eq!(one("blocked", json!("permission")), NeedsPermission);
+        for kind in [Value::Null, json!("question"), json!("auth"), json!("new")] {
+            assert_eq!(one("blocked", kind), NeedsAttention);
+        }
+        assert_eq!(one("error", Value::Null), NeedsAttention);
+        assert_eq!(one("working", json!("permission")), Working);
+        assert_eq!(one("done", Value::Null), TurnFinished);
+        assert_eq!(one("idle", Value::Null), Idle);
+        assert_eq!(one("new", Value::Null), Unknown);
+        for nothing in [json!([]), json!([{}]), json!("text"), Value::Null] {
+            assert_eq!(of(nothing), Unknown);
+        }
+        // A waiting subtask is not hidden by its parent or by an unknown record.
+        let waiting = json!({"id": "sub", "state": "blocked", "kind": "permission",
+            "updated_at": "2026-01-01T00:00:00Z"});
+        let parent = json!({"state": "working", "updated_at": "2026-01-02T00:00:00Z"});
+        assert_eq!(
+            of(json!([waiting, parent, {"state": "new"}])),
+            NeedsPermission
+        );
+    }
+
+    #[test]
+    fn no_state_reads_as_success() {
+        use Activity::*;
+        for state in [TurnFinished, Idle, Disconnected] {
+            for word in ["success", "succeeded", "complete", "done"] {
+                assert!(!state.as_str().contains(word));
+            }
+        }
     }
 }

@@ -5,10 +5,12 @@
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, Utc};
@@ -27,12 +29,14 @@ use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Parag
 use ratatui::{Frame, Terminal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio::time::{interval, MissedTickBehavior};
 
 use crate::render::{git_cell, session_cell};
-use crate::rex::{self, Pane};
+use crate::rex::{self, Activity, Pane};
 use crate::workspace;
 
 const COLUMN_WIDTH: u16 = 28;
+const POLL: Duration = Duration::from_secs(2);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -70,8 +74,7 @@ where
 {
     let file = saved_file(config);
     let mut saved = Saved {
-        // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
-        pane: rex::here().await.ok().flatten(),
+        pane: None,
         ..load_saved(&file)
     };
     let mut stored = None;
@@ -82,6 +85,12 @@ where
 
     let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
     board.syncing = true;
+    // Rex may be slow or unreachable, so every call to it runs beside the input.
+    let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
+    let mut focusing: Option<Task<Result<()>>> = None;
+    let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
+    let mut ticks = interval(POLL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         // Save as it changes: closing the pane kills the process without a quit.
         saved.selected.clone_from(&board.selected);
@@ -110,18 +119,30 @@ where
                         board.notice = Some("busy; press s again when it finishes".to_owned());
                     }
                     Action::Focus(key) => {
-                        let focused = workspace::focus_agent(db, &key).await;
-                        board.notice = focused.err().map(|e| format!("{e:#}"));
+                        focusing = Some(Box::pin(async move {
+                            workspace::focus_agent(db, &key).await
+                        }));
                     }
                     Action::Refresh | Action::None => {}
                 }
             }
-            done = async {
-                match job.as_mut() {
-                    Some(job) => job.await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
+            pane = finished(&mut here) => {
+                here = None;
+                saved.pane = pane.ok().flatten();
+            }
+            focused = finished(&mut focusing) => {
+                focusing = None;
+                board.notice = focused.err().map(|e| format!("{e:#}"));
+            }
+            _ = ticks.tick(), if polling.is_none() => {
+                polling = Some(Box::pin(workspace::activities(db)));
+            }
+            agents = finished(&mut polling) => {
+                polling = None;
+                board.set_agents(agents);
+            }
+            done = finished(&mut job) => {
                 job = None;
                 match done {
                     Done::Sync(result) => board.finish_sync(result),
@@ -137,8 +158,18 @@ where
     }
 }
 
+type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
 /// Background work. One job runs at a time, so a start never races a sync.
-type Job<'a> = Pin<Box<dyn Future<Output = Done> + 'a>>;
+type Job<'a> = Task<'a, Done>;
+
+/// The task's result, or never if there is no task.
+async fn finished<T>(task: &mut Option<Task<'_, T>>) -> T {
+    match task {
+        Some(task) => task.await,
+        None => std::future::pending().await,
+    }
+}
 
 enum Done {
     Sync(Result<Synced>),
@@ -214,6 +245,8 @@ struct Board {
     project: String,
     states: Vec<String>,
     rows: Vec<OverviewRow>,
+    /// Live state of each open run by issue key; never saved.
+    agents: HashMap<String, Activity>,
     selected: Option<String>,
     /// Scroll offset of the open details view.
     details: Option<u16>,
@@ -233,6 +266,7 @@ impl Board {
             project: project.to_owned(),
             states,
             rows: Vec::new(),
+            agents: HashMap::new(),
             selected: None,
             details: None,
             syncing: false,
@@ -285,6 +319,46 @@ impl Board {
         }
     }
 
+    fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
+        match agents {
+            Ok(agents) => self.agents = agents,
+            // An old state must not pass for a current one.
+            Err(_) => self
+                .agents
+                .values_mut()
+                .for_each(|a| *a = Activity::Unknown),
+        }
+    }
+
+    fn needs_attention(&self, row: &OverviewRow) -> bool {
+        let agent = self.agents.get(&row.issue.key);
+        needs_attention(row) || agent.is_some_and(|a| a.needs_operator())
+    }
+
+    /// Select the next issue needing attention in board order, wrapping around.
+    fn next_attention(&mut self) {
+        let columns = self.columns();
+        let order: Vec<&OverviewRow> = columns
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|&i| &self.rows[i]))
+            .collect();
+        let selected = self.selected.as_deref();
+        let current = order
+            .iter()
+            .position(|r| Some(r.issue.key.as_str()) == selected);
+        let after = current.map_or(0, |i| i + 1);
+        let next = (order[after..].iter().chain(&order[..after]))
+            .find(|r| self.needs_attention(r))
+            .map(|r| r.issue.key.clone());
+        match next {
+            Some(key) => {
+                self.selected = Some(key);
+                self.details = self.details.map(|_| 0);
+            }
+            None => self.notice = Some("nothing needs attention".to_owned()),
+        }
+    }
+
     fn finish_sync(&mut self, result: Result<Synced>) {
         self.syncing = false;
         self.fresh = result.is_ok();
@@ -312,6 +386,7 @@ impl Board {
             }
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('r') => return Action::Refresh,
+            KeyCode::Char('a') => self.next_attention(),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
@@ -386,14 +461,14 @@ impl Board {
                     .scroll((scroll, 0));
                 frame.render_widget(details, body);
                 frame.render_widget(
-                    "Esc back  ↑↓ scroll  s start  g go to agent  r refresh  q quit",
+                    "Esc back  ↑↓ scroll  a attention  s start  g go to agent  r refresh  q quit",
                     footer,
                 );
             }
             _ => {
                 self.draw_columns(frame, body);
                 frame.render_widget(
-                    "←↑↓→ move  Enter details  s start  g go to agent  r refresh  q quit",
+                    "←↑↓→ move  Enter details  a attention  s start  g agent  r refresh  q quit",
                     footer,
                 );
             }
@@ -419,14 +494,17 @@ impl Board {
         if self.syncing {
             state.push_str(", syncing…");
         }
-        let attention = self.rows.iter().filter(|r| needs_attention(r)).count();
+        let attention = self.rows.iter().filter(|r| self.needs_attention(r));
+        let attention = format!("{} need attention", attention.count());
+        // The total stays visible beside a message.
+        let message = |text: &str, color| {
+            let first = text.lines().next().unwrap_or_default();
+            Line::from(format!("{attention} | {first}")).fg(color)
+        };
         let second = match (&self.error, &self.notice) {
-            (Some(e), _) => Line::from(e.lines().next().unwrap_or_default()).fg(Color::Red),
-            (None, Some(n)) => Line::from(n.lines().next().unwrap_or_default()).fg(Color::Yellow),
-            (None, None) => Line::from(format!(
-                "{} issue(s), {attention} need attention",
-                self.rows.len()
-            )),
+            (Some(e), _) => message(e, Color::Red),
+            (None, Some(n)) => message(n, Color::Yellow),
+            (None, None) => Line::from(format!("{} issue(s), {attention}", self.rows.len())),
         };
         vec![
             Line::from(format!("{state} | {}", self.project)).bold(),
@@ -467,7 +545,7 @@ impl Board {
     }
 
     fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
-        let key = if needs_attention(row) {
+        let key = if self.needs_attention(row) {
             Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
         } else {
             Line::from(row.issue.key.as_str())
@@ -475,10 +553,18 @@ impl Board {
         let mut lines = vec![
             key.bold(),
             Line::from(row.issue.summary.as_str()),
-            Line::from(agent_state(row)).dim(),
+            Line::from(self.agent_state(row)).dim(),
         ];
         lines.extend(self.warnings(row).into_iter().map(Line::from));
         ListItem::new(Text::from(lines))
+    }
+
+    fn agent_state(&self, row: &OverviewRow) -> String {
+        match self.agents.get(&row.issue.key) {
+            Some(activity) => format!("agent {}", activity.as_str()),
+            None if row.sessions.is_empty() => "no agent".to_owned(),
+            None => format!("agent {}", session_cell(&row.sessions)),
+        }
     }
 
     fn warnings(&self, row: &OverviewRow) -> Vec<&'static str> {
@@ -515,7 +601,7 @@ impl Board {
         for warning in self.warnings(row) {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
         }
-        lines.push(Line::from(format!("Agent:    {}", agent_state(row))));
+        lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
         for s in row.sessions.iter().rev() {
             let agent = s.agent.as_deref().unwrap_or("external");
             lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
@@ -529,21 +615,17 @@ fn needs_attention(row: &OverviewRow) -> bool {
     row.issue.diverged || matches!(latest, Some(SessionStatus::Failed | SessionStatus::Waiting))
 }
 
-fn agent_state(row: &OverviewRow) -> String {
-    if row.sessions.is_empty() {
-        "no agent".to_owned()
-    } else {
-        format!("agent {}", session_cell(&row.sessions))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use assert_fs::prelude::*;
-    use chrono::Duration;
-    use clabby_core::model::{Issue, Session, SessionKind};
-    use ratatui::backend::TestBackend;
+    use clabby_core::model::{Issue, RunState, Session, SessionKind};
+    use ratatui::backend::{ClearType, TestBackend, WindowSize};
+    use ratatui::buffer::Cell;
+    use ratatui::layout::{Position, Size};
+    use serde_json::{json, Value};
+    use std::convert::Infallible;
+    use std::sync::{Arc, Mutex};
 
     fn row(key: &str, status: &str) -> OverviewRow {
         let mut issue = Issue::new(key, format!("Summary of {key}"), status);
@@ -724,6 +806,45 @@ mod tests {
     }
 
     #[test]
+    fn waiting_agents_are_counted_marked_and_visited_in_turn() {
+        let mut b = board();
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-1"));
+        assert!(screen(&b, 130, 20).contains("0 need attention | nothing needs attention"));
+
+        let agents = [
+            ("A-1", Activity::TurnFinished),
+            ("A-2", Activity::NeedsPermission),
+            ("A-3", Activity::Disconnected),
+            ("A-4", Activity::NeedsAttention),
+        ];
+        b.set_agents(Ok(agents.map(|(k, a)| (k.to_owned(), a)).into()));
+        let s = screen(&b, 130, 20);
+        for text in [
+            "2 need attention",
+            "! A-2",
+            "! A-4",
+            "agent turn finished",
+            "agent needs permission",
+            "agent disconnected",
+            "agent needs attention",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("! A-1") && !s.contains("! A-3"), "{s}");
+        for expected in ["A-2", "A-4", "A-2"] {
+            press(&mut b, KeyCode::Char('a'));
+            assert_eq!(b.selected.as_deref(), Some(expected));
+        }
+
+        b.set_agents(Err(anyhow::anyhow!("database is locked")));
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches("agent unknown").count(), 4, "{s}");
+        assert!(s.contains("0 need attention"), "{s}");
+        press(&mut Board::new("Demo", vec![]), KeyCode::Char('a')); // must not panic
+    }
+
+    #[test]
     fn failed_sync_keeps_cached_rows_and_success_marks_missing_issues() {
         let mut b = board();
         press(&mut b, KeyCode::Down);
@@ -740,7 +861,7 @@ mod tests {
 
         let started = Utc::now();
         let mut gone = row("A-1", "To do");
-        gone.issue.last_synced = Some(started - Duration::seconds(1));
+        gone.issue.last_synced = Some(started - chrono::Duration::seconds(1));
         let mut seen = row("A-2", "Done");
         seen.issue.last_synced = Some(started);
         b.finish_sync(Ok(Synced {
@@ -789,6 +910,173 @@ mod tests {
         let reopened = open(&[quit]).await;
         assert!(reopened.contains(&format!("> {chosen}")), "{reopened}");
         assert_ne!(chosen, "PROJ-12", "the test must move off the first card");
+    }
+
+    /// A test screen that can be read while the event loop is drawing on it.
+    #[derive(Clone)]
+    struct SharedScreen(Arc<Mutex<TestBackend>>);
+
+    type Drawn<T = ()> = std::result::Result<T, Infallible>;
+
+    impl Backend for SharedScreen {
+        type Error = Infallible;
+        fn draw<'a, I: Iterator<Item = (u16, u16, &'a Cell)>>(&mut self, cells: I) -> Drawn {
+            self.0.lock().unwrap().draw(cells)
+        }
+        fn hide_cursor(&mut self) -> Drawn {
+            self.0.lock().unwrap().hide_cursor()
+        }
+        fn show_cursor(&mut self) -> Drawn {
+            self.0.lock().unwrap().show_cursor()
+        }
+        fn get_cursor_position(&mut self) -> Drawn<Position> {
+            self.0.lock().unwrap().get_cursor_position()
+        }
+        fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Drawn {
+            self.0.lock().unwrap().set_cursor_position(position)
+        }
+        fn clear(&mut self) -> Drawn {
+            self.0.lock().unwrap().clear()
+        }
+        fn clear_region(&mut self, region: ClearType) -> Drawn {
+            self.0.lock().unwrap().clear_region(region)
+        }
+        fn size(&self) -> Drawn<Size> {
+            self.0.lock().unwrap().size()
+        }
+        fn window_size(&mut self) -> Drawn<WindowSize> {
+            self.0.lock().unwrap().window_size()
+        }
+        fn flush(&mut self) -> Drawn {
+            Ok(())
+        }
+    }
+
+    impl SharedScreen {
+        async fn shows(&self, seconds: u64, wanted: &[&str]) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+            loop {
+                let screen = self.0.lock().unwrap().to_string();
+                if wanted.iter().all(|text| screen.contains(text)) {
+                    return;
+                }
+                let late = tokio::time::Instant::now() > deadline;
+                assert!(!late, "expected {wanted:?} on:\n{screen}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// The real loop polling a fake Rex, through every way a report can change.
+    #[tokio::test]
+    async fn agent_states_follow_rex_without_a_sync_or_blocking_input() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        // Process-wide, but no other unit test depends on which Rex it reaches.
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        for key in ["PROJ-12", "PROJ-31", "PROJ-44"] {
+            let mut run = db.insert_run(key, "one", key, key).await.unwrap();
+            run.state = RunState::Active;
+            let pane = json!({"session": "session:1", "block": format!("block:{key}")});
+            run.terminal = Some(pane.to_string());
+            db.update_run(&run).await.unwrap();
+        }
+        let runs = db.open_runs().await.unwrap();
+        let tracker = std::fs::read(tmp.path().join("issues.json")).unwrap();
+        // Written aside, then renamed, so the fake never reads half a file.
+        let report = |fail: &str, panes: &[(&str, Value)]| {
+            let blocks: Vec<Value> = panes
+                .iter()
+                .map(|(key, records)| {
+                    json!({"block_id": format!("block:{key}"), "records": records})
+                })
+                .collect();
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, json!({"blocks": blocks, "fail": fail}).to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let blocked = |at: &str| json!([{"state": "blocked", "kind": "permission", "msg": "SECRET", "updated_at": at}]);
+        let (new, old) = ("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z");
+        let waiting = [
+            ("PROJ-12", blocked(new)),
+            ("PROJ-31", blocked(new)),
+            ("PROJ-44", json!([])), // a harness without status support
+        ];
+        report("", &waiting);
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c: char| {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            tx.send(Event::Key(key)).unwrap();
+        };
+        let script = async {
+            let both = ["2 need attention", "! PROJ-12", "! PROJ-31"];
+            screen.shows(20, &both).await;
+            screen.shows(20, &["agent unknown", "synced"]).await;
+            assert!(!screen.0.lock().unwrap().to_string().contains("SECRET"));
+            // Only polling may pick up what follows: a sync would now fail visibly.
+            std::fs::remove_file(tmp.path().join("tracker.mjs")).unwrap();
+
+            // The next report wins even if it is older, and an unknown one hides nothing.
+            let older = json!([{"state": "working", "updated_at": old}]);
+            let unknown = json!([{"state": "new", "updated_at": new}]);
+            report("", &[("PROJ-12", older), ("PROJ-31", unknown)]);
+            let changed = ["0 need attention", "agent working", "agent unknown"];
+            screen.shows(20, &changed).await;
+            screen.shows(20, &["agent disconnected"]).await; // PROJ-44 lost its pane
+
+            report("all", &waiting);
+            screen.shows(20, &["0 need attention"]).await;
+            let unreachable = || screen.0.lock().unwrap().to_string();
+            while unreachable().matches("agent unknown").count() < 3 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            report("", &waiting);
+            screen.shows(20, &both).await;
+            send('a');
+            screen.shows(5, &["> ! PROJ-31"]).await;
+            send('g');
+            let focused = || {
+                let text = std::fs::read_to_string(tmp.path().join("rex.json")).unwrap();
+                text.contains(r#""focused":"block:PROJ-31""#)
+            };
+            while !focused() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            // Both the poll and the focus are now stuck, and keys still work.
+            report("hang", &waiting);
+            send('g');
+            send('a');
+            screen.shows(5, &["> ! PROJ-12"]).await;
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db);
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("every state should reach the screen")
+            .unwrap();
+
+        assert_eq!(db.open_runs().await.unwrap(), runs);
+        let calls = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
+        for call in calls.lines() {
+            let reads = call.starts_with("whoami") || call.contains(" program_status ");
+            assert!(reads || call.starts_with("focus "), "unexpected: {call}");
+        }
+        let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
+        assert_eq!(after, tracker, "reading states never changes the tracker");
+        assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
     }
 
     #[tokio::test]
