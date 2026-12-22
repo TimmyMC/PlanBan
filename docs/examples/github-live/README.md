@@ -54,12 +54,12 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 | `working` | The agent is busy |
 | `needs permission` | A permission request is waiting in the pane |
 | `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
-| `turn finished` | The agent stopped after a turn. Check its work |
+| `turn finished` | The agent stopped after a turn. It may be done or asking you something |
 | `idle` | The agent is waiting for input |
 | `disconnected` | The pane is no longer open |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
-The two `needs` states mark the card with `!` and count toward the total in the
+`turn finished` and the two `needs` states mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
 
 Repeating an interrupted start continues it. If GitHub shows a claim that Clabby

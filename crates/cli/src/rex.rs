@@ -142,8 +142,13 @@ pub enum Activity {
 }
 
 impl Activity {
+    /// A finished turn counts: an agent that asks something in plain text ends its
+    /// turn, and nothing in the report tells that apart from finished work.
     pub fn needs_operator(self) -> bool {
-        matches!(self, Activity::NeedsAttention | Activity::NeedsPermission)
+        matches!(
+            self,
+            Activity::TurnFinished | Activity::NeedsAttention | Activity::NeedsPermission
+        )
     }
 
     pub fn as_str(self) -> &'static str {
