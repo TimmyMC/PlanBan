@@ -71,8 +71,12 @@ fn rocketed(number: u32, login: &str, at: &str) -> Value {
 #[test]
 fn only_a_current_admin_rocket_approves_a_refined_issue() {
     let good = rocketed(1, "Boss", "2026-01-03T00:00:00Z");
-    select(&[good.clone()], &[]).success().stdout("1\n");
-    select(&[good.clone()], &["1"]).success().stdout("1\n");
+    select(std::slice::from_ref(&good), &[])
+        .success()
+        .stdout("1\n");
+    select(std::slice::from_ref(&good), &["1"])
+        .success()
+        .stdout("1\n");
 
     let later = "2026-01-04T00:00:00Z";
     let mut edited = good.clone();
@@ -101,7 +105,7 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
         rocketed(1, "boss", "2026-01-01T00:00:00Z"),
         rocketed(1, "boss", "2026-01-02T00:00:00Z"),
     ] {
-        select(&[bad.clone()], &[]).success().stdout("");
+        select(std::slice::from_ref(&bad), &[]).success().stdout("");
         select(&[bad], &["1"])
             .code(1)
             .stdout("")
