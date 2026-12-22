@@ -10,8 +10,7 @@ cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
 
-`board` is the keyboard view. It syncs when opened and on `r`, and never
-changes an issue.
+`board` is the keyboard view. It syncs when opened and on `r`.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
@@ -24,6 +23,38 @@ local label list for each open native blocker. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
 The `status` table shows only keys and status from this data. Open an issue's
 details in `board` to see its title, URL and labels.
+
+## Start work from the board
+
+`work.toml` adds managed starts to the same board. Open it in a Rex pane:
+
+```sh
+cargo run -p clabby -- --config docs/examples/github-live/work.toml board
+```
+
+| Key | Command | Effect |
+| --- | --- | --- |
+| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a new Rex window |
+| `g` | `focus KEY` | Goes to that agent's pane |
+| | `focus` | Returns to the board from any pane |
+| | `release [KEY]` | Removes a finished workspace |
+
+A person must apply `status:ready` first. A start also needs a trusted author, a
+complexity label and no open blockers. The only change it makes on GitHub is
+replacing `status:ready` with `status:in-progress`. Answer the agent's permission
+prompts in its pane.
+
+Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
+cannot confirm as its own, the start stops and says how to discard it.
+
+A workspace is removed only when its pane is closed, it has no changed, untracked
+or unexpected ignored files, and its latest commit is on GitHub. `disposable`
+lists ignored directories that may go with it. The local branch is kept. After
+each sync the board does this by itself for commits GitHub reports as merged.
+Closing an agent's pane never means its work succeeded.
+
+To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
+leaves the issue `in-progress`, because only a person can make it ready again.
 
 ## Cache behavior
 

@@ -16,6 +16,8 @@
 
 mod board;
 mod render;
+mod rex;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -54,6 +56,31 @@ async fn main() -> Result<()> {
             board::require_terminal()?;
             let (config, db) = load(&cli.config).await?;
             board::run(&config, &db).await
+        }
+        Command::Start { key, agent } => {
+            let (config, db) = load(&cli.config).await?;
+            let message = workspace::start(&config, &db, &key, agent.as_deref()).await?;
+            println!("{message}");
+            Ok(())
+        }
+        Command::Focus { key } => {
+            let (config, db) = load(&cli.config).await?;
+            match key {
+                Some(key) => workspace::focus_agent(&db, &key).await,
+                None => board::focus(&config).await,
+            }
+        }
+        Command::Release { key: Some(key) } => {
+            let (config, db) = load(&cli.config).await?;
+            println!("{}", workspace::release(&config, &db, &key).await?);
+            Ok(())
+        }
+        Command::Release { key: None } => {
+            let (config, db) = load(&cli.config).await?;
+            for message in workspace::release_delivered(&config, &db).await? {
+                println!("{message}");
+            }
+            Ok(())
         }
         Command::Issue(IssueCmd::SetStatus { key, status }) => {
             let (config, db) = load(&cli.config).await?;
@@ -277,14 +304,7 @@ async fn cmd_worktree(config: &Config, db: &Db, cmd: WorktreeCmd) -> Result<()> 
         } => {
             let path = match path {
                 Some(p) => p,
-                None => {
-                    let base_dir = config
-                        .project
-                        .worktrees_dir
-                        .clone()
-                        .unwrap_or_else(|| "../clabby-worktrees".to_string());
-                    config.resolve_path(&base_dir).join(&key)
-                }
+                None => config.worktrees_dir().join(&key),
             };
             let branch_name = branch.unwrap_or_else(|| key.clone());
             let repo = config.repo_dir();

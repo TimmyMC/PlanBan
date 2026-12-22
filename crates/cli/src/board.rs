@@ -1,13 +1,16 @@
 //! `clabby board` — the overview as a keyboard-driven terminal board.
 //!
-//! Read-only presentation (§7): core supplies the rows, this module lays them out.
+//! Presentation (§7): core supplies the rows, this module lays them out, and
+//! `workspace` carries out starts and releases.
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
+use std::future::Future;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, Utc};
 use clabby_core::config::Config;
 use clabby_core::db::Db;
@@ -22,9 +25,12 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::render::{git_cell, session_cell};
+use crate::rex::{self, Pane};
+use crate::workspace;
 
 const COLUMN_WIDTH: u16 = 28;
 
@@ -62,16 +68,29 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
 {
-    let selection_file = config.db_file().with_extension("board.json");
-    let mut saved = load_selection(&selection_file);
+    let file = saved_file(config);
+    let mut saved = Saved {
+        // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
+        pane: rex::here().await.ok().flatten(),
+        ..load_saved(&file)
+    };
+    let mut stored = None;
     let states = config.states.iter().map(|s| s.name.clone()).collect();
     let mut board = Board::new(&config.project.name, states);
-    board.selected.clone_from(&saved);
+    board.selected.clone_from(&saved.selected);
     board.set_rows(overview::build(db).await?);
 
-    let mut syncing = Some(Box::pin(refresh(config, db)));
+    let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
     board.syncing = true;
     loop {
+        // Save as it changes: closing the pane kills the process without a quit.
+        saved.selected.clone_from(&board.selected);
+        if stored.as_ref() != Some(&saved) {
+            if let Err(e) = save(&file, &saved) {
+                board.notice = Some(format!("could not save selection: {e}"));
+            }
+            stored = Some(saved.clone());
+        }
         terminal.draw(|frame| board.draw(frame))?;
         tokio::select! {
             event = input.recv() => {
@@ -79,62 +98,115 @@ where
                 let Event::Key(key) = event else { continue }; // a resize just redraws
                 match board.on_key(key) {
                     Action::Quit => return Ok(()),
-                    Action::Refresh if syncing.is_none() => {
-                        syncing = Some(Box::pin(refresh(config, db)));
+                    Action::Refresh if job.is_none() => {
+                        job = Some(Box::pin(sync_job(config, db)));
                         board.syncing = true;
+                    }
+                    Action::Start(key) if job.is_none() => {
+                        board.notice = Some(format!("starting {key}…"));
+                        job = Some(Box::pin(start_job(config, db, key)));
+                    }
+                    Action::Start(_) => {
+                        board.notice = Some("busy; press s again when it finishes".to_owned());
+                    }
+                    Action::Focus(key) => {
+                        let focused = workspace::focus_agent(db, &key).await;
+                        board.notice = focused.err().map(|e| format!("{e:#}"));
                     }
                     Action::Refresh | Action::None => {}
                 }
             }
-            result = async {
-                match syncing.as_mut() {
-                    Some(sync) => sync.await,
+            done = async {
+                match job.as_mut() {
+                    Some(job) => job.await,
                     None => std::future::pending().await,
                 }
             } => {
-                syncing = None;
-                board.finish_sync(result);
-            }
-        }
-        // Save as it changes: closing the pane kills the process without a quit.
-        if board.selected != saved {
-            saved.clone_from(&board.selected);
-            if let Err(e) = save_selection(&selection_file, saved.as_deref()) {
-                board.error = Some(format!("could not save selection: {e}"));
+                job = None;
+                match done {
+                    Done::Sync(result) => board.finish_sync(result),
+                    Done::Start(message, rows) => {
+                        board.notice = Some(message);
+                        if let Ok(rows) = rows {
+                            board.set_rows(rows);
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+/// Background work. One job runs at a time, so a start never races a sync.
+type Job<'a> = Pin<Box<dyn Future<Output = Done> + 'a>>;
+
+enum Done {
+    Sync(Result<Synced>),
+    Start(String, clabby_core::Result<Vec<OverviewRow>>),
+}
+
 struct Synced {
     started: DateTime<Utc>,
     rows: Vec<OverviewRow>,
+    /// Outcomes of releasing delivered workspaces.
+    released: Vec<String>,
+}
+
+async fn sync_job(config: &Config, db: &Db) -> Done {
+    Done::Sync(refresh(config, db).await)
+}
+
+async fn start_job(config: &Config, db: &Db, key: String) -> Done {
+    let result = workspace::start(config, db, &key, None).await;
+    let message = result.unwrap_or_else(|e| format!("{e:#}"));
+    Done::Start(message, overview::build(db).await)
 }
 
 async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
     let started = Utc::now();
     sync::sync(db, config, &EventBus::new()).await?;
+    let released = workspace::release_delivered(config, db).await?;
     let rows = overview::build(db).await?;
-    Ok(Synced { started, rows })
+    Ok(Synced {
+        started,
+        rows,
+        released,
+    })
 }
 
-fn load_selection(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value["selected"].as_str().map(str::to_owned)
+/// What survives closing the board.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    selected: Option<String>,
+    pane: Option<Pane>,
 }
 
-fn save_selection(path: &Path, selected: Option<&str>) -> std::io::Result<()> {
-    std::fs::write(
-        path,
-        serde_json::json!({ "selected": selected }).to_string(),
-    )
+fn saved_file(config: &Config) -> PathBuf {
+    config.db_file().with_extension("board.json")
+}
+
+fn load_saved(path: &Path) -> Saved {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save(path: &Path, saved: &Saved) -> Result<()> {
+    Ok(std::fs::write(path, serde_json::to_string(saved)?)?)
+}
+
+/// Focus the pane the board was last opened in.
+pub async fn focus(config: &Config) -> Result<()> {
+    let pane = load_saved(&saved_file(config)).pane;
+    let pane = pane.context("the board has not been opened in Rex")?;
+    rex::focus(&pane).await.context("cannot focus the board")
 }
 
 #[derive(Debug, PartialEq)]
 enum Action {
     None,
     Refresh,
+    Start(String),
+    Focus(String),
     Quit,
 }
 
@@ -151,6 +223,8 @@ struct Board {
     /// Start of the last successful sync. Rows last seen before it were not returned.
     synced_from: Option<DateTime<Utc>>,
     error: Option<String>,
+    /// Outcome of the last action, shown until the next one.
+    notice: Option<String>,
 }
 
 impl Board {
@@ -165,6 +239,7 @@ impl Board {
             fresh: false,
             synced_from: None,
             error: None,
+            notice: None,
         }
     }
 
@@ -218,6 +293,9 @@ impl Board {
                 self.error = None;
                 self.synced_from = Some(synced.started);
                 self.set_rows(synced.rows);
+                if !synced.released.is_empty() {
+                    self.notice = Some(synced.released.join("; "));
+                }
             }
             Err(e) => self.error = Some(format!("sync failed: {e}")),
         }
@@ -234,6 +312,16 @@ impl Board {
             }
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('r') => return Action::Refresh,
+            KeyCode::Char(c @ ('s' | 'g')) => {
+                let Some(key) = self.selected.clone() else {
+                    return Action::None;
+                };
+                return if c == 's' {
+                    Action::Start(key)
+                } else {
+                    Action::Focus(key)
+                };
+            }
             KeyCode::Esc => self.details = None,
             KeyCode::Enter if self.details.is_none() && self.selected.is_some() => {
                 self.details = Some(0);
@@ -297,11 +385,17 @@ impl Board {
                     .wrap(Wrap { trim: false })
                     .scroll((scroll, 0));
                 frame.render_widget(details, body);
-                frame.render_widget("Esc back  ↑↓ scroll  r refresh  q quit", footer);
+                frame.render_widget(
+                    "Esc back  ↑↓ scroll  s start  g go to agent  r refresh  q quit",
+                    footer,
+                );
             }
             _ => {
                 self.draw_columns(frame, body);
-                frame.render_widget("←↑↓→ move  Enter details  r refresh  q quit", footer);
+                frame.render_widget(
+                    "←↑↓→ move  Enter details  s start  g go to agent  r refresh  q quit",
+                    footer,
+                );
             }
         }
     }
@@ -326,9 +420,10 @@ impl Board {
             state.push_str(", syncing…");
         }
         let attention = self.rows.iter().filter(|r| needs_attention(r)).count();
-        let second = match &self.error {
-            Some(e) => Line::from(e.lines().next().unwrap_or_default()).fg(Color::Red),
-            None => Line::from(format!(
+        let second = match (&self.error, &self.notice) {
+            (Some(e), _) => Line::from(e.lines().next().unwrap_or_default()).fg(Color::Red),
+            (None, Some(n)) => Line::from(n.lines().next().unwrap_or_default()).fg(Color::Yellow),
+            (None, None) => Line::from(format!(
                 "{} issue(s), {attention} need attention",
                 self.rows.len()
             )),
@@ -537,6 +632,11 @@ mod tests {
         assert_eq!(b.on_key(ctrl_c), Action::Quit);
         assert_eq!(press(&mut b, KeyCode::Char('q')), Action::Quit);
         assert_eq!(press(&mut b, KeyCode::Char('r')), Action::Refresh);
+        let selected = || "A-1".to_owned();
+        assert_eq!(press(&mut b, KeyCode::Char('s')), Action::Start(selected()));
+        assert_eq!(press(&mut b, KeyCode::Char('g')), Action::Focus(selected()));
+        let mut empty = Board::new("Demo", vec![]);
+        assert_eq!(press(&mut empty, KeyCode::Char('s')), Action::None);
     }
 
     #[test]
@@ -646,6 +746,7 @@ mod tests {
         b.finish_sync(Ok(Synced {
             started,
             rows: vec![gone, seen],
+            released: vec![],
         }));
         let s = screen(&b, 130, 20);
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
@@ -657,10 +758,10 @@ mod tests {
     fn unusable_selection_files_are_ignored() {
         let tmp = assert_fs::TempDir::new().unwrap();
         let file = tmp.child("board.json");
-        assert_eq!(load_selection(file.path()), None);
+        assert_eq!(load_saved(file.path()), Saved::default());
         for bad in ["", "not json", "[]", r#"{"selected":3}"#] {
             file.write_str(bad).unwrap();
-            assert_eq!(load_selection(file.path()), None);
+            assert_eq!(load_saved(file.path()), Saved::default());
         }
     }
 
@@ -684,7 +785,7 @@ mod tests {
         };
         let quit = KeyCode::Char('q');
         open(&[KeyCode::Right, KeyCode::Char('r'), quit]).await;
-        let chosen = load_selection(&config.db_file().with_extension("board.json")).unwrap();
+        let chosen = load_saved(&saved_file(&config)).selected.unwrap();
         let reopened = open(&[quit]).await;
         assert!(reopened.contains(&format!("> {chosen}")), "{reopened}");
         assert_ne!(chosen, "PROJ-12", "the test must move off the first card");
@@ -697,11 +798,11 @@ mod tests {
         let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
-        let selection = config.db_file().with_extension("board.json");
+        let file = saved_file(&config);
         let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
         // The first selection is saved once the sync delivers rows; then quit.
         let quit_after_sync = async {
-            while !selection.exists() {
+            while load_saved(&file).selected.is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
