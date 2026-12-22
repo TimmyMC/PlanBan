@@ -190,23 +190,23 @@ fn probe(session: &str, quiet: &str, exe: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--observe") if args.len() == 4 => {
-            println!("{}", observe(&args[1], &args[2], &args[3])?);
+    let args: Vec<_> = env::args().collect();
+    match args.as_slice() {
+        [_, mode, session, window, block] if mode == "--observe" => {
+            println!("{}", observe(session, window, block)?);
             return Ok(());
         }
-        Some("--quiet") => {
+        [_, mode] if mode == "--quiet" => {
             thread::sleep(Duration::from_secs(12));
             return Ok(());
         }
-        Some("--signal") => {
+        [_, mode] if mode == "--signal" => {
             print!("\x1b]7501;state=blocked:kind=permission:app=clabby\x1b\\");
             std::io::stdout().flush()?;
             thread::sleep(Duration::from_secs(6));
             return Ok(());
         }
-        None => (),
+        [_] => (),
         _ => bail!("usage: rex_probe [--observe SESSION WINDOW BLOCK]"),
     }
     let exe = env::current_exe()?;
