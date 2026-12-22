@@ -42,7 +42,7 @@ Never promise interception of every external close action.
 4. Verify the resulting Git state and run the configured checks for that
    revision. Pass actionable failures to the agent within a retry budget.
    Pause on ambiguity, exhaustion or a protected decision.
-5. Find or open one draft PR. Monitor the current head, checks and independent
+5. Find or open one ready-for-review PR. Monitor the current head, checks and independent
    review. A new push invalidates old evidence. GitHub enforces merge rules.
 6. Verify merge or explicit abandonment, then reconcile cleanup automatically.
    Distinguish work delivered through squash merge from subsequent local commits.
