@@ -1,12 +1,4 @@
-name: Re-request dismissed reviews
-
-# When a push to a PR branch dismisses an owner's review (the gate-change
-# scenario), automatically re-request it. This way the owner gets a GitHub
-# notification instead of the PR silently stalling with no indication needed.
-#
-# Security: only re-requests from the same OWNERS allowlist that gate-integrity
-# uses to clear a gate change. Re-requesting a review is not an approval —
-# the owner still has to submit a real APPROVED review to clear gate-integrity.
+name: Re-request owner review
 
 on:
   pull_request:
@@ -17,40 +9,33 @@ permissions:
 
 jobs:
   re-request:
-    name: Re-request dismissed owner reviews
+    name: Re-request owner review after changes
     runs-on: ubuntu-latest
     steps:
-      - name: Re-request if owner review was dismissed by this push
+      - name: Restore a missing request for a previous owner reviewer
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          # Keep in sync with the OWNERS list in ci-complete.yml's gate-integrity job.
-          OWNERS: "TimmyMC"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OWNER: TimmyMC
         run: |
           set -euo pipefail
-
-          # Build map of each owner's latest non-comment review state.
-          declare -A last
-          while IFS=$'\t' read -r login state; do
-            case "$state" in
-              APPROVED|CHANGES_REQUESTED|DISMISSED) last["$login"]="$state" ;;
-            esac
-          done < <(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
-                     --jq '.[] | [.user.login, .state] | @tsv')
-
-          # Already-pending reviewers (avoid duplicate request).
-          pending=$(gh api "repos/$REPO/pulls/$PR" \
-                      --jq '[.requested_reviewers[].login] | join(" ")')
-
-          for owner in $OWNERS; do
-            if [ "${last[$owner]:-}" = "DISMISSED" ]; then
-              if printf '%s' " $pending " | grep -qw "$owner"; then
-                echo "$owner already in requested reviewers — skip."
-              else
-                echo "Re-requesting review from $owner (dismissed by push)."
-                gh api "repos/$REPO/pulls/$PR/requested_reviewers" \
-                  -X POST --field "reviewers[]=$owner"
-              fi
-            fi
-          done
+          # Submitting a comment also clears the pending request. Only notify
+          # a returning owner who has not reviewed the new commit yet.
+          info=$(gh pr view "$PR" --json state,isDraft,author,headRefOid,reviewDecision,reviewRequests,reviews)
+          request=$(jq -r --arg owner "$OWNER" --arg head "$HEAD_SHA" '
+            [.reviews[] | select(.author.login == $owner and .state != "PENDING")] as $prior |
+            .state == "OPEN" and (.isDraft | not) and .headRefOid == $head and
+            .author.login != $owner and .reviewDecision != "APPROVED" and
+            all(.reviewRequests[]; .login != $owner) and
+            any($prior[]; .commit.oid != null and .commit.oid != $head) and
+            all($prior[]; .commit.oid != $head)
+          ' <<< "$info")
+          if [ "$request" = true ]; then
+            gh api "repos/$GH_REPO/pulls/$PR/requested_reviewers" \
+              --method POST --field "reviewers[]=$OWNER" --silent
+            echo "Requested review from $OWNER on $HEAD_SHA."
+          else
+            echo "No additional owner review request needed for $HEAD_SHA."
+          fi
