@@ -54,6 +54,7 @@ fn make_config(root: &Path, issues_file: &Path) -> Config {
     );
 
     Config {
+        start: None,
         project: ProjectConfig {
             name: "test".to_string(),
             db_path: "clabby.db".to_string(),

@@ -119,3 +119,54 @@ pub async fn git_state(path: &Path) -> Result<GitState> {
 
     Ok(st)
 }
+
+/// Run git and return trimmed stdout, or its stderr as the error.
+async fn git_ok(dir: &Path, args: &str) -> Result<String> {
+    let out = git(dir, args).await?;
+    if !out.success() {
+        let verb = args.split(' ').next().unwrap_or_default();
+        return Err(Error::command(format!("git {verb}: {}", out.stderr.trim())));
+    }
+    Ok(out.stdout.trim().to_owned())
+}
+
+/// The commit checked out in a worktree.
+pub async fn head(worktree: &Path) -> Result<String> {
+    git_ok(worktree, "rev-parse --verify HEAD").await
+}
+
+/// Whether the checked-out commit is on a remote branch, as last fetched or pushed.
+pub async fn is_on_remote(worktree: &Path) -> Result<bool> {
+    let branches = git_ok(worktree, "branch -r --contains HEAD").await?;
+    Ok(!branches.is_empty())
+}
+
+/// Files that would be lost with a worktree: every change, untracked file and
+/// ignored path, except ignored paths named by `disposable`.
+pub async fn files_at_risk(worktree: &Path, disposable: &[String]) -> Result<Vec<String>> {
+    let args = "status --porcelain --untracked-files=normal --ignored=traditional";
+    let out = git(worktree, args).await?;
+    if !out.success() {
+        return Err(Error::command(format!("git status: {}", out.stderr.trim())));
+    }
+    let may_delete = |path: &str| {
+        let path = path.trim_end_matches('/');
+        disposable.iter().any(|d| {
+            let d = d.trim_end_matches('/');
+            path == d || path.ends_with(&format!("/{d}"))
+        })
+    };
+    let at_risk = |line: &&str| !line.strip_prefix("!! ").is_some_and(may_delete);
+    Ok(out
+        .stdout
+        .lines()
+        .filter(at_risk)
+        .map(|line| line.get(3..).unwrap_or(line).to_owned())
+        .collect())
+}
+
+/// Remove a worktree without force, so git still refuses if it finds changes.
+pub async fn remove_worktree(repo_dir: &Path, worktree: &Path) -> Result<()> {
+    let args = format!("worktree remove \"{}\"", worktree.display());
+    git_ok(repo_dir, &args).await.map(|_| ())
+}
