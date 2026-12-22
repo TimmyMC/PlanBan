@@ -90,6 +90,9 @@ pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
 /// One unsafe workspace does not stop the others; each outcome is reported.
 pub async fn release_delivered(config: &Config, db: &Db) -> Result<Vec<String>> {
     let mut messages = Vec::new();
+    if config.start.is_none() {
+        return Ok(messages); // a read-only profile may share this database
+    }
     for run in db.open_runs().await? {
         if run.state != RunState::Active {
             continue;

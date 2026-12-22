@@ -886,5 +886,10 @@ two = ["agent-two"]
         assert!(!p.worktree_exists());
         assert!(p.path("wt/PROJ-2").exists());
         p.run(&["release"]).success().stdout("");
+
+        // A profile without [start] can share the database and leaves runs alone.
+        let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
+        p.write("repo/clabby.toml", config.split("[start]").next().unwrap());
+        p.run(&["release"]).success().stdout("");
     }
 }
