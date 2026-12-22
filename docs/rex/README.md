@@ -2,11 +2,13 @@
 
 **First usable milestone:** Start work on a real Clabby issue from a keyboard
 board, switch to its agent in Rex, return, then safely release the workspace.
-Use that workflow to build tickets 5–8. Continue using the existing PR checks
-and human authorization during the pilot.
+Use that workflow to start [agent attention (#199)](https://github.com/TimmyMC/PlanBan/issues/199)
+and complete the remaining milestone work. Keep the existing PR checks and
+human authorization during the pilot.
 
-Read the [Constitution](../CONSTITUTION.md), the
-[eight milestone tickets](tickets.md) and the [backlog decisions](backlog.md).
+The [GitHub roadmap (#194)](https://github.com/TimmyMC/PlanBan/issues/194)
+links to the issues that define acceptance criteria, blockers and current status.
+See the [Constitution](../CONSTITUTION.md) and [backlog decisions](backlog.md).
 The [owner-approved amendment](https://github.com/TimmyMC/PlanBan/pull/193)
 supersedes the [original proposal](constitution-proposal.md).
 
@@ -73,8 +75,9 @@ Listing blocks alone did not expose the signal. Both agent binaries ran
 
 The empty Rex sessions persisted after their commands ended. Both test sessions
 and worktrees were removed after checking ownership, emptiness and Git state.
-This tests the integration mechanism. Ticket 1 still requires live harness
-signals, failure cases and macOS verification before a frontend cutover.
+The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195)
+still requires live harness signals, failure cases and macOS verification
+before a frontend cutover.
 
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
 checks. The [live GitHub example](../examples/github-live/README.md) runs
