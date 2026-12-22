@@ -141,5 +141,6 @@ exits nonzero. Record process exit separately with `rex run --wait`.
 
 ## Remaining evidence
 
-Repeat every check on Apple Silicon macOS, including the synthetic smoke test.
+Repeat every check on Apple Silicon macOS, including the synthetic smoke test
+([#213](https://github.com/TimmyMC/PlanBan/issues/213)).
 Missing evidence stays unknown. Keep the existing desktop UI until validated.
