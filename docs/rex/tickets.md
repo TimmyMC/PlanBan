@@ -17,8 +17,8 @@ are proposals for human confirmation. None grants authorization.
 | 8 | [#202 Mandatory cleanup](https://github.com/TimmyMC/PlanBan/issues/202) |
 
 The [product spec](README.md) defines the common boundaries. Start with a
-disposable spike. Require owner acceptance of the [policy changes](constitution-proposal.md)
-before changing product behavior. Preserve all existing quality gates.
+disposable spike. Follow the [adopted Constitution](../CONSTITUTION.md)
+and preserve all existing quality gates.
 
 ## 1. Prove Rex can reconnect to the right issue
 
