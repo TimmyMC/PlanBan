@@ -187,7 +187,8 @@ selects only write-collaborator-authored issues and re-queues failures to `statu
 Lifecycle: `status:unrefined → status:refined → (human) status:ready → status:in-progress →
 (PR) → merged`, with `status:needs-decision` (blocked on a human) and `status:deferred` (retry)
 as off-ramps. The refiner only ever reaches `status:refined`; a human applies `status:ready`,
-which is the gate between refinement and implementation. Routing:
+which is the gate between refinement and implementation. That is one click: add the label, also to
+several issues at once from the issue list, and the guard removes the earlier status. Routing:
 `complexity:{haiku,sonnet,opus}`, `agent-review`, `review:{passed,changes-requested}`. Holds:
 `do-not-merge` (human stop). The taxonomy is version-controlled in `.github/labels.yml` and synced
 by `label-sync.yml`.
