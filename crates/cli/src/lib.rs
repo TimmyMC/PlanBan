@@ -36,8 +36,20 @@ pub enum Command {
         #[arg(long)]
         watch: bool,
     },
-    /// Browse issues on a keyboard-driven board (read-only).
+    /// Browse and start issues on a keyboard-driven board.
     Board,
+    /// Start an agent on an issue in its own worktree and Rex window.
+    Start {
+        key: String,
+        /// Agent from [start.launch] (default: the configured one).
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Focus an issue's agent in Rex, or the board when no issue is given.
+    Focus { key: Option<String> },
+    /// Remove an issue's workspace if nothing would be lost. Without an issue,
+    /// releases every workspace whose work has been delivered.
+    Release { key: Option<String> },
     /// Issue operations.
     #[command(subcommand)]
     Issue(IssueCmd),

@@ -139,3 +139,31 @@ fn github_pages_preserve_work_and_exclude_tracking_only_issues() {
         .assert()
         .failure();
 }
+
+#[test]
+fn the_work_profile_only_adds_managed_starts() {
+    let example = std::path::Path::new("../../docs/examples/github-live");
+    let read_only = clabby_core::Config::load(example.join("clabby.toml")).unwrap();
+    let work = clabby_core::Config::load(example.join("work.toml")).unwrap();
+    assert!(read_only.start.is_none() && read_only.tracker.push.is_none());
+    assert_eq!(work.db_file(), read_only.db_file());
+    let start = work.start.unwrap();
+    assert!(start.launch.contains_key(&start.agent));
+}
+
+#[test]
+fn claiming_refuses_every_change_except_ready_to_in_progress() {
+    // Refused from the arguments alone, before any GitHub call.
+    for args in [
+        ["GH-1", "ready"],
+        ["GH-1", "refined"],
+        ["1; x", "in-progress"],
+    ] {
+        Command::new("node")
+            .arg("../../docs/examples/github-live/claim.mjs")
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("refusing"));
+    }
+}

@@ -32,12 +32,12 @@ use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 
 use crate::model::{
-    Issue, Session, SessionKind, SessionStatus, StepRun, StepStatus, TransitionRun,
+    Issue, Run, RunState, Session, SessionKind, SessionStatus, StepRun, StepStatus, TransitionRun,
     TransitionStatus, Worktree,
 };
 use crate::schema::{
-    audit_log, cron_runs, issues, session_logs, sessions, step_runs, sync_log, transition_runs,
-    worktrees,
+    audit_log, cron_runs, issues, runs, session_logs, sessions, step_runs, sync_log,
+    transition_runs, worktrees,
 };
 use crate::{Error, Result};
 
@@ -237,6 +237,33 @@ struct StepRunRow {
     exit_code: Option<i64>,
     stderr: Option<String>,
     created_at: String,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = runs, check_for_backend(diesel::sqlite::Sqlite))]
+struct RunRow {
+    id: i64,
+    issue_key: String,
+    agent: String,
+    state: String,
+    branch: String,
+    worktree_path: String,
+    terminal: Option<String>,
+    session_id: Option<i64>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = runs)]
+struct NewRunRow {
+    issue_key: String,
+    agent: String,
+    state: String,
+    branch: String,
+    worktree_path: String,
+    created_at: String,
+    updated_at: String,
 }
 
 #[derive(Insertable)]
@@ -531,6 +558,74 @@ impl Db {
         Ok(row.map(row_to_worktree))
     }
 
+    pub async fn delete_worktree(&self, path: &str) -> Result<()> {
+        let mut conn = self.conn().await?;
+        diesel::delete(worktrees::table.filter(worktrees::path.eq(path.to_owned())))
+            .execute(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    // ---- managed starts -----------------------------------------------------
+
+    /// Save a new run. Fails if the issue already has an unreleased one.
+    pub async fn insert_run(
+        &self,
+        issue_key: &str,
+        agent: &str,
+        branch: &str,
+        worktree_path: &str,
+    ) -> Result<Run> {
+        let mut conn = self.conn().await?;
+        let now = Utc::now().to_rfc3339();
+        let row = diesel::insert_into(runs::table)
+            .values(NewRunRow {
+                issue_key: issue_key.to_owned(),
+                agent: agent.to_owned(),
+                state: RunState::Claiming.as_str().to_owned(),
+                branch: branch.to_owned(),
+                worktree_path: worktree_path.to_owned(),
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .returning(RunRow::as_returning())
+            .get_result(&mut conn)
+            .await?;
+        row_to_run(row)
+    }
+
+    /// Persist a run's state, terminal and session.
+    pub async fn update_run(&self, run: &Run) -> Result<()> {
+        let mut conn = self.conn().await?;
+        diesel::update(runs::table.filter(runs::id.eq(run.id)))
+            .set((
+                runs::state.eq(run.state.as_str().to_owned()),
+                runs::terminal.eq(run.terminal.clone()),
+                runs::session_id.eq(run.session_id),
+                runs::updated_at.eq(Utc::now().to_rfc3339()),
+            ))
+            .execute(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Every unreleased run, oldest first.
+    pub async fn open_runs(&self) -> Result<Vec<Run>> {
+        let mut conn = self.conn().await?;
+        let rows = runs::table
+            .filter(runs::state.ne(RunState::Released.as_str().to_owned()))
+            .order(runs::id.asc())
+            .select(RunRow::as_select())
+            .load(&mut conn)
+            .await?;
+        rows.into_iter().map(row_to_run).collect()
+    }
+
+    pub async fn open_run(&self, issue_key: &str) -> Result<Option<Run>> {
+        let runs = self.open_runs().await?;
+        Ok(runs.into_iter().find(|r| r.issue_key == issue_key))
+    }
+
     // ---- logs of cross-cutting activity ------------------------------------
 
     pub async fn insert_sync_log(
@@ -777,6 +872,21 @@ fn row_to_session(r: SessionRow) -> Result<Session> {
         exit_code: r.exit_code,
         started_at: parse_ts(&r.started_at),
         updated_at: parse_ts(&r.updated_at),
+    })
+}
+
+fn row_to_run(row: RunRow) -> Result<Run> {
+    Ok(Run {
+        id: row.id,
+        issue_key: row.issue_key,
+        agent: row.agent,
+        state: row.state.parse()?,
+        branch: row.branch,
+        worktree_path: row.worktree_path,
+        terminal: row.terminal,
+        session_id: row.session_id,
+        created_at: parse_ts(&row.created_at),
+        updated_at: parse_ts(&row.updated_at),
     })
 }
 

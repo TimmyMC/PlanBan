@@ -27,6 +27,7 @@ pub mod overview;
 pub mod runner;
 mod schema;
 pub mod session;
+pub mod start;
 pub mod sync;
 pub mod template;
 
@@ -35,6 +36,6 @@ pub use db::Db;
 pub use error::{Error, Result};
 pub use events::{Event, EventBus};
 pub use model::{
-    GitState, Issue, Session, SessionKind, SessionStatus, StepRun, StepStatus, TransitionRun,
-    TransitionStatus, Worktree,
+    GitState, Issue, Run, RunState, Session, SessionKind, SessionStatus, StepRun, StepStatus,
+    TransitionRun, TransitionStatus, Worktree,
 };

@@ -118,3 +118,18 @@ diesel::table! {
         created_at -> Text,
     }
 }
+
+diesel::table! {
+    runs (id) {
+        id -> BigInt,
+        issue_key -> Text,
+        agent -> Text,
+        state -> Text,
+        branch -> Text,
+        worktree_path -> Text,
+        terminal -> Nullable<Text>,
+        session_id -> Nullable<BigInt>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}

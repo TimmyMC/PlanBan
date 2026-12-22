@@ -1,0 +1,327 @@
+//! Managed starts: claim an issue, give it a workspace, and later release it.
+//!
+//! The run is saved before each external effect, so a repeated call continues an
+//! interrupted start rather than duplicating it (§2). Opening the agent's terminal
+//! belongs to the driver (§7): it calls [`prepare`], launches the returned argument
+//! list, then [`launched`].
+
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use serde_json::{json, Value};
+
+use crate::config::{Config, StartConfig};
+use crate::db::{Db, NewSession};
+use crate::events::EventBus;
+use crate::model::{Run, RunState, SessionKind, SessionStatus};
+use crate::{git, runner, sync, template, Error, Result};
+
+pub enum Prepared {
+    /// The issue already has a recorded agent.
+    Running(Run),
+    /// The workspace is ready for `argv` to be launched in it.
+    Launch { run: Run, argv: Vec<String> },
+}
+
+/// Serialize starts and releases across processes. Held until the file is dropped;
+/// the operating system frees it if the process dies.
+pub fn lock(config: &Config) -> Result<File> {
+    let file = File::create(config.db_file().with_extension("start.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::other(
+            "another start or release is in progress; try again when it finishes",
+        )),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn settings(config: &Config) -> Result<&StartConfig> {
+    let missing = || Error::config("[start] is not configured; cannot start or release issues");
+    config.start.as_ref().ok_or_else(missing)
+}
+
+/// Keys become path, branch and command text, so allow only plain characters.
+fn check_key(key: &str) -> Result<()> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let starts_plain = key.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if starts_plain && key.chars().all(plain) && !key.contains("..") && !key.ends_with('.') {
+        return Ok(());
+    }
+    Err(Error::other(format!(
+        "issue key {key:?} is not safe to use in a path"
+    )))
+}
+
+fn context(run: &Run) -> Value {
+    json!({
+        "key": run.issue_key,
+        "branch": run.branch,
+        "worktree_path": run.worktree_path,
+    })
+}
+
+/// Run a configured command from the repository, turning failure into an error.
+async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Result<()> {
+    let line = template::render(template, ctx)?;
+    let out = runner::run_capture(&line, Some(&config.repo_dir())).await?;
+    if out.success() {
+        return Ok(());
+    }
+    let detail = [out.stderr.trim(), out.stdout.trim()].join(" ");
+    Err(Error::command(format!("{what}: {}", detail.trim())))
+}
+
+/// Claim the issue and create its workspace, continuing any interrupted attempt.
+/// Call with [`lock`] held.
+pub async fn prepare(
+    db: &Db,
+    config: &Config,
+    bus: &EventBus,
+    key: &str,
+    agent: Option<&str>,
+) -> Result<Prepared> {
+    let start = settings(config)?;
+    check_key(key)?;
+
+    // Decide from the tracker as it is now, never from the cache.
+    let began = Utc::now();
+    sync::sync(db, config, bus).await?;
+    let issue = db.get_issue(key).await?;
+    let issue = issue
+        .filter(|i| i.last_synced.is_some_and(|seen| seen >= began))
+        .ok_or_else(|| Error::not_found(format!("the tracker did not return issue '{key}'")))?;
+    let status = issue.tracker_status.as_str();
+
+    let mut run = match db.open_run(key).await? {
+        Some(run) if run.state == RunState::Active => return Ok(Prepared::Running(run)),
+        Some(run) if run.state == RunState::Claiming && status == start.claim => {
+            return Err(Error::other(format!(
+                "{key} is '{status}', but an earlier start never confirmed the claim was \
+                 Clabby's. Check the tracker, then run `clabby release {key}` to discard it"
+            )));
+        }
+        Some(run) if run.state != RunState::Claiming && status != start.claim => {
+            return Err(Error::other(format!(
+                "{key} moved to '{status}' in the tracker after Clabby claimed it"
+            )));
+        }
+        existing => {
+            if existing
+                .as_ref()
+                .is_none_or(|r| r.state == RunState::Claiming)
+            {
+                if status != start.from {
+                    return Err(Error::other(format!(
+                        "{key} is '{status}'; only '{}' issues can be started",
+                        start.from
+                    )));
+                }
+                let what = format!("{key} is not eligible");
+                command(config, &what, &start.check, &json!({ "key": key })).await?;
+            }
+            match existing {
+                Some(run) => run,
+                None => new_run(db, config, start, key, agent).await?,
+            }
+        }
+    };
+    // Resolve the agent before any effect; a resumed run keeps its original one.
+    let argv = argv(start, &run)?;
+
+    if run.state == RunState::Claiming {
+        sync::push_status(db, config, key, &start.claim).await?;
+        run.state = RunState::Claimed;
+        db.update_run(&run).await?;
+    }
+    if run.state == RunState::Claimed {
+        create_workspace(db, config, start, &run).await?;
+    }
+    Ok(Prepared::Launch { run, argv })
+}
+
+async fn new_run(
+    db: &Db,
+    config: &Config,
+    start: &StartConfig,
+    key: &str,
+    agent: Option<&str>,
+) -> Result<Run> {
+    let agent = agent.unwrap_or(&start.agent);
+    if !start.launch.contains_key(agent) {
+        return Err(Error::not_found(format!(
+            "agent '{agent}' is not in [start.launch]"
+        )));
+    }
+    let branch = template::render(&start.branch, &json!({ "key": key }))?;
+    // Absolute, because the terminal does not share this process's directory.
+    let path = std::path::absolute(config.worktrees_dir().join(key))?;
+    db.insert_run(key, agent, &branch, &path.display().to_string())
+        .await
+}
+
+fn argv(start: &StartConfig, run: &Run) -> Result<Vec<String>> {
+    let templates = start.launch.get(&run.agent).filter(|args| !args.is_empty());
+    let templates = templates.ok_or_else(|| {
+        Error::config(format!("[start.launch] has no command for '{}'", run.agent))
+    })?;
+    let ctx = context(run);
+    templates
+        .iter()
+        .map(|arg| template::render(arg, &ctx))
+        .collect()
+}
+
+async fn create_workspace(db: &Db, config: &Config, start: &StartConfig, run: &Run) -> Result<()> {
+    let repo = config.repo_dir();
+    let path = Path::new(&run.worktree_path);
+    if !is_our_worktree(&repo, path, Some(&run.branch)).await? {
+        if path.exists() {
+            return Err(Error::other(format!(
+                "{} already exists and is not the worktree for {}",
+                path.display(),
+                run.branch
+            )));
+        }
+        if let Some(refresh) = &start.refresh {
+            command(config, "updating the base failed", refresh, &context(run)).await?;
+        }
+        git::add_worktree(&repo, path, Some(&run.branch), true, Some(&start.base)).await?;
+    }
+    db.upsert_worktree(&crate::model::Worktree {
+        path: run.worktree_path.clone(),
+        issue_key: Some(run.issue_key.clone()),
+        branch: Some(run.branch.clone()),
+        created_at: Utc::now(),
+    })
+    .await
+}
+
+async fn is_our_worktree(repo: &Path, path: &Path, branch: Option<&str>) -> Result<bool> {
+    let Ok(path) = path.canonicalize() else {
+        return Ok(false);
+    };
+    let known = git::list_worktrees(repo).await?;
+    Ok(known.iter().any(|(p, b)| {
+        PathBuf::from(p).canonicalize().is_ok_and(|p| p == path)
+            && branch.is_none_or(|branch| b.as_deref() == Some(branch))
+    }))
+}
+
+/// Record that the driver is about to open a terminal described by `terminal`.
+pub async fn launching(db: &Db, run: &mut Run, terminal: String) -> Result<()> {
+    run.state = RunState::Launching;
+    run.terminal = Some(terminal);
+    db.update_run(run).await
+}
+
+/// Record the agent's terminal and show the agent in the overview.
+pub async fn launched(db: &Db, run: &mut Run, terminal: String) -> Result<()> {
+    let session = db
+        .insert_session(NewSession {
+            issue_key: &run.issue_key,
+            kind: SessionKind::Managed,
+            pid: None,
+            worktree_path: Some(&run.worktree_path),
+            branch: Some(&run.branch),
+            agent: Some(&run.agent),
+            status: SessionStatus::Running,
+            log_path: None,
+        })
+        .await?;
+    run.state = RunState::Active;
+    run.terminal = Some(terminal);
+    run.session_id = Some(session.id);
+    db.update_run(run).await
+}
+
+/// Record that the agent's terminal is gone. This says nothing about success.
+pub async fn disconnected(db: &Db, run: &Run) -> Result<()> {
+    let Some(id) = run.session_id else {
+        return Ok(());
+    };
+    let session = db.get_session(id).await?;
+    if session.is_some_and(|s| !s.status.is_terminal()) {
+        db.update_session_status(id, SessionStatus::Exited, None)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Whether the configured check confirms the workspace's exact commit was delivered.
+pub async fn is_delivered(config: &Config, run: &Run) -> Result<bool> {
+    let Some(delivered) = &settings(config)?.delivered else {
+        return Ok(false);
+    };
+    let path = Path::new(&run.worktree_path);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut ctx = context(run);
+    ctx["head"] = json!(git::head(path).await?);
+    let line = template::render(delivered, &ctx)?;
+    let out = runner::run_capture(&line, Some(&config.repo_dir())).await?;
+    Ok(out.success())
+}
+
+/// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
+/// change nothing and say why. The local branch is kept. Call with [`lock`] held,
+/// after confirming the agent's terminal is gone.
+pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
+    let start = settings(config)?;
+    let repo = config.repo_dir();
+    let path = Path::new(&run.worktree_path);
+    // An unconfirmed claim never got as far as creating a workspace.
+    let created = run.state != RunState::Claiming;
+    if created && path.exists() {
+        if !is_our_worktree(&repo, path, None).await? {
+            return Err(Error::other(format!(
+                "{} is not a worktree of this repository",
+                path.display()
+            )));
+        }
+        let files = git::files_at_risk(path, &start.disposable).await?;
+        if !files.is_empty() {
+            let shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            return Err(Error::other(format!(
+                "{} file(s) would be lost, including {shown}",
+                files.len()
+            )));
+        }
+        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
+            return Err(Error::other("its latest commit is not on the remote"));
+        }
+        git::remove_worktree(&repo, path).await?;
+    }
+    if created {
+        db.delete_worktree(&run.worktree_path).await?;
+    }
+    disconnected(db, run).await?;
+    run.state = RunState::Released;
+    db.update_run(run).await?;
+    db.insert_audit(
+        "release",
+        Some(&run.issue_key),
+        None,
+        Some(&run.worktree_path),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_keys_are_accepted() {
+        for key in ["GH-198", "PROJ-1", "a.b_c"] {
+            assert!(check_key(key).is_ok(), "{key}");
+        }
+        for key in [
+            "", "-b", "../x", "a..b", "a/b", "a b", "a\"&calc", "a%PATH%", "é", "a.",
+        ] {
+            assert!(check_key(key).is_err(), "{key}");
+        }
+    }
+}
