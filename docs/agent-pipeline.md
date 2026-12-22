@@ -37,7 +37,8 @@ On resumption, re-read GitHub and local state before repeating an operation.
 
 ## Review routing
 
-CI and CodeQL must pass on the selected commit. The App reviews
+Claude waits for passing CI and CodeQL on the selected commit. When only
+the owner gate is red, Claude can still give advisory feedback. The App reviews
 `complexity:haiku` with Sonnet and `complexity:sonnet` with Opus. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. For `complexity:opus` and protected paths, the App can

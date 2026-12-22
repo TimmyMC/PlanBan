@@ -17,15 +17,25 @@ def jobs_pass(jobs):
     return {name: job["result"] for name, job in jobs.items()} == expected
 
 
-def review_ready(pr, head):
+def review_ready(pr, head, advisory=False):
     if pr["headRefOid"] != head:
         return False
     checks = pr["statusCheckRollup"]
-    ci = [c for c in checks if c.get("workflowName") == "CI complete" and c["name"] == "CI complete"]
+    ci = [c for c in checks if c.get("workflowName") == "CI complete"]
     scans = [c for c in checks if c.get("workflowName") == "CodeQL"]
-    return bool(ci and scans) and all(
-        c["status"] == "COMPLETED" and c["conclusion"] == "SUCCESS" for c in ci + scans
-    )
+    if not scans or any(c["status"] != "COMPLETED" for c in ci + scans):
+        return False
+    if any(c["conclusion"] != "SUCCESS" for c in scans):
+        return False
+    results = {c["name"]: c["conclusion"] for c in ci}
+    if len(results) != len(ci):
+        return False
+    if results.get("CI complete") == "SUCCESS":
+        return True
+    # Owner approval may be the only thing holding up the aggregate.
+    return (advisory and results.get("CI complete") == results.get("Gate integrity") == "FAILURE"
+            and all(result in ("SUCCESS", "SKIPPED") for name, result in results.items()
+                    if name not in ("CI complete", "Gate integrity")))
 
 
 def verdict(reviews, head, advisory):
@@ -53,7 +63,7 @@ def review(command, number, head, mode):
     if command == "prepare":
         if result:
             print("Already reviewed:", result)
-        elif review_ready(pr, head):
+        elif review_ready(pr, head, advisory=mode == "true"):
             print("ready")
         else:
             print("Waiting for successful CI and CodeQL")

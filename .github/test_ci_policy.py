@@ -34,6 +34,17 @@ class Reviewer(unittest.TestCase):
                        [ci, dict(scan, conclusion="FAILURE")], [dict(ci, conclusion="SKIPPED"), scan]):
             self.assertFalse(review_ready(dict(pr, statusCheckRollup=checks), "abc"))
 
+    def test_only_advisory_review_can_run_while_waiting_for_owner(self):
+        def check(name, result, workflow="CI complete"):
+            return dict(name=name, workflowName=workflow, conclusion=result, status="COMPLETED")
+        checks = [check("CI complete", "FAILURE"), check("Gate integrity", "FAILURE"),
+                  check("Lint & test", "SUCCESS"), check("Analyze (rust)", "SUCCESS", "CodeQL")]
+        pr = dict(headRefOid="abc", statusCheckRollup=checks)
+        self.assertFalse(review_ready(pr, "abc"))
+        self.assertTrue(review_ready(pr, "abc", advisory=True))
+        checks.append(check("Coverage", "FAILURE"))
+        self.assertFalse(review_ready(pr, "abc", advisory=True))
+
     def test_only_a_verdict_from_the_reviewer_on_this_commit_counts(self):
         review = dict(user={"login": "claude[bot]"}, commit_id="abc", state="APPROVED")
         self.assertEqual(verdict([review], "abc", False), "APPROVED")
