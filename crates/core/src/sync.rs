@@ -8,7 +8,7 @@
 use chrono::Utc;
 use serde_json::json;
 
-use crate::config::Config;
+use crate::config::{Config, TrackerMap};
 use crate::db::Db;
 use crate::events::{Event, EventBus};
 use crate::model::Issue;
@@ -45,55 +45,75 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
     })?;
 
     let mut outcome = SyncOutcome::default();
-    for item in items {
-        let key = match jsonpath::get_str(item, &map.key) {
-            Some(k) if !k.is_empty() => k,
-            _ => continue, // an item with no key isn't actionable
+    let mut errors = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let parsed = match parse_item(item, map) {
+            Ok(parsed) => parsed,
+            Err(reason) => {
+                let detail = format!("item {}: {reason}", index + 1);
+                tracing::warn!("skipping tracker {detail}");
+                errors.push(detail);
+                continue;
+            }
         };
-        let summary = jsonpath::get_str(item, &map.summary).unwrap_or_default();
-        let tracker_status = jsonpath::get_str(item, &map.status).unwrap_or_default();
-        let assignee = map
-            .assignee
-            .as_deref()
-            .and_then(|p| jsonpath::get_str(item, p));
-        let url = map.url.as_deref().and_then(|p| jsonpath::get_str(item, p));
-        let labels = map
-            .labels
-            .as_deref()
-            .map(|p| jsonpath::get_str_array(item, p))
-            .unwrap_or_default();
-
-        let existing = db.get_issue(&key).await?;
-        let issue = reconcile(
-            existing,
-            key.clone(),
-            summary,
-            tracker_status,
-            assignee,
-            url,
-            labels,
-        );
+        let existing = db.get_issue(&parsed.key).await?;
+        let issue = reconcile(existing, parsed);
 
         if issue.diverged {
             outcome.diverged += 1;
-            outcome.diverged_keys.push(key.clone());
+            outcome.diverged_keys.push(issue.key.clone());
         }
         db.upsert_issue(&issue).await?;
         bus.publish(Event::IssueSynced {
-            key: key.clone(),
-            status: issue.tracker_status.clone(),
+            key: issue.key,
+            status: issue.tracker_status,
             diverged: issue.diverged,
         });
         outcome.fetched += 1;
     }
 
-    db.insert_sync_log(outcome.fetched as i64, outcome.diverged as i64, None)
-        .await?;
+    let detail = (!errors.is_empty()).then(|| errors.join("\n"));
+    db.insert_sync_log(
+        outcome.fetched as i64,
+        outcome.diverged as i64,
+        detail.as_deref(),
+    )
+    .await?;
     bus.publish(Event::SyncCompleted {
         fetched: outcome.fetched,
         diverged: outcome.diverged,
     });
     Ok(outcome)
+}
+
+fn parse_item(item: &serde_json::Value, map: &TrackerMap) -> std::result::Result<Issue, String> {
+    let scalar = |path: &str| {
+        jsonpath::get_str(item, path).ok_or_else(|| format!("expected scalar at {path}"))
+    };
+    let optional = |path: &str| {
+        jsonpath::get(item, path)
+            .filter(|value| !value.is_null())
+            .map(|_| scalar(path))
+            .transpose()
+    };
+    let key = scalar(&map.key)?;
+    if key.is_empty() {
+        return Err(format!("empty {}", map.key));
+    }
+    let mut issue = Issue::new(key, scalar(&map.summary)?, scalar(&map.status)?);
+    if let Some(path) = &map.assignee {
+        issue.assignee = optional(path)?;
+    }
+    if let Some(path) = &map.url {
+        issue.url = optional(path)?;
+    }
+    if let Some(path) = &map.labels {
+        if jsonpath::get(item, path).is_some_and(|v| !v.is_null() && !v.is_array()) {
+            return Err(format!("expected array at {path}"));
+        }
+        issue.labels = jsonpath::get_str_array(item, path);
+    }
+    Ok(issue)
 }
 
 /// Push a status change to the tracker, then record it locally so future pulls
@@ -119,44 +139,14 @@ pub async fn push_status(db: &Db, config: &Config, key: &str, target: &str) -> R
 
 /// The reconciliation rule (§4). The tracker always wins on the *value*; the only
 /// question is whether the change was ours (reconciled) or external (diverged).
-fn reconcile(
-    existing: Option<Issue>,
-    key: String,
-    summary: String,
-    tracker_status: String,
-    assignee: Option<String>,
-    url: Option<String>,
-    labels: Vec<String>,
-) -> Issue {
-    match existing {
-        None => {
-            // First time we've seen this issue: adopt everything, no divergence.
-            let mut i = Issue::new(key, summary, &tracker_status);
-            i.assignee = assignee;
-            i.url = url;
-            i.labels = labels;
-            i.last_synced = Some(Utc::now());
-            i
-        }
-        Some(mut i) => {
-            i.summary = summary;
-            i.assignee = assignee;
-            i.url = url;
-            i.labels = labels;
-            i.last_synced = Some(Utc::now());
-
-            if tracker_status != i.local_status {
-                let we_caused = i.last_pushed_status.as_deref() == Some(tracker_status.as_str());
-                // Tracker wins regardless; flag only when we weren't the cause.
-                i.local_status = tracker_status.clone();
-                i.diverged = !we_caused;
-            } else {
-                i.diverged = false;
-            }
-            i.tracker_status = tracker_status;
-            i
-        }
+fn reconcile(existing: Option<Issue>, mut incoming: Issue) -> Issue {
+    incoming.last_synced = Some(Utc::now());
+    if let Some(previous) = existing {
+        incoming.last_pushed_status = previous.last_pushed_status;
+        incoming.diverged = incoming.tracker_status != previous.local_status
+            && incoming.last_pushed_status.as_deref() != Some(incoming.tracker_status.as_str());
     }
+    incoming
 }
 
 #[cfg(test)]
@@ -169,15 +159,7 @@ mod tests {
 
     #[test]
     fn new_issue_is_not_diverged() {
-        let i = reconcile(
-            None,
-            "P-1".into(),
-            "s".into(),
-            "To Do".into(),
-            None,
-            None,
-            vec![],
-        );
+        let i = reconcile(None, seen("P-1", "To Do"));
         assert!(!i.diverged);
         assert_eq!(i.tracker_status, "To Do");
         assert_eq!(i.local_status, "To Do");
@@ -186,15 +168,7 @@ mod tests {
     #[test]
     fn unchanged_status_is_not_diverged() {
         let existing = seen("P-1", "In Progress");
-        let i = reconcile(
-            Some(existing),
-            "P-1".into(),
-            "s".into(),
-            "In Progress".into(),
-            None,
-            None,
-            vec![],
-        );
+        let i = reconcile(Some(existing), seen("P-1", "In Progress"));
         assert!(!i.diverged);
     }
 
@@ -205,15 +179,7 @@ mod tests {
         existing.local_status = "In Review".into();
         existing.last_pushed_status = Some("In Review".into());
         // Tracker now reports the value we pushed.
-        let i = reconcile(
-            Some(existing),
-            "P-1".into(),
-            "s".into(),
-            "In Review".into(),
-            None,
-            None,
-            vec![],
-        );
+        let i = reconcile(Some(existing), seen("P-1", "In Review"));
         assert!(!i.diverged);
         assert_eq!(i.local_status, "In Review");
     }
@@ -224,15 +190,7 @@ mod tests {
         existing.local_status = "In Progress".into();
         existing.last_pushed_status = Some("In Progress".into());
         // Someone else moved it to Done in the tracker.
-        let i = reconcile(
-            Some(existing),
-            "P-1".into(),
-            "s".into(),
-            "Done".into(),
-            None,
-            None,
-            vec![],
-        );
+        let i = reconcile(Some(existing), seen("P-1", "Done"));
         assert!(i.diverged);
         assert_eq!(i.local_status, "Done");
         assert_eq!(i.tracker_status, "Done");

@@ -9,7 +9,7 @@ use clabby_core::config::{
     AgentConfig, Config, HooksConfig, ProjectConfig, TrackerConfig, TrackerMap,
 };
 use clabby_core::db::Db;
-use clabby_core::events::EventBus;
+use clabby_core::events::{Event, EventBus};
 use clabby_core::model::SessionStatus;
 use clabby_core::runner::run_capture;
 use clabby_core::{git, overview, session, sync};
@@ -177,19 +177,43 @@ async fn full_pipeline() {
     assert!(!p1row.sessions.is_empty());
 }
 
-/// An item with no key isn't actionable and must be skipped during sync — only
-/// the well-formed issue is counted/persisted.
 #[tokio::test]
-async fn sync_skips_items_without_a_key() {
+async fn sync_empty_page_only_reports_completion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("issues.json");
+    std::fs::write(&file, r#"{"issues":[]}"#).unwrap();
+    let config = make_config(tmp.path(), &file);
+    let db = Db::connect(config.db_file()).await.unwrap();
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+
+    let out = sync::sync(&db, &config, &bus).await.unwrap();
+    assert_eq!((out.fetched, out.diverged), (0, 0));
+    assert!(out.diverged_keys.is_empty());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::SyncCompleted {
+            fetched: 0,
+            diverged: 0
+        })
+    ));
+    assert!(events.is_empty());
+}
+
+#[tokio::test]
+async fn sync_logs_bad_items_and_reconciles_valid_neighbors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let issues_file = root.join("issues.json");
 
-    // One valid issue and one with an empty key.
     std::fs::write(
         &issues_file,
         r#"{ "issues": [
+            { "key": "PROJ-1", "fields": { "summary": "first", "status": { "name": "Ready" } } },
             { "key": "", "fields": { "summary": "no key", "status": { "name": "To Do" } } },
+            { "key": {}, "fields": {} },
+            { "key": "PROJ-1", "fields": { "summary": "broken", "status": { "name": [] } } },
+            { "key": "PROJ-2", "fields": { "summary": {}, "status": { "name": "Done" } } },
             { "key": "PROJ-9", "fields": { "summary": "real", "status": { "name": "To Do" } } }
         ] }"#,
     )
@@ -200,9 +224,37 @@ async fn sync_skips_items_without_a_key() {
     let bus = EventBus::new();
 
     let out = sync::sync(&db, &config, &bus).await.unwrap();
-    assert_eq!(out.fetched, 1, "the empty-key item must be skipped");
-    assert!(db.get_issue("PROJ-9").await.unwrap().is_some());
-    assert_eq!(db.list_issues().await.unwrap().len(), 1);
+    assert_eq!((out.fetched, out.diverged), (2, 0));
+    assert_eq!(db.list_issues().await.unwrap().len(), 2);
+    assert_eq!(
+        db.get_issue("PROJ-1").await.unwrap().unwrap().local_status,
+        "Ready"
+    );
+    let last = db.get_issue("PROJ-9").await.unwrap().unwrap();
+    assert_eq!(last.summary, "real");
+    assert_eq!(last.assignee, None);
+    assert_eq!(last.url, None);
+    assert!(last.labels.is_empty());
+
+    use diesel::{Connection, RunQueryDsl, SqliteConnection};
+    #[derive(diesel::QueryableByName)]
+    struct Log {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        detail: String,
+    }
+    let mut conn = SqliteConnection::establish(config.db_file().to_str().unwrap()).unwrap();
+    let log = diesel::sql_query("SELECT detail FROM sync_log")
+        .get_result::<Log>(&mut conn)
+        .unwrap();
+    assert_eq!(
+        log.detail.lines().collect::<Vec<_>>(),
+        [
+            "item 2: empty key",
+            "item 3: expected scalar at key",
+            "item 4: expected scalar at fields.status.name",
+            "item 5: expected scalar at fields.summary",
+        ]
+    );
 }
 
 async fn init_git_repo(root: &Path) {
