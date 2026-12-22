@@ -34,7 +34,8 @@ ordering. Check `gh issue create --help` for `--parent` and `--blocked-by`.
 Where unavailable, include `Part of #N` and `Blocked by: #N` in the body.
 Verify links after publishing. Before recommending human approval, check
 both native blockers and text references. Treat unknown or open dependencies
-as unresolved. The local selector does not enforce these edges.
+as unresolved. The local selector
+(`scripts/pick-ready-issue.mjs`) skips such issues.
 
 ## Implementation and review
 
