@@ -41,6 +41,7 @@ permissions:
   contents: write
   pull-requests: write
   actions: write
+  issues: write # close the issues a merged PR links
 
 jobs:
   merge:
@@ -152,3 +153,21 @@ jobs:
           # workflow_dispatch is exempt from that guard and does fire.
           gh workflow run auto-update-prs.yml --repo "$GH_REPO" --ref trunk \
             || echo "::warning::cascade dispatch failed — sweep must be triggered manually"
+
+          # Merges made with GITHUB_TOKEN have left linked issues open, which keeps the
+          # issues they block from starting. --auto may also merge a little later.
+          for _ in 1 2 3 4 5 6; do
+            state=$(gh pr view "$pr" --json state --jq .state)
+            [ "$state" = "MERGED" ] && break
+            sleep 5
+          done
+          if [ "$state" != "MERGED" ]; then
+            echo "::warning::PR #$pr has not merged yet — close its linked issues by hand"; exit 0
+          fi
+          gh pr view "$pr" --json closingIssuesReferences --jq '
+              .closingIssuesReferences[]
+              | select("\(.repository.owner.login)/\(.repository.name)" == env.GH_REPO) | .number' |
+            while read -r issue; do
+              [ "$(gh issue view "$issue" --json state --jq .state)" = "OPEN" ] || continue
+              gh issue close "$issue" --reason completed --comment "Completed in #$pr."
+            done
