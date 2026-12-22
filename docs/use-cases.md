@@ -18,6 +18,7 @@ Enforced by `use_case_coverage.rs` (command/flag completeness + the named test m
 | `sync` | `cli_blackbox::sync_then_status_succeeds` |
 | `status` | `cli_blackbox::sync_then_status_succeeds` |
 | `status --watch` | `cli_blackbox::status_watch_starts_and_keeps_running` |
+| `board` | `cli_blackbox::board_without_a_terminal_is_a_helpful_error` |
 | `issue set-status` | `cli_blackbox::set_status_without_push_is_rejected` |
 | `session spawn` | `cli_blackbox::managed_session_runs_and_is_recorded` |
 | `session spawn --agent` | `cli_blackbox::managed_session_runs_and_is_recorded` |

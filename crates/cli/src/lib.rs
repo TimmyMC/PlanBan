@@ -36,6 +36,8 @@ pub enum Command {
         #[arg(long)]
         watch: bool,
     },
+    /// Browse issues on a keyboard-driven board (read-only).
+    Board,
     /// Issue operations.
     #[command(subcommand)]
     Issue(IssueCmd),
