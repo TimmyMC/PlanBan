@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { APPROVAL_FIELDS, approved, hasRocket } from "./approved.mjs";
 
 const query = `
   query($endCursor: String) {
@@ -10,6 +11,7 @@ const query = `
           number title url
           labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
           blockedBy(first: 100) { nodes { state url } pageInfo { hasNextPage } }
+          ${APPROVAL_FIELDS}
         }
       }
     }
@@ -24,6 +26,16 @@ function fetchPages() {
   ], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }));
 }
 
+// Offline, any arguments after the pages file are the admins.
+let admins;
+function fetchAdmins() {
+  if (process.argv[2] === "--pages") return process.argv.slice(4);
+  return execFileSync("gh", [
+    "api", "--hostname", "github.com", "--paginate",
+    "repos/TimmyMC/PlanBan/collaborators?permission=admin", "--jq", ".[].login",
+  ], { encoding: "utf8" }).split(/\s+/).filter(Boolean);
+}
+
 function normalize(issue) {
   const key = `GH-${issue.number}`;
   if (issue.labels.pageInfo.hasNextPage !== false || issue.blockedBy.pageInfo.hasNextPage !== false) {
@@ -35,6 +47,8 @@ function normalize(issue) {
     throw new Error(`${key} has invalid status labels: ${statuses.join(", ")}`);
   }
   if (labels.includes("roadmap") && statuses.length === 0) return [];
+  let status = statuses[0]?.slice("status:".length) ?? "unclassified";
+  if (status === "refined" && hasRocket(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
   // The existing tracker map supports labels but has no dependency field.
   for (const blocker of issue.blockedBy.nodes) {
     if (blocker.state === "CLOSED") continue;
@@ -45,7 +59,7 @@ function normalize(issue) {
     key,
     title: issue.title,
     url: issue.url,
-    status: statuses[0]?.slice("status:".length) ?? "unclassified",
+    status,
     labels,
   }];
 }

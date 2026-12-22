@@ -34,7 +34,8 @@ fn closed(number: u32) -> Value {
 fn select(issues: &[Value], args: &[&str]) -> assert_cmd::assert::Assert {
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("github.json");
-    let data = json!({"repo": "Org/Repo", "collaborators": ["dev"], "issues": issues});
+    let data =
+        json!({"repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss"], "issues": issues});
     fixture.write_str(&data.to_string()).unwrap();
     Command::new("node")
         .arg(SCRIPT)
@@ -56,6 +57,62 @@ fn picks_by_priority_then_age_among_eligible_issues() {
     all.push(urgent);
     select(&all, &[]).success().stdout("9\n");
     select(&[], &[]).success().stdout("");
+}
+
+/// Refined on January 2nd, then given a rocket by `login` at `at`.
+fn rocketed(number: u32, login: &str, at: &str) -> Value {
+    let mut issue = issue(number, &["status:refined"]);
+    issue["labeled"] = json!({"nodes": [
+        {"createdAt": "2026-01-02T00:00:00Z", "label": {"name": "status:refined"}}]});
+    issue["reactions"] = json!({"nodes": [{"createdAt": at, "user": {"login": login}}]});
+    issue
+}
+
+#[test]
+fn only_a_current_admin_rocket_approves_a_refined_issue() {
+    let good = rocketed(1, "Boss", "2026-01-03T00:00:00Z");
+    select(&[good.clone()], &[]).success().stdout("1\n");
+    select(&[good.clone()], &["1"]).success().stdout("1\n");
+
+    let later = "2026-01-04T00:00:00Z";
+    let mut edited = good.clone();
+    edited["lastEditedAt"] = json!(later);
+    let mut renamed = good.clone();
+    renamed["renamed"] = json!({"nodes": [{"createdAt": later}]});
+    let mut refined_again = good.clone();
+    refined_again["labeled"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"createdAt": later, "label": {"name": "status:refined"}}));
+    let mut unknown_history = good.clone();
+    unknown_history["labeled"]["nodes"] = json!([]);
+    let mut unrefined = good.clone();
+    unrefined["labels"]["nodes"] = json!([{"name": "status:unrefined"}]);
+    let mut deleted_user = good.clone();
+    deleted_user["reactions"]["nodes"][0]["user"] = json!(null);
+    for bad in [
+        edited,
+        renamed,
+        refined_again,
+        unknown_history,
+        unrefined,
+        deleted_user,
+        rocketed(1, "dev", "2026-01-03T00:00:00Z"),
+        rocketed(1, "boss", "2026-01-01T00:00:00Z"),
+        rocketed(1, "boss", "2026-01-02T00:00:00Z"),
+    ] {
+        select(&[bad.clone()], &[]).success().stdout("");
+        select(&[bad], &["1"])
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("not status:ready"));
+    }
+
+    let mut blocked = good;
+    blocked["blockedBy"]["nodes"] = json!([{"state": "OPEN", "number": 7}]);
+    select(&[blocked], &["1"])
+        .code(1)
+        .stderr(predicate::str::contains("blocked by"));
 }
 
 #[test]
