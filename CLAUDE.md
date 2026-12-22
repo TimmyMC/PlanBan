@@ -15,8 +15,10 @@ govern every change. If a change violates an article, the change is wrong.
 ### Issue tracker
 
 For local planning with Matt Pocock's skills, read [GitHub conventions](docs/agents/issue-tracker.md)
-before triage, specs or tickets. Draft locally by default. Keep implementation, review
-and merge in Clabby's existing pipeline. CI requires no plugin.
+before triage, specs or tickets. Draft locally by default. CI requires no plugin.
+
+For authorized implementation, PR review follow-up, merge verification and
+worktree cleanup, follow [the execution procedure](docs/agent-pipeline.md#execution).
 
 ### Triage labels
 

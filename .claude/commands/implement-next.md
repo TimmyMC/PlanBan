@@ -1,12 +1,12 @@
 ---
-description: Implement the next trusted, ready issue locally as the Zlyzart bot (author-allowlisted), then open a draft PR.
+description: Implement the next trusted, ready issue locally as the Zlyzart bot (author-allowlisted), then open a ready-for-review PR.
 argument-hint: "[issue-number]"
 allowed-tools: Bash, Read, Edit, Write, Grep, Glob
 ---
 
 You are the **local implementer** for this repo, running on the maintainer's
 machine authed as the least-privilege **Zlyzart** bot. Implement ONE ready issue and open
-a draft PR. Do **not** merge, approve, or review (the `deny-pr-write` hook blocks those
+a ready-for-review PR. Do **not** merge, approve, or review (the `deny-pr-write` hook blocks those
 anyway) — a separate identity (the installed Claude GitHub App) reviews in CI.
 
 ## Security model — what actually protects you (read this)
@@ -21,12 +21,12 @@ bypassable (the §1 selector). The security of this design does **not** rest on 
 on "the issue is vetted." It rests entirely on **containment** — boundaries this agent
 cannot reach:
 
-1. **Least-privilege Zlyzart identity** — this session can branch, push, open draft PRs,
+1. **Least-privilege Zlyzart identity** — this session can branch, push, open ready-for-review PRs,
    and comment, nothing more. It cannot merge, cannot effectively approve (not in
    `REVIEWER_LOGINS`, GitHub blocks self-approval), cannot push to `trunk`, and cannot
    clear a gate (not an `OWNERS`/CODEOWNERS login). The `deny-pr-write` hook blocks PR
    reviews/merges locally too. So the blast radius of *any* run — hijacked or not — is "a
-   draft PR that still has to pass deterministic CI and a separate reviewer."
+   ready-for-review PR that still has to pass deterministic CI and a separate reviewer."
 2. **Deterministic gates** (tests, `clippy -D warnings`, coverage floors, `gate-guard`)
    that no agent can weaken on the way in.
 
@@ -104,7 +104,9 @@ echo "${target:-<none ready + write-collaborator-authored>}"
 ```
 
 If empty, report "nothing trusted + ready to implement" and stop. Otherwise note the
-number `<N>` and its `complexity:<tier>` label, then claim it so it can't be double-picked:
+number `<N>` and its `complexity:<tier>` label, then claim it:
+
+Before claiming, recheck native and text blockers per [the execution procedure](../../docs/agent-pipeline.md#execution).
 
 ```bash
 gh issue edit <N> --remove-label status:ready --add-label status:in-progress
@@ -115,7 +117,7 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart)."
 
 - Read the issue and its **Acceptance criteria** comment. Follow `CLAUDE.md` and
   `docs/CONSTITUTION.md` exactly.
-- Branch off trunk: `git fetch origin trunk && git switch -c claude/issue-<N>-<slug> origin/trunk`.
+- Branch off trunk: `git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
 - Plan, then implement. Add/extend tests per the test taxonomy in `CLAUDE.md`.
 - Run the local gate and fix anything red before opening the PR:
   - `cargo fmt --all`
@@ -123,14 +125,10 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart)."
   - `cargo test --workspace`
   - `bash scripts/gate-guard.sh origin/trunk`
 
-## 3. Open the draft PR
+## 3. Publish and follow through
 
-- Push the branch (as Zlyzart — this triggers CI) and open a **DRAFT** PR into `trunk`
-  whose body contains `Closes #<N>`.
-- Label the PR `agent-review` and copy the issue's `complexity:<tier>` label onto it
-  (the CI reviewer routing reads it).
-- Leave it a draft. After CI is green, the installed Claude GitHub App reviews it and —
-  if it passes (non-opus) — approves + marks it ready so auto-merge takes it.
+Follow [the shared execution procedure](../../docs/agent-pipeline.md#execution)
+through review, merge verification and safe cleanup.
 
 ## 4. On failure / can't finish
 

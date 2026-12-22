@@ -1,27 +1,49 @@
 # Tiered agent pipeline
 
-An opt-in, hook-driven pipeline that takes a tracker issue from raw to merged through
-escalating model tiers, with every agent PR reviewed by a strictly higher tier and
-a human at the decisions that matter. It rides **on top of** the existing CI gates — it never
-relaxes them (Constitution §1, §9).
+Local Codex or Claude Code implements one authorized issue. The installed
+Claude GitHub App reviews independently. GitHub enforces branch protection
+and the owner approves protected changes.
 
-## Flow
+## Execution
 
-```
-issue opened ─► issue-triage adds status:unrefined ─►(hook) agent-refine (Sonnet)
-   ├─ clear      → proposed complexity:<tier> + acceptance-criteria + status:refined
-   │                 └─► HUMAN reviews, applies status:ready (the go decision)
-   └─ ambiguous  → questions + status:needs-decision ─► HUMAN answers ─► requeue
-status:ready ─►(local) /implement-next picks a TRUSTED-authored ready issue → claims status:in-progress
-   └─ draft PR (agent-review, complexity:<tier>) opened as Zlyzart → CI runs
-PR ─►(hook) agent-review (installed App, reviewer = tier+1)
-   ├─ pass (haiku/sonnet) → approve + mark ready → auto-merge
-   ├─ issues              → request changes (stays draft) → implementer loop
-   └─ opus PR             → reviewer comments; a HUMAN gives the final approval
-gate-touching PR → gate-integrity stays red until an OWNER approves with a review
-```
+1. **Select.** Use the trusted selector. Recheck the live author, human-granted
+   `status:ready`, complexity, native dependencies and text blockers before
+   claiming the issue. Resolve conflicting claims before creating resources.
+2. **Build.** Use a dedicated worktree from current `origin/trunk`. Record the
+   issue, branch and worktree path. Test the behavior, run `just ci` and the
+   affected checks in [testing.md](testing.md). Keep the existing retry budget.
+3. **Publish.** Check for an existing PR by repository and branch first. Push
+   as Zlyzart and open one ready-for-review PR into `trunk` with `agent-review`
+   and the issue's complexity label. Include evidence and use `Closes #N` only
+   when all acceptance criteria are met. Share the link and continue.
+4. **Follow through.** Watch `gh pr checks N --watch` and check the current
+   head, review decision and threads with `gh pr view N` and GitHub. Resolve
+   actionable feedback and branch failures within three attempts. Recheck
+   the head after every push. If behind, update the owned branch safely and
+   retest. Never force-push to resolve a conflict.
+5. **Verify.** Leave approval to the independent reviewer and merge to GitHub
+   automation or the owner. Verify the actual review on the current commit.
+   On merge, fetch trunk, confirm it contains the squash commit, compare the
+   affected files and check the issue disposition.
+6. **Clean up.** At completion, abandonment and restart, reconcile every
+   task-created worktree. Remove it automatically only after verifying ownership,
+   inactivity, clean tracked files, no untracked or ignored user data, and
+   integration of all work (including squash merges). Preserve any uncertain
+   workspace and report why. Never force removal.
 
-Reviewer tiers: haiku→Sonnet, sonnet→Opus, opus→Opus **+ human**.
+Interrupt only for a decision, missing access, required human review,
+exhausted retries or unsafe cleanup. Give the direct link and smallest action.
+On resumption, re-read GitHub and local state before repeating an operation.
+
+## Review routing
+
+CI and CodeQL must pass on the selected commit. The App reviews
+`complexity:haiku` with Sonnet and `complexity:sonnet` with Opus. A valid
+ordinary verdict is an approval or a request for changes from `claude[bot]`
+on that commit. For `complexity:opus` and protected paths, the App can
+comment or request changes and a human must approve. Owner-gated CI waits
+for owner approval before retrying the failed gate. If the owner already
+approved, the reviewer skips redundant work.
 
 ## One hard invariant
 
@@ -45,7 +67,7 @@ to" is never a control.
 | Principal | May do | Its approvals/merges are bounded by |
 | --- | --- | --- |
 | **Owner** (human, browser, 2FA) | clear gate changes; final-approve opus PRs; merge anything | — must never be an agent's credential |
-| **Implementer** (local Claude Code authed as the **Zlyzart** bot) | branch, push, open draft PRs, comment, non-protected labels | *can* submit reviews (PR-write includes that), but its approval is **inert**: not an `OWNERS` login (can't clear a gate), not in `REVIEWER_LOGINS` (can't trigger auto-merge), and GitHub blocks self-approval. Cannot push to trunk or merge. |
+| **Implementer** (local Codex or Claude Code authed as the **Zlyzart** bot) | branch, push, open ready-for-review PRs, comment, non-protected labels | *can* submit reviews (PR-write includes that), but its approval is **inert**: not an `OWNERS` login (can't clear a gate), not in `REVIEWER_LOGINS` (can't trigger auto-merge), and GitHub blocks self-approval. Cannot push to trunk or merge. |
 | **Reviewer** (the installed Claude **GitHub App**) | submit reviews, approve → auto-merge *ordinary* PRs | cannot clear a gate change (not an `OWNERS` login) or approve its own work |
 | **Refiner** (CI Claude via `agent-refine`, runs on **untrusted** issue text) | comment on issues, set non-protected labels, read the repo | runs as the Actions `GITHUB_TOKEN` (can't approve PRs or trigger downstream workflows) with `contents: read` (no code write) and tools `Bash(gh:*),Read,Grep,Glob` (no merge). It processes **any** public author's issue body, so it is the pipeline's prompt-injection **front door** — bounded to issue/label bookkeeping on an ephemeral runner. |
 | **CI `GITHUB_TOKEN`** | run checks, read | cannot approve PRs at all (GitHub blocks the Actions token), nor trigger further workflows |
@@ -116,10 +138,9 @@ two-bot setup is the opt-in fallback.
 
 ### Local implementer mode (default)
 
-Implementation runs **locally** — Claude Code on the maintainer's machine, authed as the
-least-privilege **Zlyzart** bot — driven by the `/implement-next` routine
-(`.claude/commands/implement-next.md`). Only **review** runs in CI, as the installed Claude
-**GitHub App**. Two distinct identities (Zlyzart ≠ the App) keep the second-party-review invariant.
+Run Codex or Claude Code locally as **Zlyzart**. Use the same trusted
+selection rules as [the local implementer](../.claude/commands/implement-next.md).
+Review runs as the installed Claude GitHub App.
 
 *Why this shape:* a CI implementer is an ephemeral, repo-scoped token in a throwaway runner;
 a local implementer is a credential on a real machine, so a prompt-injected run could reach the
@@ -136,7 +157,7 @@ environment** (container/VM/dedicated OS user), never your daily login — Zlyza
 *GitHub* authority but not the *machine*.
 
 1. **Identities** — install the Claude **GitHub App** on the repo (e.g. via `/install-github-app`)
-   with **Pull requests: Read & Write** so it can approve. Run interactive/local Claude Code authed
+   with **Pull requests: Read & Write** so it can approve. Run interactive/local Codex or Claude Code authed
    as **Zlyzart**, never the owner. The two must differ (the App ≠ Zlyzart) so the App's approval is
    a genuine second-party review.
 2. **Secrets** (Settings → Secrets and variables → Actions → Secrets):

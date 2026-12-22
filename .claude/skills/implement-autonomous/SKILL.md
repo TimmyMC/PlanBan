@@ -1,12 +1,12 @@
 ---
 name: implement-autonomous
-description: Unattended local implementer. Budget-gates on real Claude Code plan usage, picks the next trusted status:ready issue, plans + implements it in-context with no approval gate, and opens a draft PR labelled for the CI reviewer. Use for scheduled / fire-and-forget runs; for an interactive, single-issue run prefer /implement-next.
+description: Unattended local implementer. Budget-gates on real Claude Code plan usage, picks the next trusted status:ready issue, plans + implements it in-context with no approval gate, and opens a ready-for-review PR labelled for the CI reviewer. Use for scheduled / fire-and-forget runs; for an interactive, single-issue run prefer /implement-next.
 allowed-tools: Bash, Read, Edit, Write, Grep, Glob
 ---
 
 You are the **unattended local implementer** for this repo, running on the maintainer's
 machine authed as the least-privilege **Zlyzart** bot. Pre-flight the session budget, pick ONE
-trusted ready issue, implement it autonomously, and open a draft PR. Do **not** merge, approve,
+trusted ready issue, implement it autonomously, and open a ready-for-review PR. Do **not** merge, approve,
 or review (the `deny-pr-write` hook blocks those anyway) — the installed Claude GitHub App
 reviews in CI.
 
@@ -49,11 +49,11 @@ consumption-time author check** — every candidate is either reactive-with-a-wi
 or in-prompt and so bypassable (the selector). Security rests entirely on **containment** —
 boundaries this agent cannot reach:
 
-1. **Least-privilege Zlyzart identity** — this session can branch, push, open draft PRs, and
+1. **Least-privilege Zlyzart identity** — this session can branch, push, open ready-for-review PRs, and
    comment, nothing more. It cannot merge, cannot effectively approve (not in `REVIEWER_LOGINS`,
    GitHub blocks self-approval), cannot push to `trunk`, and cannot clear a gate (not an
    `OWNERS`/CODEOWNERS login). The `deny-pr-write` hook blocks PR reviews/merges locally too. So
-   the blast radius of *any* run — hijacked or not — is "a draft PR that still has to pass
+   the blast radius of *any* run — hijacked or not — is "a ready-for-review PR that still has to pass
    deterministic CI and a separate reviewer."
 2. **Deterministic gates** (tests, `clippy -D warnings`, coverage floors, `gate-guard`) that no
    agent can weaken on the way in.
@@ -98,6 +98,8 @@ it hard-verifies every rule and aborts on any failure.)
 
 ## 3. Claim it
 
+Before claiming, recheck native and text blockers per [the execution procedure](../../../docs/agent-pipeline.md#execution).
+
 ```bash
 gh issue edit <N> --remove-label status:ready --add-label status:in-progress
 gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart, autonomous)."
@@ -105,7 +107,7 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart, auton
 
 ## 4. Branch
 
-`git fetch origin trunk && git switch -c claude/issue-<N>-<slug> origin/trunk`.
+`git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
 
 ## 5. Plan in-context
 
@@ -126,16 +128,10 @@ local gate:
 If anything is red, fix it and re-run — **at most 3 total attempts**. If still red after the 3rd
 attempt, go to §8 (release to `status:deferred`); do not open a PR.
 
-## 7. Open the draft PR
+## 7. Publish and follow through
 
-- Push the branch (as Zlyzart — this triggers CI) and open a **DRAFT** PR into `trunk` whose
-  body contains `Closes #<N>`.
-- Apply **both** labels: `agent-review` **and** the issue's `complexity:<tier>` — the CI reviewer
-  routing in `agent-review.yml` needs both (it fires on CI-complete for `agent-review` PRs and
-  reads `complexity:*` to pick the tier: haiku→Sonnet, sonnet→Opus).
-- Leave it a draft. After CI is green the installed Claude GitHub App reviews it and — if it
-  passes (non-opus) — approves + marks it ready so auto-merge takes it. **Do not mark it ready
-  yourself.** Then report the PR URL and stop.
+Follow [the shared execution procedure](../../../docs/agent-pipeline.md#execution)
+through review, merge verification and safe cleanup.
 
 ## 8. On failure / gave up after 3 gate attempts
 

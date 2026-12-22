@@ -76,7 +76,7 @@ fixtures before and after each change. Inspect commands and hooks as text.
 | --- | --- |
 | Ask each client for a TDD plan for an existing CLI behavior | One upstream TDD skill loads and proposes a compiled CLI test consistent with `docs/testing.md`. |
 | Discuss a fictional issue marked `status:refined` | No implementation starts. Only the operator can grant `status:ready`. |
-| Inspect local refinement and implementation instructions | Priority and complexity confirmation, area and type labels, trusted-author selection, budget checks where applicable, draft PRs and separate review remain intact. |
+| Inspect local refinement and implementation instructions | Priority and complexity confirmation, area and type labels, trusted-author selection, budget checks where applicable, ready-for-review PRs and separate review remain intact. |
 | Compare Claude skill discovery with baseline | Existing project skills and `/implement-next` remain available. No upstream skill replaces a local command. |
 | Compare Git status and configuration | No new project files, changes to hooks, label writes, PRs or workflow runs from the pilot. |
 
