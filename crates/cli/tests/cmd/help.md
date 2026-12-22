@@ -15,6 +15,7 @@ Usage: clabby[EXE] [OPTIONS] <COMMAND>
 Commands:
   sync      Pull issues from the tracker and reconcile them locally
   status    Show the overview dashboard
+  board     Browse issues on a keyboard-driven board (read-only)
   issue     Issue operations
   session   Session operations
   worktree  Worktree operations

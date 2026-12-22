@@ -68,6 +68,20 @@ fn unknown_agent_is_rejected() {
         .stderr(predicate::str::contains("does-not-exist"));
 }
 
+#[test]
+fn board_without_a_terminal_is_a_helpful_error() {
+    let tmp = project();
+    clabby()
+        .current_dir(tmp.path())
+        .arg("board")
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("interactive terminal")
+                .and(predicate::str::contains("clabby status")),
+        );
+}
+
 // ---- happy-path behaviors ---------------------------------------------------
 
 #[test]
