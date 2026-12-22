@@ -79,9 +79,10 @@ pub async fn list_worktrees(repo_dir: &Path) -> Result<Vec<(String, Option<Strin
     Ok(result)
 }
 
-/// Derive live git state for a worktree. Missing pieces (e.g. no upstream) are
-/// reported as zero/none rather than as errors — this feeds a dashboard.
+/// A missing worktree is an error. For an existing worktree, missing pieces
+/// (e.g. no upstream) are reported as zero/none.
 pub async fn git_state(path: &Path) -> Result<GitState> {
+    tokio::fs::metadata(path).await?;
     let mut st = GitState::default();
 
     if let Ok(o) = git(path, "rev-parse --abbrev-ref HEAD").await {
