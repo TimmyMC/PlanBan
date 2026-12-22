@@ -113,7 +113,7 @@ where
                     }
                     Action::Start(key) if job.is_none() => {
                         board.notice = Some(format!("starting {key}…"));
-                        job = Some(Box::pin(start_job(config, db, key)));
+                        job = Some(Box::pin(start_job(config, db, key, board.synced_from)));
                     }
                     Action::Start(_) => {
                         board.notice = Some("busy; press s again when it finishes".to_owned());
@@ -187,22 +187,51 @@ async fn sync_job(config: &Config, db: &Db) -> Done {
     Done::Sync(refresh(config, db).await)
 }
 
-async fn start_job(config: &Config, db: &Db, key: String) -> Done {
+async fn start_job(
+    config: &Config,
+    db: &Db,
+    key: String,
+    synced_from: Option<DateTime<Utc>>,
+) -> Done {
     let result = workspace::start(config, db, &key, None).await;
     let message = result.unwrap_or_else(|e| format!("{e:#}"));
-    Done::Start(message, overview::build(db).await)
+    Done::Start(message, current_rows(db, synced_from).await)
 }
 
 async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
     let started = Utc::now();
     sync::sync(db, config, &EventBus::new()).await?;
     let released = workspace::release_delivered(config, db).await?;
-    let rows = overview::build(db).await?;
+    let rows = current_rows(db, Some(started)).await?;
     Ok(Synced {
         started,
         rows,
         released,
     })
+}
+
+/// Every cached issue, minus those the sync that began at `synced_from` did not
+/// return, such as closed ones. An issue with work left on this machine stays.
+async fn current_rows(
+    db: &Db,
+    synced_from: Option<DateTime<Utc>>,
+) -> clabby_core::Result<Vec<OverviewRow>> {
+    let runs = db.open_runs().await?;
+    let mut rows = overview::build(db).await?;
+    rows.retain(|row| {
+        !missing_from_sync(row, synced_from)
+            || row.worktree_path.is_some()
+            || runs.iter().any(|run| run.issue_key == row.issue.key)
+            || row
+                .sessions
+                .iter()
+                .any(|s| matches!(s.status, SessionStatus::Running | SessionStatus::Waiting))
+    });
+    Ok(rows)
+}
+
+fn missing_from_sync(row: &OverviewRow, synced_from: Option<DateTime<Utc>>) -> bool {
+    synced_from.is_some_and(|start| row.issue.last_synced.is_none_or(|seen| seen < start))
 }
 
 /// What survives closing the board.
@@ -440,11 +469,6 @@ impl Board {
         self.selected = Some(key);
     }
 
-    fn missing_from_sync(&self, row: &OverviewRow) -> bool {
-        self.synced_from
-            .is_some_and(|start| row.issue.last_synced.is_none_or(|seen| seen < start))
-    }
-
     fn draw(&self, frame: &mut Frame) {
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(2),
@@ -572,7 +596,7 @@ impl Board {
         if row.issue.diverged {
             warnings.push("diverged");
         }
-        if self.missing_from_sync(row) {
+        if missing_from_sync(row, self.synced_from) {
             warnings.push("not in last sync");
         }
         warnings
@@ -873,6 +897,32 @@ mod tests {
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
         assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
         assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[tokio::test]
+    async fn issues_the_tracker_stops_returning_leave_unless_work_remains() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let keys = |rows: &[OverviewRow]| -> Vec<String> {
+            rows.iter().map(|r| r.issue.key.clone()).collect()
+        };
+        let before = refresh(&config, &db).await.unwrap();
+        assert_eq!(before.rows.len(), 3);
+        let mut run = db.insert_run("PROJ-12", "one", "b", "w").await.unwrap();
+
+        std::fs::write(tmp.path().join("tracker.mjs"), "console.log('[]')").unwrap();
+        let after = refresh(&config, &db).await.unwrap();
+        assert_eq!(keys(&after.rows), ["PROJ-12"], "its run is still open");
+        assert_eq!(db.list_issues().await.unwrap().len(), 3, "cache is kept");
+
+        run.state = RunState::Released;
+        db.update_run(&run).await.unwrap();
+        let since = Some(after.started);
+        assert!(current_rows(&db, since).await.unwrap().is_empty());
+        // Until a sync succeeds nothing is known to be gone.
+        assert_eq!(current_rows(&db, None).await.unwrap().len(), 3);
     }
 
     #[test]

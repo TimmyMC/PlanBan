@@ -82,7 +82,9 @@ fetch. Run `status` without `sync` to inspect the last known board offline.
 
 Clabby updates returned rows but retains previously seen issues that disappear
 from later results, including closed issues. Even a successful empty fetch
-leaves the cache intact. Use the helper's fresh output to confirm membership
+leaves the cache intact. After a successful sync the board hides those issues,
+except any with a workspace, an open run or a live agent. `status` still lists
+them. Use the helper's fresh output to confirm membership
 and recheck blockers on GitHub before starting work.
 
 ## Offline verification
