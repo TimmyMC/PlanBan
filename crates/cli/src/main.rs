@@ -14,6 +14,7 @@
 #![allow(clippy::must_use_candidate)]
 #![allow(clippy::module_name_repetitions)]
 
+mod board;
 mod render;
 
 use std::path::PathBuf;
@@ -48,6 +49,11 @@ async fn main() -> Result<()> {
         Command::Status { watch } => {
             let (config, db) = load(&cli.config).await?;
             cmd_status(&config, &db, watch).await
+        }
+        Command::Board => {
+            board::require_terminal()?;
+            let (config, db) = load(&cli.config).await?;
+            board::run(&config, &db).await
         }
         Command::Issue(IssueCmd::SetStatus { key, status }) => {
             let (config, db) = load(&cli.config).await?;

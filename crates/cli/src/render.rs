@@ -21,7 +21,7 @@ fn pad(s: &str, w: usize) -> String {
     }
 }
 
-fn session_cell(sessions: &[Session]) -> String {
+pub fn session_cell(sessions: &[Session]) -> String {
     let Some(latest) = sessions.last() else {
         return "-".to_string();
     };
@@ -37,7 +37,7 @@ fn session_cell(sessions: &[Session]) -> String {
     cell
 }
 
-fn git_cell(git: &Option<GitState>) -> String {
+pub fn git_cell(git: &Option<GitState>) -> String {
     let Some(g) = git else {
         return "-".to_string();
     };
