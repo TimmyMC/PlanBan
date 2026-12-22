@@ -7,7 +7,11 @@ cron jobs or transitions. For the offline fixture see [github](../github/).
 ```sh
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml sync
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
+cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
+
+`board` is the keyboard view. It syncs when opened and on `r`, and never
+changes an issue.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
@@ -18,7 +22,8 @@ Run `node docs/examples/github-live/fetch.mjs` to see the full JSON, including
 titles, URLs and labels. The helper adds `clabby:blocked-by:<URL>` to the
 local label list for each open native blocker. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
-The CLI table currently shows only keys and status from this data.
+The `status` table shows only keys and status from this data. Open an issue's
+details in `board` to see its title, URL and labels.
 
 ## Cache behavior
 
