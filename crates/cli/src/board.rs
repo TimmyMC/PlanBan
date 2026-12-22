@@ -88,6 +88,7 @@ where
         let known = |agent: &String| board.starters.contains(agent);
         let agent = saved.agent.take().filter(known);
         board.starter = agent.or_else(|| Some(start.agent.clone()));
+        board.first = vec![start.claim.clone(), start.from.clone()];
     }
     board.set_rows(overview::build(db).await?);
 
@@ -302,6 +303,8 @@ struct Board {
     details: Option<u16>,
     /// Too narrow for columns side by side, such as a phone: one list of every status.
     narrow: bool,
+    /// Statuses the single list opens with: work under way, then work to start.
+    first: Vec<String>,
     syncing: bool,
     /// Whether the most recent sync succeeded; otherwise the rows are cached.
     fresh: bool,
@@ -325,6 +328,7 @@ impl Board {
             selected: None,
             details: None,
             narrow: false,
+            first: Vec::new(),
             syncing: false,
             fresh: false,
             skipped: 0,
@@ -335,6 +339,7 @@ impl Board {
     }
 
     /// Row indexes per column: configured states in order, then any other status.
+    /// The single list moves the `first` statuses to the top.
     fn columns(&self) -> Vec<(&str, Vec<usize>)> {
         let mut columns: Vec<(&str, Vec<usize>)> =
             self.states.iter().map(|s| (s.as_str(), vec![])).collect();
@@ -344,6 +349,10 @@ impl Board {
                 Some((_, rows)) => rows.push(i),
                 None => columns.push((status, vec![i])),
             }
+        }
+        if self.narrow {
+            let rank = |status: &str| self.first.iter().position(|s| s == status);
+            columns.sort_by_key(|(status, _)| rank(status).unwrap_or(self.first.len()));
         }
         columns
     }
@@ -530,7 +539,7 @@ impl Board {
         } else {
             "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
         };
-        let help = pack(help, usize::from(frame.area().width));
+        let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
@@ -592,7 +601,13 @@ impl Board {
             (None, None) => Line::from(format!("{} issue(s), {attention}", self.rows.len())),
         };
         vec![
-            Line::from(format!("{state} | {}", self.project)).bold(),
+            // A phone has no room for the project name.
+            Line::from(if self.narrow {
+                state
+            } else {
+                format!("{state} | {}", self.project)
+            })
+            .bold(),
             second,
         ]
     }
@@ -629,7 +644,7 @@ impl Board {
         }
     }
 
-    /// Every status in one list, a line per issue unless there is more to say.
+    /// Every status in one list, with whole titles.
     fn draw_list(&self, frame: &mut Frame, area: Rect) {
         let mut items = Vec::new();
         let mut selected = None;
@@ -638,25 +653,40 @@ impl Board {
                 continue;
             }
             let heading = Line::from(format!("{name} ({})", rows.len()));
-            items.push(ListItem::new(heading.bold().fg(Color::Cyan)));
+            let mut lines = vec![heading.bold().fg(Color::Cyan)];
+            if !items.is_empty() {
+                lines.insert(0, Line::default());
+            }
+            items.push(ListItem::new(Text::from(lines)));
             for row in rows.iter().map(|&i| &self.rows[i]) {
                 if Some(&row.issue.key) == self.selected.as_ref() {
                     selected = Some(items.len());
                 }
-                let mark = if self.needs_attention(row) { "! " } else { "" };
-                let mut line = Line::from(vec![
-                    format!("{mark}{} ", row.issue.key).bold(),
-                    row.issue.summary.as_str().into(),
-                ]);
-                if !mark.is_empty() {
-                    line = line.fg(Color::Yellow);
+                let attention = self.needs_attention(row);
+                let mark = if attention { "! " } else { "" };
+                let key = format!("{mark}{}", row.issue.key);
+                let title = format!("{key} {}", row.issue.summary);
+                // Leave room for the selection mark and the indent of later lines.
+                let title = pack(&title, " ", usize::from(area.width.saturating_sub(4)));
+                let mut lines: Vec<Line> = title
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| match text.strip_prefix(&key) {
+                        Some(rest) if i == 0 => {
+                            Line::from(vec![key.clone().bold(), rest.to_owned().into()])
+                        }
+                        _ if i == 0 => Line::from(text).bold(),
+                        _ => Line::from(format!("  {text}")),
+                    })
+                    .collect();
+                if attention {
+                    lines = lines.into_iter().map(|l| l.fg(Color::Yellow)).collect();
                 }
                 let mut notes = self.warnings(row);
                 let agent = self.agent_state(row);
                 if agent != NO_AGENT {
                     notes.insert(0, &agent);
                 }
-                let mut lines = vec![line];
                 if !notes.is_empty() {
                     lines.push(Line::from(format!("  {}", notes.join(", "))).dim());
                 }
@@ -666,7 +696,9 @@ impl Board {
         let list = List::new(items)
             .highlight_symbol("> ")
             .highlight_spacing(HighlightSpacing::Always)
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+            // Keep the next issues in view while scrolling.
+            .scroll_padding(2);
         let mut state = ListState::default().with_selected(selected);
         frame.render_stateful_widget(list, area, &mut state);
     }
@@ -739,16 +771,18 @@ impl Board {
     }
 }
 
-/// Break key help into lines between keys, never inside one.
-fn pack(help: &str, width: usize) -> Vec<String> {
+/// Break text into lines of at most `width`, only at separators.
+fn pack(text: &str, separator: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for key in help.split("  ") {
+    for part in text.split(separator) {
         match lines.last_mut() {
-            Some(line) if line.chars().count() + 2 + key.chars().count() <= width => {
-                line.push_str("  ");
-                line.push_str(key);
+            Some(line)
+                if line.chars().count() + separator.len() + part.chars().count() <= width =>
+            {
+                line.push_str(separator);
+                line.push_str(part);
             }
-            _ => lines.push(key.to_owned()),
+            _ => lines.push(part.to_owned()),
         }
     }
     lines
@@ -1053,6 +1087,20 @@ mod tests {
         for height in 0..12 {
             screen(&b, 10, height); // must not panic
         }
+
+        // Work under way and work to start come first, also when moving.
+        b.first = vec!["Odd".into(), "Done".into()];
+        let s = screen(&b, 48, 16);
+        let at = |text| s.find(text).unwrap();
+        assert!(at("Odd (1)") < at("Done (1)") && at("Done (1)") < at("To do (2)"));
+        b.selected = Some("A-4".into());
+        for expected in ["A-3", "A-1"] {
+            press(&mut b, KeyCode::Down);
+            assert_eq!(b.selected.as_deref(), Some(expected));
+        }
+
+        b.rows[0].issue.summary = "A title too long for one line keeps its ending".into();
+        assert!(screen(&b, 30, 20).contains("ending"));
     }
 
     #[test]
