@@ -10,6 +10,9 @@ Read [the Clabby Constitution](docs/CONSTITUTION.md) before making changes. Keep
 - `src-tauri/` contains the desktop shell and app icons in `icons/`. It builds separately from the root Cargo workspace.
 - `docs/examples/` provides sample projects for local development.
 
+The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
+Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
+
 ## Agent skills
 
 ### Issue tracker
