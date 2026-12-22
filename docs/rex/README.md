@@ -75,13 +75,12 @@ Listing blocks alone did not expose the signal. Both agent binaries ran
 
 The empty Rex sessions persisted after their commands ended. Both test sessions
 and worktrees were removed after checking ownership, emptiness and Git state.
-Real Codex and Claude panes on Windows report tool permission requests natively,
-without an adapter. Claude's workspace trust prompt gave no signal. A missing
+Real Codex and Claude panes on Windows natively report tool permission requests,
+workspace trust prompts and finished turns, without an adapter. A missing
 block never redirected focus. Both harnesses also exit 0 when quit after a
 cancelled request, so exit status alone never proves success.
 The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195)
-still requires Claude's turn-done signal and Codex's workspace trust prompt on
-Windows, plus every check on Apple Silicon macOS, before a frontend cutover.
+still requires every check on Apple Silicon macOS before a frontend cutover.
 
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
 checks. The [live GitHub example](../examples/github-live/README.md) runs

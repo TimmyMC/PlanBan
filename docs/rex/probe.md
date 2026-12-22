@@ -1,7 +1,7 @@
 # Rex feasibility checks
 
 Tested on Windows on 2026-12-22 with Rex 1.1.0-preview.1 (API 57), Codex CLI
-0.179.0 and Claude Code 2.1.355. Rows citing 2.1.223 come from an earlier run
+0.179.0 and Claude Code 2.1.355. Results citing 2.1.223 come from an earlier run
 that day. Neither the operator nor the test approved a permission request, but
 Codex approved one itself, as described below. The Apple Silicon macOS run is pending: no host was available.
 
@@ -16,7 +16,9 @@ Codex approved one itself, as described below. The Apple Silicon macOS run is pe
 | Claude tool permission request | `claude-code`, blocked, permission | Pending |
 | Cancel the request | Both changed to idle, no kind | Pending |
 | Quit after cancellation | Both exited 0, then the block was missing | Pending |
-| Cancel the Claude workspace trust prompt | `rex wait` exited 1 on Claude Code 2.1.223 | Pending |
+| Claude and Codex workspace trust prompts | Both blocked, permission | Pending |
+| Cancel the trust prompt | Both exited 0, no trust saved. Claude Code 2.1.223 exited 1 | Pending |
+| Complete an interactive Claude turn | Working, then done | Pending |
 | Headless completion | Both printed `PROBE_OK` and exited 0, records empty | Pending |
 | Reclaim the test resources | Clean worktrees and empty sessions removed | Pending |
 
@@ -25,11 +27,11 @@ Codex approved one itself, as described below. The Apple Silicon macOS run is pe
 | Signal | Codex | Claude |
 | --- | --- | --- |
 | Tool permission, idle | Native | Native |
-| Turn done | Native, `done` observed after the self-approved request | Not tested |
-| Workspace trust prompt | Not tested | Unavailable on 2.1.223, activity unknown |
+| Turn done | Native, `done` observed after the self-approved request | Native, `done` |
+| Workspace trust prompt | Native | Native on 2.1.355. No record on 2.1.223, activity unknown |
 | Process exit | `rex wait` | `rex wait` |
 
-No adapter is needed for tool permission. Rex offers no Codex hooks, and Claude
+No adapter is needed for these signals. Rex offers no Codex hooks, and Claude
 still reported the request with user settings, including the Rex hooks, excluded.
 
 - **Exit 0 does not mean the work succeeded.** Quitting after a cancelled
@@ -38,6 +40,9 @@ still reported the request with user settings, including the Rex hooks, excluded
   `approvals_reviewer = "auto_review"` in the user's Codex configuration, Codex
   approved its own request and wrote the file. Only `done` was observed afterwards.
   The file was deleted before removing the worktree.
+- **Blocked does not always mean a permission request.** A Claude product notice
+  opened after a finished turn and reported `blocked` with no kind, replacing
+  `done` until it was closed. Treat a missing kind as needing attention only.
 - **One Ctrl+C did not cancel the Claude request.** Escape did.
 
 ## Run the isolated smoke test
@@ -127,10 +132,14 @@ exits nonzero. Record process exit separately with `rex run --wait`.
    rex run -s S --focus=false --json --wait --keep-open --shell=none -c CWD -- codex exec --sandbox read-only "Reply with PROBE_OK. Do not execute commands or call tools."
    ```
 
-7. Close exited panes, delete any probe file, then remove the empty session and clean worktrees.
+7. For trust prompts, launch both interactive commands in a new, empty Git
+   repository outside any trusted folder. Observe, then cancel with Escape in
+   Claude or Ctrl+C in Codex. Never accept.
+8. For turn done, launch Claude in a trusted worktree with a prompt that needs
+   no tools. Observe repeatedly until the state changes from working to done.
+9. Close exited panes, delete any probe file, then remove the empty session and clean worktrees.
 
 ## Remaining evidence
 
 Repeat every check on Apple Silicon macOS, including the synthetic smoke test.
-On Windows, the signals marked not tested are still open. Missing evidence
-stays unknown. Keep the existing desktop UI until validated.
+Missing evidence stays unknown. Keep the existing desktop UI until validated.
