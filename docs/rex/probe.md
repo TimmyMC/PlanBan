@@ -25,9 +25,25 @@ there are no blocks left. Leave the temporary session untouched during the run.
 If interrupted, inspect the printed session ID before cleaning up.
 
 The test uses the same executable for the timers and requires no agent
-credentials. It keeps IDs in memory. Use the manual procedure below for
-cross-process recovery. Run `cargo test -p clabby --example rex_probe` to
-check ID matching without a Rex server.
+credentials. It passes the saved IDs to a fresh observer process before
+focus and again after exit. Run `cargo test -p clabby --example rex_probe`
+to check ID matching and record filtering without a Rex server.
+
+## Observe a disposable test pane
+
+Replace S, W and B with the full session, window and block IDs returned
+by Rex. Repeat this command at each transition in the manual checks.
+
+```sh
+cargo run -p clabby --example rex_probe -- --observe S W B
+```
+
+This mode only lists blocks and reads program status. It never focuses a
+pane or sends input. Standard output contains JSON with `present` and
+`records`. Each record includes only app, state and kind. An empty list
+means unknown activity. A missing target means the saved association no
+longer matches. Neither proves successful completion. A failed Rex query
+exits nonzero. Record process exit separately with `rex run --wait`.
 
 ## Reproduce the transport checks manually
 

@@ -69,6 +69,61 @@ fn status(session: &str, block: &str) -> Result<Value> {
     ])
 }
 
+// Never print terminal contents, permission details or arbitrary record fields.
+fn signals(records: &[Value]) -> Vec<Value> {
+    records
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "app": r["app"].as_str(),
+                "state": r["state"].as_str().unwrap_or("unknown"),
+                "kind": r["kind"].as_str(),
+            })
+        })
+        .collect()
+}
+
+fn observe(session: &str, window: &str, block: &str) -> Result<Value> {
+    for (value, prefix) in [
+        (session, "session:"),
+        (window, "window:"),
+        (block, "block:"),
+    ] {
+        let uuid = value.strip_prefix(prefix).context("wrong Rex ID type")?;
+        ensure!(
+            uuid.len() == 36
+                && uuid.bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                }),
+            "expected full Rex ID"
+        );
+    }
+    let snapshot = query(&["block", "ls", "-s", session, "--json"])?;
+    let present = locate(items(&snapshot["blocks"])?, window, block);
+    let records = if present {
+        signals(items(&status(session, block)?["records"])?)
+    } else {
+        Vec::new()
+    };
+    Ok(serde_json::json!({"present": present, "records": records}))
+}
+
+fn restart_observer(exe: &str, session: &str, window: &str, block: &str) -> Result<Value> {
+    let output = Command::new(exe)
+        .args(["--observe", session, window, block])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "observer failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 fn probe(session: &str, quiet: &str, exe: &str) -> Result<()> {
     rex(&["block", "rename", "-s", session, quiet, "probe"])?;
     let target = query(&[
@@ -99,9 +154,13 @@ fn probe(session: &str, quiet: &str, exe: &str) -> Result<()> {
         "unexpected quiet status"
     );
     wait_for("synthetic permission request", 4, || {
-        Ok(items(&status(session, block)?["records"])?
-            .iter()
-            .any(|r| r["app"] == "clabby" && r["kind"] == "permission" && r["state"] == "blocked"))
+        Ok(
+            items(&restart_observer(exe, session, window, block)?["records"])?
+                .iter()
+                .any(|r| {
+                    r["app"] == "clabby" && r["kind"] == "permission" && r["state"] == "blocked"
+                }),
+        )
     })?;
     rex(&["focus", "-s", session, block])?;
     let view = query(&["window", "ls", "-s", session, "--json"])?;
@@ -122,12 +181,21 @@ fn probe(session: &str, quiet: &str, exe: &str) -> Result<()> {
         );
         Ok(!locate(blocks, window, block))
     })?;
-    println!("Target absent, same-label neighbor still present");
+    ensure!(
+        restart_observer(exe, session, window, block)?["present"] == false,
+        "observer resolved a stale target"
+    );
+    println!("Fresh observer found no target, same-label neighbor still present");
     Ok(())
 }
 
 fn main() -> Result<()> {
-    match env::args().nth(1).as_deref() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--observe") if args.len() == 4 => {
+            println!("{}", observe(&args[1], &args[2], &args[3])?);
+            return Ok(());
+        }
         Some("--quiet") => {
             thread::sleep(Duration::from_secs(12));
             return Ok(());
@@ -139,7 +207,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         None => (),
-        _ => bail!("run without arguments"),
+        _ => bail!("usage: rex_probe [--observe SESSION WINDOW BLOCK]"),
     }
     let exe = env::current_exe()?;
     let exe = exe.to_str().context("non-UTF8 executable path")?;
@@ -163,6 +231,20 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn observation_excludes_prompt_details_and_never_infers_success() {
+        assert!(signals(&[]).is_empty());
+        assert_eq!(
+            signals(&[json!({"app":"test","message":"secret"})]),
+            [json!({"app":"test","state":"unknown","kind":null})]
+        );
+    }
+
+    #[test]
+    fn rejects_abbreviated_ids_before_contacting_rex() {
+        assert!(observe("session:1", "window:2", "block:3").is_err());
+    }
 
     #[test]
     fn focus_requires_both_ids_even_if_labels_match() {
