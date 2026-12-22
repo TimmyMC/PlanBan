@@ -88,7 +88,7 @@ run needs a different headroom.
 ## 2. Pick the issue
 
 ```bash
-bash .claude/skills/implement-autonomous/pick-ready-issue.sh
+node scripts/pick-ready-issue.mjs
 ```
 
 It prints `<N> complexity:<tier>` (or nothing). The caller can't see its stdout, so
@@ -98,7 +98,7 @@ it hard-verifies every rule and aborts on any failure.)
 
 ## 3. Claim it
 
-Before claiming, recheck native and text blockers per [the execution procedure](../../../docs/agent-pipeline.md#execution).
+The selector skips blocked issues. Follow [the execution procedure](../../../docs/agent-pipeline.md#execution).
 
 ```bash
 gh issue edit <N> --remove-label status:ready --add-label status:in-progress
