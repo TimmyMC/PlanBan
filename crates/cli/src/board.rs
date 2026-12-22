@@ -1073,6 +1073,10 @@ mod tests {
             screen.shows(20, &both).await;
             screen.shows(20, &["agent unknown", "synced"]).await;
             assert!(!screen.0.lock().unwrap().to_string().contains("SECRET"));
+            // "cached, synced" also matches above, so let the opening sync finish.
+            while screen.0.lock().unwrap().to_string().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             // Only polling may pick up what follows: a sync would now fail visibly.
             std::fs::remove_file(tmp.path().join("tracker.mjs")).unwrap();
 
