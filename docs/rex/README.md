@@ -5,9 +5,10 @@ board, switch to its agent in Rex, return, then safely release the workspace.
 Use that workflow to build tickets 5–8. Continue using the existing PR checks
 and human authorization during the pilot.
 
-Read the [proposed Constitution changes](constitution-proposal.md), the
-[eight ticket drafts](tickets.md) and the [backlog decisions](backlog.md).
-The [current Constitution](../CONSTITUTION.md) governs until amended.
+Read the [Constitution](../CONSTITUTION.md), the
+[eight milestone tickets](tickets.md) and the [backlog decisions](backlog.md).
+The [owner-approved amendment](https://github.com/TimmyMC/PlanBan/pull/193)
+supersedes the [original proposal](constitution-proposal.md).
 
 ## What the operator sees
 
