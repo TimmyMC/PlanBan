@@ -17,6 +17,8 @@ use crate::{jsonpath, runner, template, Error, Result};
 #[derive(Debug, Default, Clone)]
 pub struct SyncOutcome {
     pub fetched: usize,
+    /// Records rejected before reconciliation.
+    pub skipped: usize,
     pub diverged: usize,
     pub diverged_keys: Vec<String>,
 }
@@ -72,6 +74,7 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
         outcome.fetched += 1;
     }
 
+    outcome.skipped = errors.len();
     let detail = (!errors.is_empty()).then(|| errors.join("\n"));
     db.insert_sync_log(
         outcome.fetched as i64,

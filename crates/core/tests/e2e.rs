@@ -189,6 +189,7 @@ async fn sync_empty_page_only_reports_completion() {
 
     let out = sync::sync(&db, &config, &bus).await.unwrap();
     assert_eq!((out.fetched, out.diverged), (0, 0));
+    assert_eq!(out.skipped, 0);
     assert!(out.diverged_keys.is_empty());
     assert!(matches!(
         events.try_recv(),
@@ -225,6 +226,7 @@ async fn sync_logs_bad_items_and_reconciles_valid_neighbors() {
 
     let out = sync::sync(&db, &config, &bus).await.unwrap();
     assert_eq!((out.fetched, out.diverged), (2, 0));
+    assert_eq!(out.skipped, 4);
     assert_eq!(db.list_issues().await.unwrap().len(), 2);
     assert_eq!(
         db.get_issue("PROJ-1").await.unwrap().unwrap().local_status,
