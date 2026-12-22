@@ -891,7 +891,8 @@ mod tests {
         b.set_agents(Ok(agents.map(|(k, a)| (k.to_owned(), a)).into()));
         let s = screen(&b, 130, 20);
         for text in [
-            "2 need attention",
+            "3 need attention",
+            "! A-1",
             "! A-2",
             "! A-4",
             "agent turn finished",
@@ -901,8 +902,8 @@ mod tests {
         ] {
             assert!(s.contains(text), "missing {text}:\n{s}");
         }
-        assert!(!s.contains("! A-1") && !s.contains("! A-3"), "{s}");
-        for expected in ["A-2", "A-4", "A-2"] {
+        assert!(!s.contains("! A-3"), "{s}");
+        for expected in ["A-2", "A-4", "A-1"] {
             press(&mut b, KeyCode::Char('a'));
             assert_eq!(b.selected.as_deref(), Some(expected));
         }
