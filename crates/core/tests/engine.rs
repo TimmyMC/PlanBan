@@ -407,6 +407,61 @@ async fn post_transition_hook_runs_on_completion() {
 }
 
 #[tokio::test]
+async fn post_transition_hook_skipped_when_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = base_config(
+        tmp.path(),
+        vec![TransitionConfig {
+            from: "To Do".to_string(),
+            to: "In Progress".to_string(),
+            steps: vec![step("gate", fail_cmd(), true, None)],
+        }],
+    );
+    config.hooks.post_transition = vec!["echo ran>hook-marker.txt".to_string()];
+    let (db, bus) = setup(&config, "To Do").await;
+
+    let outcome = engine::transition(&db, &config, &bus, "PROJ-1", "In Progress")
+        .await
+        .unwrap();
+    assert!(!outcome.completed);
+    assert_eq!(outcome.blocked.unwrap().step_id, "gate");
+    assert!(!tmp.path().join("hook-marker.txt").exists());
+}
+
+#[tokio::test]
+async fn step_context_variables_are_rendered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = "echo {{ issue_key }} {{ branch }} {{ worktree_path }}>context.txt";
+    let config = base_config(
+        tmp.path(),
+        vec![TransitionConfig {
+            from: "To Do".to_string(),
+            to: "In Progress".to_string(),
+            steps: vec![step("render", cmd.to_string(), true, None)],
+        }],
+    );
+    let (db, bus) = setup(&config, "To Do").await;
+    db.upsert_worktree(&clabby_core::model::Worktree {
+        path: "/wt/proj-1".to_string(),
+        issue_key: Some("PROJ-1".to_string()),
+        branch: Some("feat/proj-1".to_string()),
+        created_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+
+    let outcome = engine::transition(&db, &config, &bus, "PROJ-1", "In Progress")
+        .await
+        .unwrap();
+    assert!(outcome.completed);
+    let context = std::fs::read_to_string(tmp.path().join("context.txt")).unwrap();
+    assert_eq!(
+        context.lines().collect::<Vec<_>>(),
+        ["PROJ-1 feat/proj-1 /wt/proj-1"]
+    );
+}
+
+#[tokio::test]
 async fn override_without_a_blocked_transition_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let config = base_config(tmp.path(), vec![]);
