@@ -13,11 +13,9 @@ name: Dependabot triage
 #     niche package updated in one repo that passed also scores 100% — but it's the best
 #     available signal, and the pre-merge CI run is a further backstop.
 #   * <100% compatibility score (any bump level) → known breakage risk → route into the
-#     tier+1 agent-review path by labelling `agent-review` + `complexity:haiku`.
+#     review workflow by applying `agent-review`.
 #     `agent-review.yml` then reviews as the installed claude[bot] App on CI-complete
 #     and, on pass, approves → auto-merges; on issues it requests changes for a human.
-#     `complexity:haiku` (not `:sonnet`) puts the reviewer at the SONNET tier, not Opus:
-#     a dependency diff is a version-pin change, well within Sonnet's reach.
 #
 # `pull_request_target`, not `pull_request`: a Dependabot PR's `pull_request` run executes
 # in GitHub's secret-isolated, read-only context, so it can't approve or label. The
@@ -90,13 +88,13 @@ jobs:
               else
                 # <100% compat → known breakage risk, regardless of semver bump level.
                 # semver compliance is a convention, not a guarantee.
-                # Route into the tier+1 agent-review pipeline (see agent-review.yml).
+                # Route into the agent-review pipeline (see agent-review.yml).
                 # Use the REST labels endpoint, NOT `gh pr edit --add-label`: the latter
                 # runs a GraphQL query whose reviewer/team fields require `read:org`, which
                 # the classic AUTOMERGE_PAT (repo scope only) lacks — it errors out. REST
                 # label add needs only repo scope.
                 gh api -X POST "repos/$GH_REPO/issues/$PR/labels" \
-                  -f 'labels[]=agent-review' -f 'labels[]=complexity:haiku'
+                  -f 'labels[]=agent-review'
                 echo "Routed ${BUMP} PR #$PR to agent review (compat=${COMPAT:-unknown}%) — semver compliance not guaranteed."
               fi
               ;;
@@ -174,7 +172,7 @@ jobs:
                   # REST label add (not `gh pr edit --add-label`): see the triage job —
                   # the GraphQL path needs read:org, which AUTOMERGE_PAT lacks.
                   if gh api -X POST "repos/$GH_REPO/issues/$pr/labels" \
-                       -f 'labels[]=agent-review' -f 'labels[]=complexity:haiku'; then
+                       -f 'labels[]=agent-review'; then
                     echo "Routed major PR #$pr to agent review."
                     # agent-review.yml only triggers on workflow_run; for pre-existing PRs
                     # whose CI already finished, dispatch it directly so it isn't missed.

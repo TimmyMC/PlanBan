@@ -20,7 +20,7 @@ labels = "labels"
 [start]
 from = "ready"
 claim = "in-progress"
-# Trusted author, status:ready, a complexity label and no open blockers.
+# Trusted author, status:ready and no open blockers.
 check = "node ../../../scripts/pick-ready-issue.mjs {{ key | replace('GH-', '') }}"
 refresh = "git fetch origin trunk"
 base = "origin/trunk"

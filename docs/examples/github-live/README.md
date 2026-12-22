@@ -41,8 +41,8 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | | `focus` | Returns to the board from any pane |
 | | `release [KEY]` | Removes a finished workspace |
 
-A person must apply `status:ready` first. A start also needs a trusted author, a
-complexity label and no open blockers. The only change it makes on GitHub is
+A person must apply `status:ready` first. A start also needs a trusted author and
+no open blockers. The only change it makes on GitHub is
 replacing `status:ready` with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
 

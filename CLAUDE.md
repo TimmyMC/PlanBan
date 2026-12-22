@@ -71,7 +71,7 @@ directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:
 [`docs/trunk-based-development.md`](docs/trunk-based-development.md) and the broader plan in
 [`docs/quality-roadmap.md`](docs/quality-roadmap.md).
 
-**Tiered agent pipeline (opt-in).** An issue can flow refine → implement → review → merge
+**Agent pipeline (opt-in).** An issue can flow refine → implement → review → merge
 through escalating model tiers, each PR reviewed by a strictly higher tier, with humans at the
 decisions that matter: the refiner only ever proposes (`status:refined`) — a human applies
 `status:ready` to authorize implementation — plus clarification, gate-approval, and

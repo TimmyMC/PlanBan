@@ -17,7 +17,7 @@ fn issue(number: u32, labels: &[&str]) -> Value {
 }
 
 fn ready(number: u32) -> Value {
-    issue(number, &["status:ready", "complexity:sonnet"])
+    issue(number, &["status:ready"])
 }
 
 fn with_body(mut issue: Value, body: &str) -> Value {
@@ -48,17 +48,13 @@ fn select(issues: &[Value], args: &[&str]) -> assert_cmd::assert::Assert {
 fn picks_by_priority_then_age_among_eligible_issues() {
     let mut untrusted = ready(1);
     untrusted["author"] = json!({"login": "stranger"});
-    let urgent = issue(9, &["status:ready", "complexity:opus", "priority:high"]);
-    let claimed = issue(
-        2,
-        &["status:ready", "status:in-progress", "complexity:haiku"],
-    );
-    let unsized_issue = issue(3, &["status:ready"]);
-    let rest = [untrusted, claimed, unsized_issue, ready(5), ready(4)];
-    select(&rest, &[]).success().stdout("4 complexity:sonnet\n");
+    let urgent = issue(9, &["status:ready", "priority:high"]);
+    let claimed = issue(2, &["status:ready", "status:in-progress"]);
+    let rest = [untrusted, claimed, ready(5), ready(4)];
+    select(&rest, &[]).success().stdout("4\n");
     let mut all = rest.to_vec();
     all.push(urgent);
-    select(&all, &[]).success().stdout("9 complexity:opus\n");
+    select(&all, &[]).success().stdout("9\n");
     select(&[], &[]).success().stdout("");
 }
 
@@ -69,7 +65,7 @@ fn native_blockers_skip_the_issue_until_they_close() {
         json!([{"state": "OPEN", "number": 7, "url": "https://github.com/Org/Repo/issues/7"}]);
     select(&[blocked.clone(), ready(2)], &[])
         .success()
-        .stdout("2 complexity:sonnet\n");
+        .stdout("2\n");
     select(&[blocked.clone()], &["1"])
         .code(1)
         .stdout("")
@@ -77,9 +73,7 @@ fn native_blockers_skip_the_issue_until_they_close() {
             "blocked by https://github.com/Org/Repo/issues/7",
         ));
     blocked["blockedBy"]["nodes"][0]["state"] = json!("CLOSED");
-    select(&[blocked], &["1"])
-        .success()
-        .stdout("1 complexity:sonnet\n");
+    select(&[blocked], &["1"]).success().stdout("1\n");
 }
 
 #[test]
@@ -109,9 +103,7 @@ fn text_blockers_are_resolved_in_every_documented_form() {
         "## Blocked by\n\nNone\n\n## Notes\n\nSee #7",
     ] {
         let issues = [with_body(ready(1), body), closed(6), issue(7, &[])];
-        select(&issues, &["1"])
-            .success()
-            .stdout("1 complexity:sonnet\n");
+        select(&issues, &["1"]).success().stdout("1\n");
     }
 }
 
@@ -126,7 +118,7 @@ fn incomplete_or_unreadable_data_never_selects_an_issue() {
     }
     select(&[], &["1"]).code(1).stdout("");
     select(&[ready(1)], &["1; echo hi"]).code(1).stdout("");
-    let refined = issue(1, &["status:refined", "complexity:sonnet"]);
+    let refined = issue(1, &["status:refined"]);
     select(&[refined], &["1"])
         .code(1)
         .stderr(predicate::str::contains("not status:ready"));

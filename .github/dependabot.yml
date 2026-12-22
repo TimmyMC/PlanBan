@@ -9,7 +9,7 @@ version: 2
 # and a safe batch never drags a major in without review.
 #
 # Cooldown: wait after a release before opening a PR, so a version that gets yanked or
-# immediately re-patched never generates churn — and a major (which costs a tier+1
+# immediately re-patched never generates churn — and a major (which costs an
 # agent review) isn't reviewed only to be superseded days later. Majors wait longest;
 # patches aren't cooled (we want bugfixes promptly). Security updates are a separate
 # path and are not held by cooldown.

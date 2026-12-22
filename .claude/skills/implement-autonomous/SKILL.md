@@ -91,7 +91,7 @@ run needs a different headroom.
 node scripts/pick-ready-issue.mjs
 ```
 
-It prints `<N> complexity:<tier>` (or nothing). The caller can't see its stdout, so
+It prints `<N>` (or nothing). The caller can't see its stdout, so
 **immediately announce `#<N> — <title>`** before anything else. If empty, report "nothing
 trusted + ready to implement" and stop. (Pass an issue number as `$1` to target a specific one;
 it hard-verifies every rule and aborts on any failure.)

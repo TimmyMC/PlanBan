@@ -1,4 +1,4 @@
-# Tiered agent pipeline
+# Agent pipeline
 
 Local Codex or Claude Code implements one authorized issue. The installed
 Claude GitHub App reviews independently. GitHub enforces branch protection
@@ -7,14 +7,14 @@ and the owner approves protected changes.
 ## Execution
 
 1. **Select.** Use the trusted selector. Recheck the live author, human-granted
-   `status:ready`, complexity, native dependencies and text blockers before
+   `status:ready`, native dependencies and text blockers before
    claiming the issue. Resolve conflicting claims before creating resources.
 2. **Build.** Use a dedicated worktree from current `origin/trunk`. Record the
    issue, branch and worktree path. Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
 3. **Publish.** Check for an existing PR by repository and branch first. Push
-   as Zlyzart and open one ready-for-review PR into `trunk` with `agent-review`
-   and the issue's complexity label. Include evidence and use `Closes #N` only
+   as Zlyzart and open one ready-for-review PR into `trunk` with `agent-review`.
+   Include evidence and use `Closes #N` only
    when all acceptance criteria are met. Share the link and continue.
 4. **Follow through.** Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
@@ -38,10 +38,10 @@ On resumption, re-read GitHub and local state before repeating an operation.
 ## Review routing
 
 Claude waits for passing CI and CodeQL on the selected commit. When only
-the owner gate is red, Claude can still give advisory feedback. The App reviews
-`complexity:haiku` with Sonnet and `complexity:sonnet` with Opus. A valid
+the owner gate is red, Claude can still give advisory feedback. The App uses
+Sonnet for PRs labeled `dependencies` and Opus for other reviews. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
-on that commit. For `complexity:opus` and protected paths, the App can
+on that commit. For protected paths, the App can
 comment or request changes and a human must approve. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
@@ -67,7 +67,7 @@ to" is never a control.
 
 | Principal | May do | Its approvals/merges are bounded by |
 | --- | --- | --- |
-| **Owner** (human, browser, 2FA) | clear gate changes; final-approve opus PRs; merge anything | — must never be an agent's credential |
+| **Owner** (human, browser, 2FA) | clear gate changes; merge anything | — must never be an agent's credential |
 | **Implementer** (local Codex or Claude Code authed as the **Zlyzart** bot) | branch, push, open ready-for-review PRs, comment, non-protected labels | *can* submit reviews (PR-write includes that), but its approval is **inert**: not an `OWNERS` login (can't clear a gate), not in `REVIEWER_LOGINS` (can't trigger auto-merge), and GitHub blocks self-approval. Cannot push to trunk or merge. |
 | **Reviewer** (the installed Claude **GitHub App**) | submit reviews, approve → auto-merge *ordinary* PRs | cannot clear a gate change (not an `OWNERS` login) or approve its own work |
 | **Refiner** (CI Claude via `agent-refine`, runs on **untrusted** issue text) | comment on issues, set non-protected labels, read the repo | runs as the Actions `GITHUB_TOKEN` (can't approve PRs or trigger downstream workflows) with `contents: read` (no code write) and tools `Bash(gh:*),Read,Grep,Glob` (no merge). It processes **any** public author's issue body, so it is the pipeline's prompt-injection **front door** — bounded to issue/label bookkeeping on an ephemeral runner. |
@@ -116,7 +116,7 @@ rides on top of these gates and can never relax them.
   author re-check, both requiring write access) reject the non-collaborator author, with the
   least-privilege/​gate floor bounding whatever slips. Worst case is issue/label noise, not code.
 - An injected **reviewer** could approve a PR crafted to inject it → that PR auto-merges. *Contained*:
-  the code still passed every deterministic gate, and gate changes / opus PRs still require a human.
+  the code still passed every deterministic gate, and gate changes still require a human.
   Worst case is "fully-gate-passing malicious code merges," a bounded blast radius — not arbitrary.
 - The `OWNERS` allowlist trusts that an owner-login review is genuinely a human (hence rule 1).
 - Dependency supply chain is covered by Dependabot + the same review/gate path, not by this doc.
@@ -188,7 +188,7 @@ Lifecycle: `status:unrefined → status:refined → (human) status:ready → sta
 as off-ramps. The refiner only ever reaches `status:refined`; a human applies `status:ready`,
 which is the gate between refinement and implementation. That is one click: add the label, also to
 several issues at once from the issue list, and the guard removes the earlier status. Routing:
-`complexity:{haiku,sonnet,opus}`, `agent-review`, `review:{passed,changes-requested}`. Holds:
+`agent-review`, `review:{passed,changes-requested}`. Holds:
 `do-not-merge` (human stop). The taxonomy is version-controlled in `.github/labels.yml` and synced
 by `label-sync.yml`.
 
@@ -204,8 +204,6 @@ by `label-sync.yml`.
 
 ## Rolling out
 
-Enable in stages, watching the `agents-global` runs: flip `AGENTS_ENABLED` after the secrets/vars
-are set; soak on `complexity:haiku` issues first (let a couple refine to `status:refined`, then
-*you* apply `status:ready` to send them through), then let sonnet and opus issues through. Each
-agent workflow also has a `workflow_dispatch` for manual, targeted
-runs while you build confidence.
+Set the secrets and variables before enabling `AGENTS_ENABLED`. Start with a
+few issues and watch the `agents-global` runs. Review each refined issue before
+applying `status:ready`. Use `workflow_dispatch` for targeted runs.

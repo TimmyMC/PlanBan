@@ -8,23 +8,6 @@
 # Lives under /.github, so CODEOWNERS + gate-guard rule 6 mean only the owner can
 # change the taxonomy the pipeline runs on.
 
-# ── Complexity → which model tier (if any) implements the issue ─────────────────
-- name: "complexity:haiku"
-  color: "e3f2fd"
-  description: "Small and self-contained; an agent can ship this in one shot."
-- name: "complexity:sonnet"
-  color: "90caf9"
-  description: "Medium scope; may span multiple files or require iteration."
-- name: "complexity:opus"
-  color: "1565c0"
-  description: "Large; multi-session, needs a plan or design phase first."
-- name: "complexity:manual-only"
-  color: "5319e7"
-  description: "Cannot be automated; requires human action in an external system."
-- name: "complexity:mythos"
-  color: "0d0d0d"
-  description: "Foundational; requires human architectural decision before work begins."
-
 # ── Priority (pipeline picks highest priority, then oldest) ─────────────────────
 - name: "priority:critical"
   color: "b71c1c"
@@ -45,7 +28,7 @@
   description: "Lacks acceptance criteria or file mapping; not agent-ready."
 - name: "status:refined"
   color: "c2e0c6"
-  description: "Agent-refined (acceptance criteria + proposed complexity); awaiting a human's go."
+  description: "Agent-refined (acceptance criteria); awaiting a human's go."
 - name: "status:ready"
   color: "2e7d32"
   description: "Human-approved to implement — the go decision that starts an agent."
@@ -108,13 +91,13 @@
 # ── Pipeline mechanics (on PRs) ─────────────────────────────────────────────────
 - name: "agent-review"
   color: "0052cc"
-  description: "Routes a PR through the tier+1 agent review + auto-merge path — applied by the implementer to its own PRs, or by triage to a routed PR (e.g. a major dependency bump)."
+  description: "Routes a PR through the agent review + auto-merge path — applied by the implementer to its own PRs, or by triage to a routed PR (e.g. a major dependency bump)."
 - name: "review:passed"
   color: "2e7d32"
-  description: "Tier+1 reviewer approved (mirrors the GitHub review state)."
+  description: "Agent reviewer approved (mirrors the GitHub review state)."
 - name: "review:changes-requested"
   color: "e11d48"
-  description: "Tier+1 reviewer requested changes."
+  description: "Agent reviewer requested changes."
 
 # ── Human-in-the-loop controls ──────────────────────────────────────────────────
 - name: "do-not-merge"
