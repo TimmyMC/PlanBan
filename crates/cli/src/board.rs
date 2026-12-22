@@ -263,18 +263,12 @@ impl Board {
         };
         let columns = self.columns();
         // Sideways moves skip empty columns, since a selection is always an issue.
-        let filled = |(_, (_, rows)): &(usize, &(&str, Vec<usize>))| !rows.is_empty();
+        let filled = |c: &usize| !columns[*c].1.is_empty();
         let target = match code {
             KeyCode::Up => pos.checked_sub(1).map(|p| (col, p)),
             KeyCode::Down => Some((col, pos + 1)),
-            KeyCode::Left => {
-                let mut left = columns.iter().enumerate().take(col);
-                left.rfind(filled).map(|(c, _)| (c, pos))
-            }
-            KeyCode::Right => {
-                let mut right = columns.iter().enumerate().skip(col + 1);
-                right.find(filled).map(|(c, _)| (c, pos))
-            }
+            KeyCode::Left => (0..col).rfind(filled).map(|c| (c, pos)),
+            KeyCode::Right => (col + 1..columns.len()).find(filled).map(|c| (c, pos)),
             _ => None,
         };
         let Some((c, p)) = target else { return };
