@@ -13,7 +13,7 @@ and the owner approves protected changes.
    issue, branch and worktree path. Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
 3. **Publish.** Check for an existing PR by repository and branch first. Push
-   as Zlyzart and open one ready-for-review PR into `trunk` with `agent-review`.
+   as Zlyzart and open one ready-for-review PR into `trunk`.
    Include evidence and use `Closes #N` only
    when all acceptance criteria are met. Share the link and continue.
 4. **Follow through.** Watch `gh pr checks N --watch` and check the current
@@ -36,6 +36,10 @@ exhausted retries or unsafe cleanup. Give the direct link and smallest action.
 On resumption, re-read GitHub and local state before repeating an operation.
 
 ## Review routing
+
+Claude reviews every ready PR from a branch in this repository, without a label. Only
+collaborators can push one. A PR from a fork, or a Dependabot PR, needs `agent-review`;
+triage adds it to Dependabot PRs that need a review.
 
 Claude waits for passing CI and CodeQL on the selected commit. When only
 the owner gate is red, Claude can still give advisory feedback. The App uses
