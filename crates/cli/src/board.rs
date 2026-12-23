@@ -75,6 +75,9 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
     .await;
     // Fails if it was never on, which is fine.
     let _ = capture_mouse(false);
+    if std::env::var_os("REX_BLOCK").is_some() {
+        let _ = phone::remove_picture(&mut io::stdout());
+    }
     ratatui::restore();
     result
 }
@@ -129,6 +132,12 @@ where
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut linked = None;
+    let mut measuring: Option<Task<Result<(u16, u16)>>> = None;
+    let mut measured = false;
+    let mut size = terminal.size()?;
+    let mut shown: Option<phone::Picture> = None;
+    // Clearing the screen may or may not remove a picture.
+    let mut stale = false;
     loop {
         // Save as it changes: closing the pane kills the process without a quit.
         saved.selected.clone_from(&board.selected);
@@ -144,25 +153,46 @@ where
             capture_mouse(narrow)?;
             board.set_narrow(narrow);
         }
-        let mut hits = vec![];
-        let mut drawn = terminal.draw(|frame| hits = board.draw(frame))?;
-        let link = board.issue_link(&hits);
+        if size != terminal.size()? {
+            size = terminal.size()?;
+            stale = true;
+            measured = false;
+        }
+        // It depends on the device that shows the pane, which can change without a resize.
+        if let (true, false, None, Some(pane)) = (narrow, measured, &measuring, &saved.pane) {
+            measuring = Some(measure(pane.clone()));
+            measured = true;
+        }
+        let mut screen = phone::Drawn::default();
+        let mut drawn = terminal.draw(|frame| screen = board.draw(frame))?;
+        let link = board.issue_link(&screen.hits);
         let area = link.map(|(area, _)| area);
         if linked.is_some() && linked != area {
             // Ratatui skips unchanged cells, which would stay part of the old link.
             terminal.clear()?;
-            drawn = terminal.draw(|frame| hits = board.draw(frame))?;
+            drawn = terminal.draw(|frame| screen = board.draw(frame))?;
+            stale = true;
         }
         if let Some((area, url)) = link {
             phone::write_link(&mut out, drawn.buffer, area, url)?;
         }
         linked = area;
+        // One flick selects many issues; only the last one needs its picture.
+        let changed = shown != screen.chips || (stale && shown.is_some());
+        if changed && input.is_empty() {
+            match &screen.chips {
+                Some(picture) => picture.write(&mut out)?,
+                None => phone::remove_picture(&mut out)?,
+            }
+            shown = screen.chips.take();
+            stale = false;
+        }
         tokio::select! {
             event = input.recv() => {
                 let Some(event) = event else { return Ok(()) };
                 let action = match event {
                     Event::Key(key) => board.on_key(key),
-                    Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &hits),
+                    Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
                     _ => continue, // a resize just redraws
                 };
                 match action {
@@ -195,11 +225,17 @@ where
                 here = None;
                 saved.pane = pane.ok().flatten();
             }
+            // Without a size the chips stay text, as in any other terminal.
+            cell = finished(&mut measuring) => {
+                measuring = None;
+                board.cell = cell.ok().or(board.cell);
+            }
             focused = finished(&mut focusing) => {
                 focusing = None;
                 board.notice = focused.err().map(|e| format!("{e:#}"));
             }
             _ = ticks.tick(), if polling.is_none() => {
+                measured = false;
                 polling = Some(Box::pin(workspace::activities(db)));
             }
             agents = finished(&mut polling) => {
@@ -223,6 +259,10 @@ where
 }
 
 type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+fn measure<'a>(pane: Pane) -> Task<'a, Result<(u16, u16)>> {
+    Box::pin(async move { rex::cell_size(&pane).await })
+}
 
 /// Background work. One job runs at a time, so a start never races a sync.
 type Job<'a> = Task<'a, Done>;
@@ -361,6 +401,8 @@ struct Board {
     focus: usize,
     /// The issue whose Start button waits for a second press.
     armed: Option<String>,
+    /// Width and height of a cell in pixels, in a terminal that shows pictures.
+    cell: Option<(u16, u16)>,
     /// The statuses of work under way and of work to start, if starts are configured.
     first: Vec<String>,
     syncing: bool,
@@ -388,6 +430,7 @@ impl Board {
             narrow: false,
             focus: 0,
             armed: None,
+            cell: None,
             first: Vec::new(),
             syncing: false,
             fresh: false,
@@ -604,7 +647,7 @@ impl Board {
     }
 
     /// Returns what can be tapped, which only the phone layout has.
-    fn draw(&self, frame: &mut Frame) -> phone::Hits {
+    fn draw(&self, frame: &mut Frame) -> phone::Drawn {
         if self.narrow && !self.rows.is_empty() {
             return self.draw_phone(frame);
         }
@@ -633,7 +676,7 @@ impl Board {
             }
             None => self.draw_columns(frame, body),
         }
-        vec![]
+        phone::Drawn::default()
     }
 
     fn sync_state(&self) -> String {

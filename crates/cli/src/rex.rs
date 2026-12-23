@@ -127,6 +127,17 @@ pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> 
     })
 }
 
+/// Width and height in pixels of a cell in the pane, on the device that shows it.
+pub async fn cell_size(pane: &Pane) -> Result<(u16, u16)> {
+    let block = pane.block.as_deref().context("the pane has no block")?;
+    let size = query(&["block", "call", "-s", &pane.session, "-b", block, "size"]).await?;
+    let pixels = |name: &str| {
+        let value = size[name].as_u64().and_then(|n| u16::try_from(n).ok());
+        value.with_context(|| format!("Rex returned no {name}"))
+    };
+    Ok((pixels("cell_width_px")?, pixels("cell_height_px")?))
+}
+
 /// Open a web page on the device that shows this pane.
 pub async fn open(url: &str) -> Result<()> {
     let out = rex(&["open", url]).await?;

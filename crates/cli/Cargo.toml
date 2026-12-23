@@ -23,9 +23,13 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 serde = { workspace = true }
+fontdue = "0.9"
+png = "0.18.1"
+base64 = "0.23.1"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
 assert_fs = "1.1.4"
 predicates = "3.1.4"
+snapbox = "1.2"
 trycmd = "1.2.0"

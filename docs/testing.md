@@ -12,6 +12,8 @@ whether or not anyone does.
 | Layer | Proves | Lives in | Tooling |
 | --- | --- | --- | --- |
 | **CLI use-case docs** | a command's real input → output, *as a usage example* | `crates/cli/tests/cmd/*.md` | `trycmd` (snapshot) |
+| **Terminal board layout** | which text is where, per screen size | `crates/cli/src/board/phone/snapshots/*.txt` | `snapbox` on Ratatui's `TestBackend` |
+| **Terminal board looks** | what text can't show: colors, gaps, light and dark; keep these few | `crates/cli/src/board/phone/snapshots/*.png` | a small renderer that imitates Rex on an iPhone |
 | **CLI behavior tests** | flags, edge cases, failure exit codes, filesystem effects | `crates/cli/tests/cli_blackbox.rs` | `assert_cmd` / `assert_fs` |
 | **Engine unit tests** | pure module logic | `crates/core/src/*.rs` `#[cfg(test)]` | std test |
 | **Engine pipeline tests** | the command-template pipeline against offline fakes | `crates/core/tests/e2e.rs` | std test + temp git/SQLite |
@@ -51,6 +53,8 @@ check, no ruleset dependency. Each turns a value into deterministic teeth.
 - **Doc drift** — `trycmd` runs the `crates/cli/tests/cmd/*.md` transcripts as snapshot tests,
   so the living docs fail the build when command output drifts. Regenerate intentionally with
   `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
+- **Board drift** — the snapshots of the terminal board fail when its layout or looks change. After
+  an intended change run `SNAPSHOTS=overwrite cargo test -p clabby snapshot` and look at the files.
 - **Depth backstops** — line-coverage gates (Rust and frontend; floors centralized in
   `.github/coverage-thresholds.json`) keep the above from being satisfied by shallow tests,
   and each run posts a coverage table to `$GITHUB_STEP_SUMMARY` so the level is visible on the
