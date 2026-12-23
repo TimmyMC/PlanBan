@@ -12,10 +12,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: heal-trunk
-  cancel-in-progress: false
-
 jobs:
   retry:
     name: Re-run the failed jobs once
@@ -43,6 +39,10 @@ jobs:
       github.event.workflow_run.run_attempt > 1
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Only this job, so that a waiting retry is never dropped.
+    concurrency:
+      group: heal-trunk
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
