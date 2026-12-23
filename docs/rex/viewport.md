@@ -12,9 +12,9 @@ takes 23 rows and no columns.
 
 Measured on 2026-12-23 with Rex for iOS 1.0.3 in portrait, on a 1206 × 2622 px
 screen, at the operator's chosen font size. A cell is 20 × 36 px. Rex reported
-both sizes for the board's pane while the keyboard opened and closed. A
-screenshot with the keyboard closed shows the same grid. Landscape and other
-font sizes are unmeasured.
+both sizes for the board's pane while the keyboard opened and closed, and
+screenshots of each state show the same grid. Landscape and other font sizes
+are unmeasured.
 
 ## What this means for the board
 
