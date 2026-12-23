@@ -50,9 +50,9 @@ fn select(board: &mut Board, key: &str) {
 
 fn hits(board: &Board, (width, height): (u16, u16)) -> Hits {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    let mut hits = vec![];
-    terminal.draw(|f| hits = board.draw(f)).unwrap();
-    hits
+    let mut drawn = Drawn::default();
+    terminal.draw(|f| drawn = board.draw(f)).unwrap();
+    drawn.hits
 }
 
 fn mouse(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
@@ -151,7 +151,10 @@ fn up_and_down_run_through_every_group_and_any_size_can_be_drawn() {
         select(&mut b, key);
         for height in 0..45 {
             for width in [1, 2, 10, 57] {
-                screen(&b, width, height); // must not panic
+                for cell in [None, Some((20, 36))] {
+                    b.cell = cell;
+                    screen(&b, width, height); // must not panic
+                }
             }
         }
         let s = screen(&b, 57, 16);
@@ -279,19 +282,20 @@ fn messages_are_shown_in_full() {
 }
 
 #[test]
-fn labels_are_chips_in_their_own_color_with_a_margin_below() {
+fn labels_are_chips_in_their_own_color_half_a_row_above_the_buttons() {
     let mut b = phone();
     let issue = &mut b.rows[4].issue;
     issue.labels = ["dark", "light", "plain"].map(String::from).to_vec();
     let colors = [("dark", "0e2a16"), ("light", "ffcc00")];
     issue.label_colors = colors.map(|(n, c)| (n.to_owned(), c.to_owned())).into();
-    let line = chips(&b.rows[4], 57, 1).remove(0);
+    let line = Chips::new(&b.rows[4], 57, 1).lines(false).remove(0);
     let style = |text: &str| {
         let span = line.spans.iter().find(|s| s.content == text).unwrap();
         (span.style.bg.unwrap(), span.style.fg.unwrap())
     };
-    let (black, white) = (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255));
-    assert_eq!(style("dark"), (Color::Rgb(0x0e, 0x2a, 0x16), white));
+    let black = Color::Rgb(0, 0, 0);
+    // Lightened until black can be read on it.
+    assert_eq!(style("dark"), (Color::Rgb(0x6e, 0x7f, 0x73), black));
     assert_eq!(style("light"), (Color::Rgb(0xff, 0xcc, 0), black));
     assert_eq!(style("plain"), (Color::Rgb(0xed, 0xed, 0xed), black));
 
@@ -299,7 +303,12 @@ fn labels_are_chips_in_their_own_color_with_a_margin_below() {
         let s = screen(&b, width, height);
         let lines: Vec<&str> = s.lines().collect();
         let at = lines.iter().position(|l| l.contains("dark")).unwrap();
-        assert!(lines[at + 1].trim_matches(['"', ' ']).is_empty(), "{s}");
+        // The focused button fills only the lower half of the row below.
+        assert!(
+            lines[at + 1].contains("▗▄▄") && lines[at + 1].contains("╭──"),
+            "{s}"
+        );
+        assert!(lines[at + 2].contains("▐") && lines[at + 2].contains("Go to codex"));
     }
 }
 
@@ -307,7 +316,7 @@ fn labels_are_chips_in_their_own_color_with_a_margin_below() {
 fn labels_that_do_not_fit_are_counted() {
     let mut row = row("A-1", "To do");
     let text = |row: &OverviewRow, width, rows| -> Vec<String> {
-        let lines = chips(row, width, rows);
+        let lines = Chips::new(row, width, rows).lines(false);
         lines.iter().map(|l| l.to_string()).collect()
     };
     assert_eq!(text(&row, 57, 2), [""]);
@@ -374,5 +383,7 @@ async fn the_event_loop_links_the_issue_and_handles_the_mouse() {
     assert_eq!(CAPTURED.load(Ordering::Relaxed), 1);
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("\x1b]8;;https://example.com/PROJ-"), "{out:?}");
-    assert!(out.contains("Issue ↗"), "{out:?}");
+    // The focused button keeps its look inside the link.
+    assert!(out.contains("\x1b[0m▐\x1b[0;1;7m "), "{out:?}");
+    assert!(out.contains("\x1b[0;1;7m↗"), "{out:?}");
 }
