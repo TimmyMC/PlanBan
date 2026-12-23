@@ -33,7 +33,7 @@ class Reviewer(unittest.TestCase):
             self.assertFalse(wants_review({**self.PR, **other}))
             self.assertTrue(wants_review({**self.PR, **other, "labels": [{"name": "agent-review"}]}))
         for no in (dict(isDraft=True), dict(state="MERGED"), dict(baseRefName="other"),
-                   dict(reviewDecision="APPROVED")):
+                   dict(reviewDecision="APPROVED"), dict(author={"login": "app/claude"})):
             self.assertFalse(wants_review({**self.PR, **no, "labels": [{"name": "agent-review"}]}))
 
     def test_a_reviewed_pr_does_not_hold_up_the_next_until_it_changes(self):

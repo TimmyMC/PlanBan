@@ -50,6 +50,12 @@ comment or request changes and a human must approve. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
 
+## Healing trunk
+
+If CI fails on `trunk`, `heal-trunk.yml` re-runs the failed jobs once. If they fail again, Claude
+opens one PR with a fix and the owner is asked to review it. The App writes that PR, so it can't
+also approve it.
+
 ## One hard invariant
 
 **The identity that writes code never approves the gate for that code.** A gate change (edits to
