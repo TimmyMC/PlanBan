@@ -50,8 +50,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_ISSUE: ${{ github.event.issue.number }}
+          SENDER: ${{ github.event.sender.login }}
           INPUT_ISSUE: ${{ github.event.inputs.issue }}
         run: |
+          # An issue template can add the label for anyone, so check who caused it.
+          # Dispatching already needs write access.
+          if [ -n "$EVENT_ISSUE" ] && [ "$(gh api "repos/$GH_REPO/collaborators/$SENDER/permission" \
+               --jq '.user.permissions.push // false' 2>/dev/null || echo false)" != true ]; then
+            echo "@$SENDER lacks write access; no tokens spent."; echo "target=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           n="${INPUT_ISSUE:-$EVENT_ISSUE}"
           if [ -z "$n" ]; then
             # Reconciler/dispatch with no target: take the oldest unrefined issue.
