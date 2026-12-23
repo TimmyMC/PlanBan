@@ -32,8 +32,7 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize]
   # Manual backfill: run after deploying this workflow so existing open Dependabot
-  # PRs that pre-date the workflow get triaged (they missed the `opened` event and
-  # the auto-update sweep skips BLOCKED PRs, so they'd never get a synchronize either).
+  # PRs that pre-date the workflow get triaged (they missed the `opened` event).
   workflow_dispatch: {}
 
 permissions:

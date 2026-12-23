@@ -22,13 +22,14 @@ the branch**. If any job fails, the PR just sits until you push a fix.
 To **hold** a PR for human review, add the `do-not-merge` label — CI still runs, but
 auto-merge skips it until you remove the label (the human-in-the-loop escape hatch, §1).
 
-**Staleness is automatic too.** The ruleset is strict (a PR must be up to date with
-trunk to merge), so when trunk advances `.github/workflows/auto-update-prs.yml` updates
-every open, conflict-free PR and re-runs its CI — PRs merge in a self-healing cascade.
-The only things that need a human are a **conflict** or a **CI failure**. This needs a
-`AUTOMERGE_PAT` secret (a branch update by the default token wouldn't re-trigger CI);
-without it the workflow no-ops. Stale *running* CI is cancelled by `ci-complete.yml`'s
-`concurrency` block.
+**A PR need not be up to date with trunk.** Only a conflict stops it. Updating every waiting PR
+after each merge would repeat its CI and its review. Instead, CI runs on `trunk` after a merge.
+It covers what changed since the last green run. A running test finishes, and then only the
+newest `trunk` is tested, so merges in between share one run.
+
+**When trunk is red**, `trunk-health.yml` opens a "Trunk is red" issue assigned to the owner and
+auto-merge waits. Only a PR that already contains the current `trunk` may merge, so branch the
+fix from there. Once trunk is green, the issue closes and eligible PRs merge.
 
 > **Why gate on the CI workflow, not GitHub "auto-merge"?** GitHub's native
 > auto-merge only waits for checks that *branch protection* lists as required — so
@@ -72,7 +73,7 @@ blocks direct pushes to `trunk` and requires the checks at the GitHub level. It'
 *setting*, not a file, so it isn't applied by cloning:
 
 **Settings → Branches → Add rule** for `trunk` → require pull requests and require
-the `CI complete` status check (strict). `enforce_admins` is left off, so you can
+the `CI complete` status check (not strict: leave "up to date" off). `enforce_admins` is left off, so you can
 still push a direct hotfix to `trunk` in a pinch.
 
 Do **not** also enable GitHub's native "Allow auto-merge" and click *Enable

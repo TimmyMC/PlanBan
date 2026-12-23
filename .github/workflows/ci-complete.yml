@@ -5,6 +5,11 @@ name: CI complete
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # PRs need not be up to date to merge, so trunk itself is tested after merges.
+  # automerge.yml dispatches this: its own merges don't fire `push`.
+  push:
+    branches: [trunk]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +19,9 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # On trunk the running test finishes and only the newest waiting one follows,
+  # so a busy day skips merges in between but always gets results.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Detect which areas of the codebase changed so downstream jobs can skip
@@ -25,19 +32,38 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-      desktop: ${{ steps.filter.outputs.desktop }}
-      any_code: ${{ steps.filter.outputs.any_code }}
+      rust: ${{ steps.base.outputs.all || steps.filter.outputs.rust }}
+      frontend: ${{ steps.base.outputs.all || steps.filter.outputs.frontend }}
+      desktop: ${{ steps.base.outputs.all || steps.filter.outputs.desktop }}
+      # The gate guard judges a PR; on trunk there is nothing left to approve.
+      any_code: ${{ github.event_name == 'pull_request' && steps.filter.outputs.any_code || 'false' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+      - name: Find the last trunk commit that passed
+        id: base
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh run list --workflow ci-complete.yml --branch trunk --status success --limit 50 \
+            --json event,headSha --jq '[.[] | select(.event != "pull_request")][0].headSha // empty')
+          if [ -n "$sha" ] && git merge-base --is-ancestor "$sha" HEAD; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "all=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dorny/paths-filter@v4
         id: filter
         with:
           # Filters live in .github/filters.yml (DRY'd with YAML anchors; see the
           # change-to-impact matrix there).
           filters: .github/filters.yml
+          base: ${{ steps.base.outputs.sha }} # ignored on a PR
 
   gate-integrity:
     name: Gate integrity
@@ -145,7 +171,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Every commit on trunk was scanned in its PR; here it would scan all history.
       - name: Scan for secrets with gitleaks
+        if: github.event_name == 'pull_request'
         uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
