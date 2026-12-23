@@ -24,7 +24,7 @@
 "                                        "
 "                                        "
 "─ GH-12 in-progress ────────────────────"
-"no worktree  complexity:sonnet +5     "
+"area:phone-layout priority:high +4  "
 "▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖╭─────────────╮"
 "▐      Go to codex      ▌│   Issue ↗   │"
 "▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘╰─────────────╯"
