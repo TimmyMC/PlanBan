@@ -392,7 +392,10 @@ impl App {
                         .output();
                     let _ = links.send(match out {
                         Ok(o) if o.status.success() => format!("Opened {k}"),
-                        Ok(o) => String::from_utf8_lossy(&o.stderr).trim().replace('\n', " "),
+                        Ok(o) => String::from_utf8_lossy(&o.stderr)
+                            .trim()
+                            .trim_start_matches("Error: ")
+                            .replace('\n', " "),
                         Err(e) => format!("rex open failed: {e}"),
                     });
                 });
@@ -449,6 +452,11 @@ impl App {
     }
     fn header(&self, f: &mut Frame, r: Rect) {
         let n = |g| Self::members(g).len();
+        if let Some(note) = &self.note {
+            let lines = wrap(note, r.width.into()).into_iter().map(Line::from);
+            f.render_widget(Paragraph::new(lines.collect::<Vec<_>>()).bold(), r);
+            return;
+        }
         let line = match &self.note {
             Some(n) => Line::from(clip(n, r.width.into())).bold(),
             None => Line::from(vec![
@@ -684,8 +692,37 @@ fn main() -> std::io::Result<()> {
     execute!(std::io::stdout(), EnableMouseCapture)?;
     let (links, opened) = mpsc::channel();
     let mut app = App::new(links);
+    let mut shown = None;
     loop {
-        term.draw(|f| app.draw(f))?;
+        // Repaint fully when the page changes, or unchanged cells would stay links.
+        let page = app.page.map(|_| app.sel);
+        if page != shown {
+            term.clear()?;
+            shown = page;
+        }
+        let done = term.draw(|f| app.draw(f))?;
+        // Mark the Issue button as a native link (OSC 8), which the phone can open itself.
+        // Ratatui has no links, so the drawn cells are written again inside one.
+        let web = app.hits.iter().find(|(_, c)| *c == Cmd::Web).map(|h| h.0);
+        if let Some(area) = web {
+            let url = &INFO[ITEMS[app.sel].key].url;
+            let mut out = String::from("\x1b7");
+            for y in area.top()..area.bottom() {
+                let main = done.buffer[(area.x, y)]
+                    .modifier
+                    .contains(Modifier::REVERSED);
+                let style = if main { "1;7" } else { "0" };
+                let cells = (area.left()..area.right()).map(|x| done.buffer[(x, y)].symbol());
+                let text: String = cells.collect();
+                let (row, col) = (y + 1, area.x + 1);
+                out += &format!(
+                    "\x1b[{row};{col}H\x1b[{style}m\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\\x1b[0m"
+                );
+            }
+            out += "\x1b8";
+            print!("{out}");
+            std::io::stdout().flush()?;
+        }
         if let Ok(note) = opened.try_recv() {
             app.note = Some(note);
             continue;
