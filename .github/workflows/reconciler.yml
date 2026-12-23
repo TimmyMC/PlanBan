@@ -38,6 +38,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Re-queue deferred issues
         run: |
           set -euo pipefail
@@ -102,10 +106,7 @@ jobs:
       - name: Nudge the oldest un-reviewed agent PR
         run: |
           set -euo pipefail
-          pr=$(gh pr list --state open --label agent-review \
-                 --json number,labels,createdAt --jq '
-                   map(select([.labels[].name] | (index("review:passed") or index("review:changes-requested")) | not))
-                   | sort_by(.createdAt) | .[0].number // empty')
+          pr=$(python3 .github/ci_policy.py next)
           if [ -n "${pr:-}" ]; then
             echo "Dispatching review for oldest un-reviewed agent PR #$pr"
             gh workflow run agent-review.yml -f pr="$pr" || true

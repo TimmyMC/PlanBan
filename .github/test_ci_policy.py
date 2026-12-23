@@ -1,6 +1,6 @@
 import unittest
 
-from ci_policy import jobs_pass, review_ready, verdict
+from ci_policy import jobs_pass, next_unreviewed, review_ready, verdict, wants_review
 
 
 class RequiredJobs(unittest.TestCase):
@@ -24,6 +24,28 @@ class RequiredJobs(unittest.TestCase):
 
 
 class Reviewer(unittest.TestCase):
+    PR = dict(number=5, state="OPEN", baseRefName="trunk", isDraft=False, reviewDecision="REVIEW_REQUIRED",
+              headRefOid="abc", labels=[], author={"login": "Zlyzart"}, isCrossRepository=False, reviews=[])
+
+    def test_only_forks_and_dependabot_need_the_label(self):
+        self.assertTrue(wants_review(self.PR))
+        for other in (dict(isCrossRepository=True), dict(author={"login": "app/dependabot"})):
+            self.assertFalse(wants_review({**self.PR, **other}))
+            self.assertTrue(wants_review({**self.PR, **other, "labels": [{"name": "agent-review"}]}))
+        for no in (dict(isDraft=True), dict(state="MERGED"), dict(baseRefName="other"),
+                   dict(reviewDecision="APPROVED")):
+            self.assertFalse(wants_review({**self.PR, **no, "labels": [{"name": "agent-review"}]}))
+
+    def test_a_reviewed_pr_does_not_hold_up_the_next_until_it_changes(self):
+        def by(login, commit):
+            return [dict(author={"login": login}, commit={"oid": commit})]
+        newer = dict(self.PR, number=9)
+        self.assertEqual(next_unreviewed([newer, self.PR]), 5)
+        self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=by("claude", "abc"))]), 9)
+        for reviews in (by("claude", "old"), by("someone", "abc")):
+            self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=reviews)]), 5)
+        self.assertIsNone(next_unreviewed([]))
+
     def test_wait_for_ci_and_codeql_on_the_selected_head(self):
         ci = dict(name="CI complete", workflowName="CI complete", conclusion="SUCCESS", status="COMPLETED")
         scan = dict(ci, name="Analyze (rust)", workflowName="CodeQL")
