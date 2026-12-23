@@ -176,21 +176,65 @@ fn clip(text: &str, width: usize) -> String {
 struct Info {
     url: String,
     body: String,
-    labels: String,
+    /// Name and GitHub color.
+    labels: Vec<(String, String)>,
 }
 static INFO: LazyLock<HashMap<String, Info>> =
     LazyLock::new(|| serde_json::from_str(include_str!("board_phone_prototype.json")).unwrap());
 
-/// Git status of the worktree, if there is one, and the labels.
-fn facts(i: &Item) -> (Option<&'static str>, &'static str) {
-    let git = match i.key {
+/// Git status of the worktree, if there is one.
+fn git(i: &Item) -> Option<&'static str> {
+    match i.key {
         "GH-88" => Some("+2 ahead, dirty"),
         "GH-199" => Some("+3 ahead"),
         "GH-91" => Some("dirty"),
         "GH-89" => Some("clean"),
         _ => None,
-    };
-    (git, &INFO[i.key].labels)
+    }
+}
+
+/// Labels as GitHub's chips, at most `rows` lines; the rest become a count.
+fn chips(i: &Item, width: usize, rows: usize) -> Vec<Line<'static>> {
+    let labels = &INFO[i.key].labels;
+    let mut lines: Vec<Vec<Span>> = vec![vec![]];
+    let mut used = 0;
+    for (n, (name, hex)) in labels.iter().enumerate() {
+        let left = labels.len() - n;
+        let need = name.chars().count() + 3; // two round ends and a gap
+                                             // On the last line, keep room for the count unless this is the last label.
+        let room = width
+            - if lines.len() == rows && left > 1 {
+                4
+            } else {
+                0
+            };
+        if used + need > room {
+            if lines.len() == rows {
+                lines.last_mut().unwrap().push(format!("+{left}").dim());
+                break;
+            }
+            lines.push(vec![]);
+            used = 0;
+        }
+        let rgb = u32::from_str_radix(hex, 16).unwrap_or(0xededed);
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let color = Color::Rgb(r, g, b);
+        // GitHub's rule for readable text on a label.
+        let light = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        let ink = if light / 255.0 > 0.453 {
+            Color::Rgb(0, 0, 0)
+        } else {
+            Color::Rgb(255, 255, 255)
+        };
+        lines.last_mut().unwrap().extend([
+            "\u{e0b6}".fg(color),
+            Span::styled(name.clone(), Style::new().bg(color).fg(ink)),
+            "\u{e0b4}".fg(color),
+            " ".into(),
+        ]);
+        used += need;
+    }
+    lines.into_iter().map(Line::from).collect()
 }
 
 /// Inline Markdown as plain text: links keep their label, emphasis and code lose their marks.
@@ -414,7 +458,12 @@ impl App {
         };
         f.render_widget(line, r);
         if self.note.is_none() {
-            f.render_widget(Line::from("11:20").dim().right_aligned(), r);
+            let clock = Rect {
+                x: r.right() - 5,
+                width: 5,
+                ..r
+            };
+            f.render_widget(Line::from("11:20").dim(), clock);
         }
     }
     fn list(&mut self, f: &mut Frame, r: Rect) {
@@ -513,19 +562,17 @@ impl App {
         let label = format!("─ {} ", ITEMS[self.sel].key);
         let rule = "─".repeat(usize::from(r.width) - label.chars().count());
         f.render_widget(Line::from(format!("{label}{rule}")).dim(), r);
-        let (git, labels) = facts(&ITEMS[self.sel]);
-        let git = git.unwrap_or("no worktree");
+        let item = &ITEMS[self.sel];
+        let w = usize::from(r.width);
+        let git = git(item).unwrap_or("no worktree");
         let h = if tall { 3 } else { 1 };
         let facts = if tall {
-            vec![
-                Line::from(vec!["Git     ".dim(), git.into()]),
-                Line::from(vec!["Labels  ".dim(), labels.into()]),
-            ]
+            vec![Line::from(git), chips(item, w, 1).remove(0)]
         } else {
-            vec![Line::from(clip(
-                &format!("{git} · {labels}"),
-                r.width.into(),
-            ))]
+            let mut line = Line::from(format!("{git}  "));
+            let room = w - line.width();
+            line.spans.extend(chips(item, room, 1).remove(0).spans);
+            vec![line]
         };
         let under = Rect {
             y: r.y + 1,
@@ -549,13 +596,11 @@ impl App {
         let mut lines = vec![Line::from(i.key).bold().fg(COLORS[group(i)])];
         lines.extend(wrap(i.title, w).into_iter().map(|l| Line::from(l).bold()));
         lines.push(Line::default());
-        let (git, labels) = facts(i);
         let agent = i.agent.map(|(a, s)| format!("{a} {s}"));
         for (name, value) in [
             ("Status", Some(i.status)),
             ("Agent", agent.as_deref()),
-            ("Git", git),
-            ("Labels", Some(labels)),
+            ("Git", git(i)),
         ] {
             for (n, l) in wrap(value.unwrap_or_default(), w - 8)
                 .into_iter()
@@ -568,6 +613,10 @@ impl App {
             }
         }
         lines.push(Line::default());
+        for line in chips(i, w, usize::MAX) {
+            lines.push(line);
+            lines.push(Line::default());
+        }
         lines.extend(markdown(&INFO[i.key].body, w));
         let below = (lines.len() as u16).saturating_sub(body.height);
         self.scroll = self.scroll.min(below);
@@ -611,6 +660,22 @@ fn main() -> std::io::Result<()> {
             });
         }
         t.draw(|f| app.draw(f)).unwrap();
+        if args.get(4).is_some() {
+            let b = t.backend().buffer();
+            for y in 0..n(2) {
+                for x in 0..n(1) {
+                    let c = &b[(x, y)];
+                    println!(
+                        "{x}\t{y}\t{:?}\t{:?}\t{:?}\t{}",
+                        c.fg,
+                        c.bg,
+                        c.modifier,
+                        c.symbol()
+                    );
+                }
+            }
+            return Ok(());
+        }
         println!("{}", t.backend());
         return Ok(());
     }

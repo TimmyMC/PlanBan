@@ -1,73 +1,301 @@
 {
  "GH-106": {
   "body": "## Problem\n\nThe trunk ruleset uses `strict_required_status_checks_policy` (require branches up-to-date before merge), and `auto-update-prs.yml` rebases every behind PR on each trunk push. Together these **serialize** landings: each landing advances trunk, forcing every other open PR to rebase and re-run full CI before it can proceed. Landing N PRs therefore costs roughly **O(N²) CI runs**.\n\nObserved on 2026-06-24: landing 7 patch/minor Dependabot PRs took **~40 `CI complete` runs** (13 success, 7 failure, 20 cancelled); the tail PRs were retested 6–9× each.\n\nPR #105 mitigates this (skip un-landable PRs in the sweep + group Dependabot to shrink N), but the underlying serialized rebase-and-retest cascade remains.\n\n## Proposed fix: GitHub merge queue\n\nA native [merge queue](https://docs.github.com/articles/managing-a-merge-queue) tests PRs **together in batches** against the projected post-landing trunk and lands them atomically when green:\n\n- No manual rebase sweep — `auto-update-prs.yml`'s cascade can largely be retired.\n- No \"up-to-date\" serialization cost — the queue handles ordering and batching → **O(N) CI**, not O(N²).\n- A failing PR is dropped from the batch without re-testing the whole tail.\n\n## Considerations / open questions\n\n- Ruleset change (owner decision): enable \"Require merge queue\" on the `trunk` ruleset and set the required check to run in the `merge_group` context.\n- `ci-complete.yml` must also trigger on `merge_group` events (and report the required `CI complete` check there).\n- Reconcile with auto-merge: `--auto` enqueues into the queue instead of landing directly — verify `automerge.yml`'s flow and the agent-review gate still hold.\n- Decide what remains of `auto-update-prs.yml` (likely deletable once the queue handles freshness).\n- Dependabot + merge queue interaction (grouped PRs, `@dependabot` commands).\n\n## Acceptance\n\n- Merge queue enabled on `trunk`; required check runs in `merge_group`.\n- Landing M green PRs costs ~M CI runs, not ~M².\n- Agent-review gate and gate-integrity owner-approval semantics preserved.\n\n_Context: follow-up to PR #105; see also the cascade-waste analysis in that PR._\n",
-  "labels": "priority:low, roadmap",
+  "labels": [
+   [
+    "priority:low",
+    "aed581"
+   ],
+   [
+    "roadmap",
+    "8b949e"
+   ]
+  ],
   "title": "Adopt GitHub merge queue to end the O(N^2) rebase cascade",
   "url": "https://github.com/TimmyMC/PlanBan/issues/106"
  },
  "GH-198": {
   "body": "Part of #194 · [Rex specification](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/README.md)\n\n## Summary\n\nStart an authorized issue from the board or CLI: claim it, create a worktree from current trunk and launch the configured agent in its own Rex window. Then switch between agent and board, and release the workspace once that is proven safe. This is the first flow Clabby can use to develop itself. The headless workflow, tracker authority and independent PR checks stay intact.\n\n## Acceptance criteria\n\n**Start**\n- [ ] `clabby start KEY [--agent NAME]`, and `s` on the board, sync the tracker and run the configured eligibility check first. A failed sync, a failed check or a status other than the configured one stops the start before anything is created.\n- [ ] A run is saved in SQLite before any external effect. At most one unreleased run exists per issue, and concurrent starts cannot both proceed.\n- [ ] Clabby then pushes the claim status, fetches the base, creates the branch and worktree, and launches the agent from the configured argument list. Each step is recorded.\n- [ ] Repeating an interrupted start continues it: an existing worktree is reused, and a pane that was launched but not recorded is adopted instead of launching a second agent. If it is unclear who made the claim, the start stops and says so.\n- [ ] Issue titles and bodies never reach a command. Keys containing characters unsafe for a path or branch are rejected.\n\n**Switch**\n- [ ] `clabby focus KEY`, and `g` on the board, focus the agent's exact saved pane. A missing pane is reported and focus does not change. `clabby focus` returns to the board.\n\n**Release**\n- [ ] `clabby release KEY` removes the worktree only when the agent's pane is gone, there are no changed or untracked files, ignored files match the configured disposable list, and the work is on the remote. Otherwise it changes nothing and says why. It never forces removal and keeps the local branch.\n- [ ] After a successful sync the board releases runs whose configured delivery check confirms the exact local commit was merged, under the same safety rules.\n\n**Tests**\n- [ ] Offline tests use temporary Git repositories, a fake tracker and a fake Rex. They cover duplicate starts, ineligible issues, tracker outage, interruption at each step, a missing pane, and dirty, busy, unpushed and delivered workspaces.\n- [ ] A writable profile for this repository is documented beside the read-only one.\n\n## Out of scope\n\n- Live agent states (#199), workflow steps and retries (#200), PR tracking (#201)\n- Detecting other processes in a workspace and reconciling cleanup on every exit path (#202)\n- Setting `status:ready`, or restoring a tracker status on release\n\n## Files in scope\n\n- `crates/core/src/`: a start module, config, database and a migration, with no Rex dependency\n- `crates/cli/src/`: commands, board keys and a Rex driver\n- `crates/cli/tests/`, `crates/core/tests/`, `docs/use-cases.md`, `docs/examples/github-live/`\n",
-  "labels": "complexity:opus, priority:high, type:feature, area:engine, status:refined",
+  "labels": [
+   [
+    "complexity:opus",
+    "1565c0"
+   ],
+   [
+    "priority:high",
+    "e53935"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ],
+   [
+    "status:refined",
+    "c2e0c6"
+   ]
+  ],
   "title": "Start one real issue in a managed worktree",
   "url": "https://github.com/TimmyMC/PlanBan/issues/198"
  },
  "GH-199": {
   "body": "Part of #194 · [Rex specification](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/README.md) · [Signal evidence](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/probe.md)\n\n## Summary\n\nShow on the board what each started agent is doing and which ones need the operator, using only the status its harness reports to Rex. Today the board knows only that a pane is open or closed, so a waiting permission request looks the same as active work.\n\n## Acceptance criteria\n\n- [ ] For every open run, the board reads the `program_status` records of the saved pane and shows one state: `working`, `needs permission`, `needs attention` (blocked with any other or no kind), `turn finished`, `idle`, `disconnected` (pane missing) or `unknown` (no records, or Rex cannot be read).\n- [ ] `turn finished`, `idle` and `disconnected` are never described as success or completion.\n- [ ] States refresh every 2 seconds while the board is open, without syncing the tracker. A slow or failed Rex call does not block input.\n- [ ] Permission and attention states count toward the header's attention total and mark the card. `a` selects the next issue needing attention and wraps around. `g` then focuses its exact pane.\n- [ ] States are read live and not saved, so reopening the board shows current ones. Reading them never changes an issue, a run or the tracker.\n- [ ] Clabby never sends input to an agent pane, and shows no terminal contents or permission details.\n- [ ] Headless tests cover two agents waiting at once, a state replaced by an older or unknown record, a missing pane, a harness without status support and an unreachable Rex. A test confirms the tracker file is unchanged.\n\n## Out of scope\n\n- Answering prompts, desktop notifications and sound\n- Failed workflow gates (#200) and pull request status (#201)\n- Starting or releasing work differently (#198, #202)\n\n## Files in scope\n\n- `crates/cli/src/rex.rs`, `crates/cli/src/board.rs`, `crates/cli/src/workspace.rs`\n- `crates/cli/tests/`, including the fake Rex, and `docs/examples/github-live/README.md`\n\n`clabby-core` must not gain any knowledge of Rex.\n",
-  "labels": "complexity:sonnet, priority:high, type:feature, status:in-progress, area:tui",
+  "labels": [
+   [
+    "complexity:sonnet",
+    "90caf9"
+   ],
+   [
+    "priority:high",
+    "e53935"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "status:in-progress",
+    "5c6bc0"
+   ],
+   [
+    "area:tui",
+    "ededed"
+   ]
+  ],
   "title": "Surface agent attention without guessing",
   "url": "https://github.com/TimmyMC/PlanBan/issues/199"
  },
  "GH-200": {
   "body": "Part of #194 · [Rex specification](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/README.md)\n\nKeep the existing headless workflow, tracker authority and independent PR checks intact.\n\n## Acceptance criteria\n\n- [ ] Persist attempts, revision, evidence, retry budget and next step in SQLite.\n  Keep migrations and schema aligned. Configure role, condition, command,\n  failure destination and allowed automatic transitions per project.\n- [ ] Run `just ci` in the reference workflow. A failed gate blocks downstream\n  effects. Exhausted retries request attention. Preserve audited local overrides.\n- [ ] Interrupt before and after each external effect and resume through the\n  compiled CLI. Verify no duplicate effects, no stale evidence after a new\n  commit and no automatic retry of an ambiguous write. No daemon required.\n\n## Planning\n\nProposed labels `priority:high`, `complexity:opus`, `area:engine`, `type:feature`. Confirm priority and complexity with the operator. Wait for owner approval of #193 before changing product behavior. This ticket does not authorize implementation.",
-  "labels": "status:unrefined, type:feature, area:engine",
+  "labels": [
+   [
+    "status:unrefined",
+    "ff5722"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ]
+  ],
   "title": "Resume a verified workflow after interruption",
   "url": "https://github.com/TimmyMC/PlanBan/issues/200"
  },
  "GH-201": {
   "body": "## Summary\n\nPart of #194. After an agent opens a pull request, the board shows nothing about it, so the operator has to check GitHub. Show each started issue's PR progress on the board, updated automatically, and mark the issue with `!` when the PR needs help. This only displays information. It never comments on, updates, approves or merges a PR.\n\n## Behavior\n\nA new optional setting, `[start] review`, holds a command. Like the other `[start]` commands it can use `key`, `branch` and `worktree_path`, and it runs from the repository. It prints one JSON object, `{\"text\": \"...\", \"attention\": false}`, or nothing when there is no PR. The engine knows nothing about GitHub.\n\nThe GitHub profile gets `review.mjs`. It uses the newest PR for the branch and prints the first line that applies:\n\n| PR | Text | `!` |\n| --- | --- | --- |\n| Merged | `#231 merged` | no |\n| Closed without merging | `#231 closed without merging` | yes |\n| Changes requested | `#231 changes requested` | yes |\n| Merge conflict | `#231 has conflicts` | yes |\n| A check failed | `#231 failed: Lint & test` | yes |\n| Checks still running | `#231 checks running` | no |\n| Not approved | `#231 waiting for review` | no |\n| Behind trunk | `#231 behind trunk` | no |\n| Otherwise | `#231 approved` | no |\n\n\"Not approved\" comes from GitHub's review decision for the current commit. A reviewer job that succeeds without a verdict therefore still shows `waiting for review`.\n\n## Acceptance criteria\n\n- [ ] The board runs the command for every open run at startup, after each sync, and every 60 seconds, without delaying keyboard input. A new round never starts while one is running.\n- [ ] The text appears below the agent state on cards and in the narrow list, and as `PR:` in the details view. An issue with no PR shows no extra line.\n- [ ] `attention: true` marks the issue with `!`, counts it in the header and makes `a` stop on it.\n- [ ] If the command fails, prints invalid output or takes longer than 30 seconds, the board shows `PR state unknown`, never the previous state, and does not mark the issue.\n- [ ] Without the setting, the board behaves as it does today.\n- [ ] Offline tests cover every row of the table, a newer PR replacing an older one, a failing command and a slow one. Board tests cover both layouts and `!`.\n\n## Out of scope\n\n- Sending failures to the agent, and retry limits (#200).\n- Releasing workspaces sooner after a merge (#202).\n- `clabby status`, the desktop app, and Jira or other Git hosts.\n- PRs for issues that were not started from Clabby.\n\n## Files in scope\n\n- `crates/core/src/config.rs`, `crates/core/src/start.rs`\n- `crates/cli/src/workspace.rs`, `crates/cli/src/board.rs`\n- `crates/cli/tests/github_live.rs`\n- `docs/examples/github-live/`: new `review.mjs`, `work.toml`, `README.md`\n",
-  "labels": "complexity:sonnet, priority:high, type:feature, area:engine, status:refined, area:tui",
+  "labels": [
+   [
+    "complexity:sonnet",
+    "90caf9"
+   ],
+   [
+    "priority:high",
+    "e53935"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ],
+   [
+    "status:refined",
+    "c2e0c6"
+   ],
+   [
+    "area:tui",
+    "ededed"
+   ]
+  ],
   "title": "Show PR progress on the board",
   "url": "https://github.com/TimmyMC/PlanBan/issues/201"
  },
  "GH-202": {
   "body": "Part of #194 · [Rex specification](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/README.md)\n\nKeep the existing headless workflow, tracker authority and independent PR checks intact.\n\n## Acceptance criteria\n\n- [ ] Persist cleanup obligations on completion and abandonment. Reconcile\n  them after interruption and revisit blocked cleanup when conditions change.\n- [ ] Verify ownership, inactive processes, clean files, local branch tip and\n  integration evidence, including squash merges. Keep untracked or ignored\n  user files, unpushed changes and ambiguous cases safe. Never force removal.\n- [ ] Test clean, dirty, busy, foreign, partially removed and post-merge\n  modified workspaces. Repeated cleanup must leave unrelated resources alone.\n\n**Exit test:** complete one real Clabby change through the board, observe its\nindependent approval and merge, then reopen the board and verify the managed\nworkspace has been released with a recorded outcome.\n\n## Planning\n\nProposed labels `priority:high`, `complexity:opus`, `area:engine`, `type:feature`. Confirm priority and complexity with the operator. Wait for owner approval of #193 before changing product behavior. This ticket does not authorize implementation.",
-  "labels": "status:unrefined, type:feature, area:engine",
+  "labels": [
+   [
+    "status:unrefined",
+    "ff5722"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ]
+  ],
   "title": "Reconcile mandatory cleanup on every exit path",
   "url": "https://github.com/TimmyMC/PlanBan/issues/202"
  },
  "GH-213": {
   "body": "Part of #194 · Split from #195 · [Transport probe](https://github.com/TimmyMC/PlanBan/blob/trunk/docs/rex/probe.md)\n\n## Summary\n\nRepeat the Windows Rex checks on Apple Silicon macOS. Deferred by the operator on 2026-12-22 because no Mac was available. This does not block the board (#197), but must be complete before the existing desktop UI is retired.\n\n## Acceptance criteria\n\n- [ ] Run the synthetic `rex_probe` smoke test and its offline tests on Apple Silicon macOS.\n- [ ] From Rust, launch Codex and Claude in separate worktrees. Restart the observer and focus the correct pane among windows with the same title. Verify that a missing block never redirects focus.\n- [ ] Record tool permission, workspace trust, turn-done, cancellation and exit evidence for both harnesses. Missing signals stay unknown. Never accept a permission or trust prompt.\n- [ ] Fill in the macOS column in `docs/rex/probe.md`, noting versions and any difference from Windows. Update `docs/rex/README.md`.\n- [ ] Leave only intentionally preserved unsafe resources.\n\n## Files in scope\n\n- `docs/rex/probe.md` and `docs/rex/README.md`\n- `crates/cli/examples/rex_probe.rs`, only for minimal macOS fixes with offline tests\n\n## Out of scope\n\nProduction board, harness permission policy, and the frontend cutover itself.\n\n## Planning\n\nRequires an Apple Silicon Mac with Rex, Codex and Claude Code. Proposed: `priority:low`, `complexity:sonnet`. This ticket does not authorize implementation.\n",
-  "labels": "area:research, type:feature, roadmap",
+  "labels": [
+   [
+    "area:research",
+    "ededed"
+   ],
+   [
+    "type:feature",
+    "a2eeef"
+   ],
+   [
+    "roadmap",
+    "8b949e"
+   ]
+  ],
   "title": "Verify the Rex transport checks on Apple Silicon macOS",
   "url": "https://github.com/TimmyMC/PlanBan/issues/213"
  },
  "GH-232": {
   "body": "## Summary\n\nThe desktop app (`ui/` and `src-tauri/`) is paused while Clabby focuses on the terminal board in Rex. Nothing is removed. This issue holds the decision about its future and is not on the board.\n\n## What pausing means\n\n- No new desktop features or refactors, and no routine dependency updates.\n- Its CI checks stay, so changes to the engine cannot break it unnoticed. Security updates continue.\n- The app shows the board, syncs, moves issues by dragging and overrides a blocked move. The terminal board covers the first two. `clabby move` and `clabby override` cover the rest.\n\n## Decide\n\n- [ ] **Resume:** return #83 and #118 to the board.\n- [ ] **Keep paused:** set a date to look again.\n- [ ] **Remove:** Constitution §9 requires a passing replacement test or an approved retirement for each supported behavior first. Removing its CI checks needs owner review.\n\n## Revisit when\n\nThe terminal board covers daily work, including #200, #201 and #202, or something is needed that a terminal cannot do well.\n\nPart of the shelved work: #83, #118. Desktop releases (#60, #61, #115) depend on this decision.\n",
-  "labels": "complexity:manual-only, area:desktop, area:frontend, roadmap",
+  "labels": [
+   [
+    "complexity:manual-only",
+    "5319e7"
+   ],
+   [
+    "area:desktop",
+    "ededed"
+   ],
+   [
+    "area:frontend",
+    "ededed"
+   ],
+   [
+    "roadmap",
+    "8b949e"
+   ]
+  ],
   "title": "Decide the future of the desktop app",
   "url": "https://github.com/TimmyMC/PlanBan/issues/232"
  },
  "GH-27": {
   "body": "## Summary\n\nCI runs only on `windows-latest`. Add an Apple Silicon macOS job that runs the Rust workspace tests, including the terminal board's headless tests. This also covers the `sh -c` path in `runner::shell`, which Windows never uses. macOS replaces the Ubuntu job first proposed here, because it is a target platform (Constitution §5) and covers the same path.\n\n## Acceptance criteria\n\n- [ ] `cargo test --workspace` runs on a GitHub-hosted Apple Silicon runner whenever the Windows tests do.\n- [ ] A failure blocks the required `CI complete` check.\n- [ ] Any test that fails on macOS is fixed, not skipped.\n\n## Out of scope\n\nRex itself and live agents on a Mac (#213), the desktop app, and Ubuntu.\n\n## Files in scope\n\n`.github/workflows/ci-complete.yml`, `.github/ci_policy.py` and its tests, and any code or test that fails on macOS. Changes to `.github/` need owner review.\n",
-  "labels": "complexity:haiku, area:ci, status:unrefined, priority:low, type:tech-debt",
+  "labels": [
+   [
+    "complexity:haiku",
+    "e3f2fd"
+   ],
+   [
+    "area:ci",
+    "ededed"
+   ],
+   [
+    "status:unrefined",
+    "ff5722"
+   ],
+   [
+    "priority:low",
+    "aed581"
+   ],
+   [
+    "type:tech-debt",
+    "fbca04"
+   ]
+  ],
   "title": "Run the terminal UI and engine tests on macOS in CI",
   "url": "https://github.com/TimmyMC/PlanBan/issues/27"
  },
  "GH-88": {
   "body": "## Summary\n\n`overview::build()` in `crates/core/src/overview.rs` is the primary read-path aggregation function behind `clabby status`. It has zero isolated tests; the only coverage is an incidental assertion in `e2e.rs:165–176` inside the full pipeline test. This issue adds a focused `crates/core/tests/overview.rs` that seeds a temp SQLite DB directly (via `db.upsert_issue`, `db.upsert_worktree`, `db.insert_session`) and covers all branches of the aggregation logic, pinning behavior before the #28 N+1 refactor lands.\n\n## Acceptance criteria\n\n- [ ] `crates/core/tests/overview.rs` exists and all tests in it pass under `cargo test -p clabby-core`\n- [ ] Test `empty_list`: empty DB → `build()` returns `Ok([])`, no panic\n- [ ] Test `no_worktree`: issue with no worktree row → `OverviewRow { worktree_path: None, git: None, sessions: [] }`\n- [ ] Test `session_association`: two issues, one with two sessions → each row carries only its own sessions\n- [ ] Test `git_state_degradation`: issue with a worktree row pointing to a nonexistent path → `row.git` is `None`, `build()` does not error\n- [ ] Test `git_state_happy_path`: issue with a worktree row pointing to a real temp git repo → `row.git` is `Some(...)` with the correct branch name\n- [ ] `git::git_state` returns an error when the path does not exist, so a missing worktree is not reported as clean. Missing pieces of an existing worktree, such as no upstream, still degrade as before\n- [ ] `cargo test -p clabby-core` is green\n\n## Out of scope\n\n- Extracting shared test helpers from `e2e.rs` into a common module\n- Fixing the N+1 query issue (#28) — these tests serve as a behavioral pin before that refactor\n- Testing CLI rendering (`render.rs` in `crates/cli`)\n- Any change to `overview.rs` itself\n\n## Files in scope\n\n- `crates/core/tests/overview.rs` (new file)\n- `crates/core/src/git.rs` (`git_state` only: the missing-path fix)\n",
-  "labels": "complexity:sonnet, area:tests, priority:high, type:tech-debt, area:engine, status:in-progress",
+  "labels": [
+   [
+    "complexity:sonnet",
+    "90caf9"
+   ],
+   [
+    "area:tests",
+    "ededed"
+   ],
+   [
+    "priority:high",
+    "e53935"
+   ],
+   [
+    "type:tech-debt",
+    "fbca04"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ],
+   [
+    "status:in-progress",
+    "5c6bc0"
+   ]
+  ],
   "title": "Test overview::build() in isolation (drives `clabby status`, currently no unit test)",
   "url": "https://github.com/TimmyMC/PlanBan/issues/88"
  },
  "GH-89": {
   "body": "## Summary\n\n`crates/core/src/session.rs` (`run_managed`) has two load-bearing paths with **no direct test coverage**: the non-zero-exit → `SessionStatus::Failed` mapping, and the event-bus contract that every driver/UI depends on. The success path is already covered by `full_pipeline` (e2e.rs), and `attach` is already exercised by `external_session_attaches_and_lists` — so this issue adds exactly the two missing tests in a new file `crates/core/tests/session.rs`, against harmless cross-platform commands via the existing `runner` shell path. No network, no credentials.\n\n## Acceptance criteria\n\n- [ ] New file `crates/core/tests/session.rs` (do not add `#[cfg(test)]` to `session.rs`; no production code changes).\n- [ ] **Failure mapping (the real gap):** `run_managed` against a command that exits non-zero (`exit 1`, valid under both `cmd /C` and `sh -c`) returns `SessionStatus::Failed` with `exit_code == Some(1)`, and the persisted session re-read via `db.get_session` reflects the same status and code. (This branch — `session.rs:102` — is untested anywhere today.)\n- [ ] **Event-bus contract:** a subscriber taken from the `EventBus` *before* calling `run_managed` against a command that prints a known line (e.g. `echo`) receives, in order: a `SessionStatus` \"running\" event, a `SessionLog` carrying the printed line on the `stdout` stream, and a terminal `SessionStatus` \"exited\" event. (The bus is core's only public output per §7 and is asserted nowhere today.)\n- [ ] Test commands are portable across the Windows (`cmd /C`) and non-Windows (`sh -c`) `runner::shell` branches — use `cfg!(windows)` only if a single literal won't work (`echo`/`exit N` work on both).\n- [ ] `cargo test -p clabby-core` passes on Windows.\n\n## Out of scope\n\n- **Success-path DB assertions** (`tail_logs`, `Exited`/`Some(0)`) — already covered by `full_pipeline` in `crates/core/tests/e2e.rs`; do not duplicate.\n- **`attach`** — already exercised end-to-end by `external_session_attaches_and_lists`; it is a logic-free pass-through DB insert, nothing to guard.\n- **Fast-exit / \"doesn't drop lines\"** — `echo` already exits fast in the success path, and the drain loop (`while recv().await` to channel close, *then* `child.wait()`) makes line-dropping structurally impossible; no race to test. (The original crash that motivated broader coverage here can't be reproduced — see #113; a real regression test should be written from a captured trace, not guessed.)\n- No changes to `session.rs`/`runner.rs` or any production code.\n- No new CLI command/flag → no `docs/use-cases.md` row or `cli_blackbox` test.\n- No kill/cancel/timeout coverage (not implemented); no frontend/Playwright coverage.\n\n## Files in scope\n\n- `crates/core/tests/session.rs` — new test file (the only file added/changed).\n- Reference only (do not modify): `crates/core/src/session.rs`, `crates/core/src/events.rs`, `crates/core/tests/e2e.rs` (pattern to follow).\n",
-  "labels": "complexity:sonnet, area:tests, priority:high, type:tech-debt, area:engine, status:in-progress",
+  "labels": [
+   [
+    "complexity:sonnet",
+    "90caf9"
+   ],
+   [
+    "area:tests",
+    "ededed"
+   ],
+   [
+    "priority:high",
+    "e53935"
+   ],
+   [
+    "type:tech-debt",
+    "fbca04"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ],
+   [
+    "status:in-progress",
+    "5c6bc0"
+   ]
+  ],
   "title": "Unit-test session.rs streaming/lifecycle (log capture, exit-status mapping)",
   "url": "https://github.com/TimmyMC/PlanBan/issues/89"
  },
  "GH-91": {
   "body": "\n### Summary\nThe synchronization logic in `crates/core/src/sync.rs` needs to be hardened against common API inconsistencies encountered when pulling issue data from external trackers. Currently, while the core divergence rule is well-tested for successful syncs, the handling of empty response sets or mixed batches containing malformed records is brittle and could lead to runtime panics or silent failures in production. This update will implement full resilience checks, ensuring that a zero-result page or a partially bad payload causes graceful logging and continuation without disrupting the board synchronization process.\n\n### Acceptance criteria\n*   The sync logic must successfully reconcile an empty result set (e.g., API returns `{\"issues\": []}`). No divergence events should be logged, and no errors/panics should occur.\n*   If a bulk response contains a mix of valid issues and invalid ones (malformed fields), the sync process must log the specific error for each bad item but continue processing all successfully parsed records in the same batch.\n*   Any attempt to read optional fields missing from an issue record must gracefully default to a safe, known state without panicking or causing a panic/crash.\n*   The sync result reports how many records were skipped. When any were, the board (`clabby board`) hides no cached issues after that sync and shows the skipped count, because a skipped record must not look like a closed issue. A sync with no skipped records behaves as before.\n\n### Out of scope\nThis refinement does not change *how* data is retrieved (i.e., it relies on `jsonpath.rs` for path resolution); it only changes how the already-parsed list of records is consumed and reconciled within `sync.rs`. It also explicitly excludes implementing schema validation beyond what is covered by the existing type checks.\n\n### Files in scope\n*   `crates/core/src/sync.rs` (Primary implementation location)\n*   `crates/cli/src/board.rs` (Keep issues visible and show the count when records were skipped)\n*   `crates/core/tests/e2e.rs` (New test fixtures required to validate mixed-content and empty cases)\n\n",
-  "labels": "complexity:sonnet, area:tests, priority:low, type:tech-debt, area:engine, status:in-progress",
+  "labels": [
+   [
+    "complexity:sonnet",
+    "90caf9"
+   ],
+   [
+    "area:tests",
+    "ededed"
+   ],
+   [
+    "priority:low",
+    "aed581"
+   ],
+   [
+    "type:tech-debt",
+    "fbca04"
+   ],
+   [
+    "area:engine",
+    "ededed"
+   ],
+   [
+    "status:in-progress",
+    "5c6bc0"
+   ]
+  ],
   "title": "Add sync resilience edge-case tests (empty tracker response, per-item parse failure)",
   "url": "https://github.com/TimmyMC/PlanBan/issues/91"
  }
