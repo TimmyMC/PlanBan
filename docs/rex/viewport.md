@@ -2,13 +2,12 @@
 
 The size of the terminal in Rex on an iPhone. Design and test the board against it.
 
-| On-screen keyboard | Columns | Rows | Rows left for the list |
-| --- | --- | --- | --- |
-| Closed | 57 | 53 | 49 |
-| Open | 57 | 30 | 26 |
+| On-screen keyboard | Columns | Rows |
+| --- | --- | --- |
+| Closed | 57 | 53 |
+| Open | 57 | 30 |
 
-The list loses two rows to the header and two to the key help. The keyboard
-takes 23 rows and no columns.
+The keyboard takes 23 rows and no columns.
 
 Measured on 2026-12-23 with Rex for iOS 1.0.3 in portrait, on a 1206 × 2622 px
 screen, at the operator's chosen font size. A cell is 20 × 36 px. Rex reported
@@ -18,11 +17,8 @@ are unmeasured.
 
 ## What this means for the board
 
-- **57 columns miss the phone layout.** `crates/cli/src/board.rs` shows the single
-  list only below `2 * COLUMN_WIDTH`, which is 56. At 57 the phone gets two
-  columns, which cut titles to about 24 characters. The single list
-  would leave 53.
-- **Test at 57 × 53 and 57 × 30.** The current narrow test uses 48 × 16.
+- **The phone layout covers it.** `crates/cli/src/board/phone.rs` draws the board below 80 columns.
+- **Test at 57 × 53 and 57 × 30.** The layout tests use both sizes.
 - **The size changes while the board runs.** Keep the selection visible when
   the keyboard opens and takes almost half of the rows.
 
@@ -31,7 +27,7 @@ are unmeasured.
 Confirmed on the phone with a prototype on the `claude/board-phone-prototype` branch:
 
 - **Taps arrive as left clicks** once the program turns on mouse reporting.
-  The board does not do that yet.
+  The board does so in its phone layout.
 - **A vertical swipe sends scroll events**, up to 27 in one flick. Moving one step
   per event felt better than slowing it down.
 - **Horizontal swipes switch Rex panes** and never reach the program.
