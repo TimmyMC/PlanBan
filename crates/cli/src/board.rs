@@ -44,6 +44,7 @@ mod phone;
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
 const POLL: Duration = Duration::from_secs(2);
+const SYNC: Duration = Duration::from_secs(5 * 60);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -131,6 +132,7 @@ where
     let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut syncs = interval(SYNC);
     let mut linked = None;
     let mut measuring: Option<Task<Result<(u16, u16)>>> = None;
     let mut measured = false;
@@ -238,6 +240,10 @@ where
                 measured = false;
                 polling = Some(Box::pin(workspace::activities(db)));
             }
+            _ = syncs.tick(), if job.is_none() => {
+                job = Some(Box::pin(sync_job(config, db)));
+                board.syncing = true;
+            }
             agents = finished(&mut polling) => {
                 polling = None;
                 board.set_agents(agents);
@@ -245,7 +251,10 @@ where
             done = finished(&mut job) => {
                 job = None;
                 match done {
-                    Done::Sync(result) => board.finish_sync(result),
+                    Done::Sync(result) => {
+                        syncs.reset(); // so the next one is a full wait away
+                        board.finish_sync(result);
+                    }
                     Done::Start(message, rows) => {
                         board.notice = Some(message);
                         if let Ok(rows) = rows {
@@ -1280,6 +1289,39 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_open_board_syncs_by_itself() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(20, &["PROJ-12"]).await;
+            let shown = || screen.0.lock().unwrap().to_string();
+            while shown().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            std::fs::write(tmp.path().join("tracker.mjs"), "console.log('[]')").unwrap();
+            tokio::time::pause();
+            tokio::time::advance(SYNC).await;
+            tokio::time::resume();
+            while shown().contains("PROJ-12") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                .unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(SYNC * 2, both)
+            .await
+            .expect("the change should reach the screen without a key")
+            .unwrap();
     }
 
     /// The real loop polling a fake Rex, through every way a report can change.

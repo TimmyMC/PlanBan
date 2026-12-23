@@ -10,7 +10,7 @@ cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
 
-`board` is the keyboard view. It syncs when opened and on `r`.
+`board` is the keyboard view. It syncs when opened and on `r`, then every five minutes while it is open.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
