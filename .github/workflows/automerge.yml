@@ -32,7 +32,7 @@ name: Auto-merge
 
 on:
   workflow_run:
-    workflows: ["CI complete"]
+    workflows: ["CI complete", "CodeQL"] # the ruleset waits for both
     types: [completed]
   pull_request_review:
     types: [submitted]
@@ -63,7 +63,8 @@ jobs:
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        (github.event.workflow_run.event == 'pull_request' ||
-        github.event.workflow_run.event == 'pull_request_review')) ||
+        github.event.workflow_run.event == 'pull_request_review' ||
+        github.event.workflow_run.event == 'dynamic')) ||
       (github.event_name == 'pull_request_review' &&
        github.event.review.state == 'approved')
     steps:
@@ -147,9 +148,11 @@ jobs:
           fi
 
           # 5) Trunk must be green, unless this PR was tested on top of it.
-          trunk=$(gh run list --workflow ci-complete.yml --branch trunk --status completed --limit 50 \
-            --json event,conclusion --jq '[.[] | select(.event != "pull_request"
-              and (.conclusion == "success" or .conclusion == "failure"))][0].conclusion // "none"')
+          # A retry stays red until it passes.
+          trunk=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 \
+            --json event,conclusion,attempt --jq '[.[] | select(.event != "pull_request")
+              | if .conclusion == "success" or .conclusion == "failure" then .conclusion
+                elif .attempt > 1 then "failure" else empty end][0] // "none"')
           if [ "$trunk" = "failure" ]; then
             behind=$(gh api "repos/$GH_REPO/compare/trunk...$head" --jq .behind_by)
             if [ "$behind" != 0 ]; then
@@ -158,21 +161,14 @@ jobs:
           fi
 
           echo "PR #$pr eligible (CI green, approval/author OK) — squash-merging."
-          # --auto lets GitHub queue the merge through the branch-protection ruleset
-          # rather than attempting an immediate merge that the ruleset may reject.
-          gh pr merge "$pr" --match-head-commit "$head" --squash --delete-branch --auto
+          # No `--auto`: GitHub would merge later on its own, past the check of trunk above
+          # and without the steps below. If the ruleset refuses, the next event tries again.
+          gh pr merge "$pr" --match-head-commit "$head" --squash --delete-branch ||
+            { echo "::warning::PR #$pr can't merge yet (see above)."; exit 0; }
+          gh workflow run ci-complete.yml --ref trunk || echo "::warning::could not start CI on trunk"
 
           # Merges made with GITHUB_TOKEN have left linked issues open, which keeps the
-          # issues they block from starting. --auto may also merge a little later.
-          for _ in 1 2 3 4 5 6; do
-            state=$(gh pr view "$pr" --json state --jq .state)
-            [ "$state" = "MERGED" ] && break
-            sleep 5
-          done
-          if [ "$state" != "MERGED" ]; then
-            echo "::warning::PR #$pr has not merged yet — close its linked issues by hand"; exit 0
-          fi
-          gh workflow run ci-complete.yml --ref trunk || echo "::warning::could not start CI on trunk"
+          # issues they block from starting.
           gh pr view "$pr" --json closingIssuesReferences --jq '
               .closingIssuesReferences[]
               | select("\(.repository.owner.login)/\(.repository.name)" == env.GH_REPO) | .number' |

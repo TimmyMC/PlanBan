@@ -111,3 +111,11 @@ jobs:
             echo "Dispatching review for oldest un-reviewed agent PR #$pr"
             gh workflow run agent-review.yml -f pr="$pr" || true
           fi
+
+      # Resolving the last review thread, for one, starts no workflow.
+      - name: Retry approved PRs that have not merged
+        run: |
+          set -euo pipefail
+          gh pr list --state open --base trunk --limit 100 --json number,isDraft,reviewDecision \
+            --jq '.[] | select((.isDraft | not) and .reviewDecision == "APPROVED") | .number' |
+            while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr" || true; done

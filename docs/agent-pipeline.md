@@ -19,8 +19,8 @@ and the owner approves protected changes.
 4. **Follow through.** Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
-   the head after every push. If behind, update the owned branch safely and
-   retest. Never force-push to resolve a conflict.
+   the head after every push. Update the owned branch only for a conflict, or
+   to fix a red trunk, and retest. Never force-push to resolve a conflict.
 5. **Verify.** Leave approval to the independent reviewer and merge to GitHub
    automation or the owner. Verify the actual review on the current commit.
    On merge, fetch trunk, confirm it contains the squash commit, compare the
