@@ -134,6 +134,10 @@ pub struct StartConfig {
     /// Exits zero once the commit `head` has been delivered.
     #[serde(default)]
     pub delivered: Option<String>,
+    /// Reports how far the review of the issue's work has come: prints one JSON
+    /// object, `{"text": "...", "attention": false}`, or nothing if there is none.
+    #[serde(default)]
+    pub review: Option<String>,
     /// Ignored directories or files that may be deleted with a workspace.
     #[serde(default)]
     pub disposable: Vec<String>,

@@ -8,7 +8,7 @@ use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
-use clabby_core::start::{self, Prepared};
+use clabby_core::start::{self, Prepared, Review};
 
 use crate::rex::{self, Activity, Pane};
 
@@ -79,6 +79,31 @@ pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
         });
     }
     Ok(reads.join_all().await.into_iter().collect())
+}
+
+/// How far the review of every open run has come, by issue key. Runs without a review
+/// are left out. Read-only.
+pub async fn reviews(config: &Config, db: &Db) -> Result<HashMap<String, Review>> {
+    if config.start.as_ref().is_none_or(|s| s.review.is_none()) {
+        return Ok(HashMap::new());
+    }
+    let mut reads = tokio::task::JoinSet::new();
+    for run in db.open_runs().await? {
+        let config = config.clone();
+        reads.spawn(async move {
+            let review = start::review(&config, &run).await;
+            let review = review.unwrap_or_else(|_| Some(unknown_review()));
+            Some((run.issue_key, review?))
+        });
+    }
+    Ok(reads.join_all().await.into_iter().flatten().collect())
+}
+
+pub fn unknown_review() -> Review {
+    Review {
+        text: "PR state unknown".to_owned(),
+        attention: false,
+    }
 }
 
 pub async fn focus_agent(db: &Db, key: &str) -> Result<()> {

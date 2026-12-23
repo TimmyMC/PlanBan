@@ -19,6 +19,7 @@ use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::SessionStatus;
 use clabby_core::overview::{self, OverviewRow};
+use clabby_core::start::Review;
 use clabby_core::sync;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
@@ -45,6 +46,7 @@ const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
 const POLL: Duration = Duration::from_secs(2);
 const SYNC: Duration = Duration::from_secs(5 * 60);
+const REVIEW: Duration = Duration::from_secs(60);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -133,6 +135,9 @@ where
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut syncs = interval(SYNC);
+    let mut reviewing: Option<Task<Result<HashMap<String, Review>>>> = None;
+    let mut reviews = interval(REVIEW);
+    reviews.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut linked = None;
     let mut measuring: Option<Task<Result<(u16, u16)>>> = None;
     let mut measured = false;
@@ -248,11 +253,19 @@ where
                 polling = None;
                 board.set_agents(agents);
             }
+            _ = reviews.tick(), if reviewing.is_none() => {
+                reviewing = Some(Box::pin(workspace::reviews(config, db)));
+            }
+            found = finished(&mut reviewing) => {
+                reviewing = None;
+                board.set_reviews(found);
+            }
             done = finished(&mut job) => {
                 job = None;
                 match done {
                     Done::Sync(result) => {
                         syncs.reset(); // so the next one is a full wait away
+                        reviews.reset_immediately(); // waits for a round under way
                         board.finish_sync(result);
                     }
                     Done::Start(message, rows) => {
@@ -398,6 +411,8 @@ struct Board {
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
+    /// Progress of each open run's PR by issue key, if it has one; never saved.
+    reviews: HashMap<String, Review>,
     /// Agents that can be started, and the one `s` uses.
     starters: Vec<String>,
     starter: Option<String>,
@@ -432,6 +447,7 @@ impl Board {
             states,
             rows: Vec::new(),
             agents: HashMap::new(),
+            reviews: HashMap::new(),
             starters: Vec::new(),
             starter: None,
             selected: None,
@@ -514,9 +530,23 @@ impl Board {
         }
     }
 
+    fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
+        match reviews {
+            Ok(reviews) => self.reviews = reviews,
+            // An old state must not pass for a current one.
+            Err(_) => self
+                .reviews
+                .values_mut()
+                .for_each(|r| *r = workspace::unknown_review()),
+        }
+    }
+
     fn needs_attention(&self, row: &OverviewRow) -> bool {
         let agent = self.agents.get(&row.issue.key);
-        needs_attention(row) || agent.is_some_and(|a| a.needs_operator())
+        let review = self.reviews.get(&row.issue.key);
+        needs_attention(row)
+            || agent.is_some_and(|a| a.needs_operator())
+            || review.is_some_and(|r| r.attention)
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -770,7 +800,7 @@ impl Board {
         }
     }
 
-    fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
+    fn card<'a>(&'a self, row: &'a OverviewRow) -> ListItem<'a> {
         let key = if self.needs_attention(row) {
             Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
         } else {
@@ -781,6 +811,8 @@ impl Board {
             Line::from(row.issue.summary.as_str()),
             Line::from(self.agent_state(row)).dim(),
         ];
+        let review = self.reviews.get(&row.issue.key);
+        lines.extend(review.map(|r| Line::from(r.text.as_str()).dim()));
         lines.extend(self.warnings(row).into_iter().map(Line::from));
         ListItem::new(Text::from(lines))
     }
@@ -830,6 +862,9 @@ impl Board {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
         }
         lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
+        if let Some(review) = self.reviews.get(&issue.key) {
+            lines.push(Line::from(format!("PR:       {}", review.text)));
+        }
         for s in row.sessions.iter().rev() {
             let agent = s.agent.as_deref().unwrap_or("external");
             lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
@@ -1092,6 +1127,41 @@ mod tests {
         assert_eq!(s.matches("agent unknown").count(), 4, "{s}");
         assert!(s.contains("0 need attention"), "{s}");
         press(&mut Board::new("Demo", vec![]), KeyCode::Char('a')); // must not panic
+    }
+
+    pub(super) fn review(text: &str, attention: bool) -> Review {
+        let text = text.to_owned();
+        Review { text, attention }
+    }
+
+    #[test]
+    fn pr_progress_is_shown_and_marks_issues_that_need_help() {
+        let mut b = board();
+        assert!(!screen(&b, 130, 20).contains("PR"));
+        let reviews = [
+            ("A-2", review("#7 checks running", false)),
+            ("A-3", review("#8 has conflicts", true)),
+        ];
+        b.set_reviews(Ok(reviews.map(|(k, r)| (k.to_owned(), r)).into()));
+        let s = screen(&b, 130, 20);
+        for text in ["1 need attention", "! A-3", "#7 checks running"] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("! A-2"), "{s}");
+        let line = |text| s.lines().position(|l| l.contains(text)).unwrap();
+        assert_eq!(line("#8 has conflicts"), line("! A-3") + 3, "{s}");
+
+        press(&mut b, KeyCode::Enter);
+        assert!(!screen(&b, 80, 20).contains("PR:"), "A-1 has no PR");
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-3"));
+        assert!(screen(&b, 80, 20).contains("PR:       #8 has conflicts"));
+
+        b.set_reviews(Err(anyhow::anyhow!("database is locked")));
+        press(&mut b, KeyCode::Esc);
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches("PR state unknown").count(), 2, "{s}");
+        assert!(s.contains("0 need attention"), "{s}");
     }
 
     #[test]
@@ -1438,6 +1508,132 @@ mod tests {
         let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
         assert_eq!(after, tracker, "reading states never changes the tracker");
         assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+    }
+
+    /// The real loop with a review command that fails, prints nonsense and hangs.
+    #[tokio::test]
+    async fn pr_progress_refreshes_in_rounds_that_never_overlap_or_block_input() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+[start]
+from = "To Do"
+claim = "In Progress"
+check = "exit 0"
+base = "HEAD"
+branch = "work/{{ key }}"
+agent = "one"
+review = "node review.mjs {{ key }} {{ branch }}"
+[start.launch]
+one = ["one"]
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        // Each call is logged, then runs the current answer for its issue.
+        let script = r#"
+import { appendFileSync, readFileSync } from "node:fs";
+const [key, branch] = process.argv.slice(2);
+appendFileSync("calls.log", `${key} ${branch}\n`);
+const answer = readFileSync(`${key}.txt`, "utf8");
+if (answer === "fail") process.exit(1);
+if (answer === "hang") setTimeout(() => {}, 60_000);
+else {
+  const mine = readFileSync("calls.log", "utf8").split(`${key} `).length - 1;
+  process.stdout.write(answer.replace("ROUND", mine));
+}
+"#;
+        std::fs::write(tmp.path().join("review.mjs"), script).unwrap();
+        let answer = |key: &str, text: &str| {
+            std::fs::write(tmp.path().join(format!("{key}.txt")), text).unwrap();
+        };
+        let calls = || {
+            let log = std::fs::read_to_string(tmp.path().join("calls.log"));
+            log.unwrap_or_default().lines().count()
+        };
+
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        for key in ["PROJ-12", "PROJ-31", "PROJ-44"] {
+            let branch = format!("work/{key}");
+            db.insert_run(key, "one", &branch, key).await.unwrap();
+        }
+        answer(
+            "PROJ-12",
+            r##"{"text": "#1 has conflicts", "attention": true}"##,
+        );
+        answer(
+            "PROJ-31",
+            r##"{"text": "#2 round ROUND", "attention": false}"##,
+        );
+        answer("PROJ-44", "");
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c: char| {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            tx.send(Event::Key(key)).unwrap();
+        };
+        let wait = async |calls_wanted: usize| {
+            while calls() < calls_wanted {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let skip = async |time: Duration| {
+            tokio::time::pause();
+            tokio::time::advance(time).await;
+            tokio::time::resume();
+        };
+        let script = async {
+            let first = ["1 need attention", "! PROJ-12", "#1 has conflicts"];
+            screen.shows(20, &first).await;
+            // One round at startup and one after the opening sync. It must be over before
+            // the clock jumps, or the jump would exceed its limit.
+            screen.shows(20, &["#2 round 2"]).await;
+            let shown = screen.0.lock().unwrap().to_string();
+            assert!(!shown.contains("PR state unknown"), "{shown}");
+            let log = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
+            assert!(log.contains("PROJ-12 work/PROJ-12"), "{log}");
+
+            // The third round comes from the clock alone.
+            answer("PROJ-12", "fail");
+            answer("PROJ-31", r#"{"text": 3}"#);
+            skip(REVIEW).await;
+            screen.shows(20, &["0 need attention"]).await;
+            let shown = screen.0.lock().unwrap().to_string();
+            assert_eq!(shown.matches("PR state unknown").count(), 2, "{shown}");
+            assert_eq!(calls(), 9);
+
+            // While a round hangs, keys work and another sync starts no second round.
+            answer("PROJ-12", r##"{"text": "#1 merged", "attention": false}"##);
+            answer("PROJ-31", "hang");
+            skip(REVIEW).await;
+            wait(12).await;
+            send('t');
+            send('r');
+            screen.shows(5, &["syncing"]).await;
+            while screen.0.lock().unwrap().to_string().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(calls(), 12);
+
+            // The limit ends the round, and the one the sync asked for follows.
+            skip(Duration::from_secs(30)).await;
+            screen.shows(20, &["#1 merged", "PR state unknown"]).await;
+            wait(15).await;
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(300), both)
+            .await
+            .expect("every state should reach the screen")
+            .unwrap();
     }
 
     #[tokio::test]

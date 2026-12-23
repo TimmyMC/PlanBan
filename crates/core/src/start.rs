@@ -7,8 +7,10 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config::{Config, StartConfig};
@@ -23,6 +25,17 @@ pub enum Prepared {
     /// The workspace is ready for `argv` to be launched in it.
     Launch { run: Run, argv: Vec<String> },
 }
+
+/// How far the review of a run's work has come, in the configured command's words.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Review {
+    pub text: String,
+    /// Whether the operator has to act on it.
+    pub attention: bool,
+}
+
+/// How long the review command may take.
+const REVIEW_LIMIT: Duration = Duration::from_secs(30);
 
 /// Serialize starts and releases across processes. Held until the file is dropped;
 /// the operating system frees it if the process dies.
@@ -263,6 +276,27 @@ pub async fn is_delivered(config: &Config, run: &Run) -> Result<bool> {
     let line = template::render(delivered, &ctx)?;
     let out = runner::run_capture(&line, Some(&config.repo_dir())).await?;
     Ok(out.success())
+}
+
+/// Ask the configured command about the review of a run's work. `None` if there is no
+/// review yet or no command is configured.
+pub async fn review(config: &Config, run: &Run) -> Result<Option<Review>> {
+    let Some(review) = config.start.as_ref().and_then(|s| s.review.as_ref()) else {
+        return Ok(None);
+    };
+    let line = template::render(review, &context(run))?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), REVIEW_LIMIT).await?;
+    if !out.success() {
+        return Err(Error::command(out.stderr.trim()));
+    }
+    if out.stdout.trim().is_empty() {
+        return Ok(None);
+    }
+    let review: Review = serde_json::from_str(&out.stdout)?;
+    if review.text.trim().is_empty() {
+        return Err(Error::other("the review command printed an empty text"));
+    }
+    Ok(Some(review))
 }
 
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise

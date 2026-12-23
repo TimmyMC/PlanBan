@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{Event, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
-use super::super::tests::{board, press, row, screen, with_session};
+use super::super::tests::{board, press, review, row, screen, with_session};
 use super::super::{event_loop, refresh};
 use super::*;
 
@@ -415,4 +415,23 @@ async fn the_event_loop_links_the_issue_and_handles_the_mouse() {
     // The focused button keeps its look inside the link.
     assert!(out.contains("\x1b[0m▐\x1b[0;1;7m "), "{out:?}");
     assert!(out.contains("\x1b[0;1;7m↗"), "{out:?}");
+}
+
+#[test]
+fn pr_progress_follows_the_agent_state_and_moves_issues_that_need_help() {
+    let mut b = phone();
+    let show = |b: &mut Board, r| b.set_reviews(Ok([("W-1".to_owned(), r)].into()));
+    let below_agent = |b: &Board, text: &str| {
+        let s = screen(b, CLOSED.0, CLOSED.1);
+        let lines: Vec<&str> = s.lines().collect();
+        let agent = lines.iter().position(|l| l.contains("W-1  codex working"));
+        assert!(lines[agent.unwrap() + 1].contains(text), "{s}");
+        s
+    };
+    show(&mut b, review("#7 waiting for review", false));
+    let s = below_agent(&b, "#7 waiting for review");
+    assert!(s.contains("1 need you   1 in progress"), "{s}");
+    show(&mut b, review("#7 failed: Lint & test", true));
+    let s = below_agent(&b, "#7 failed: Lint & test");
+    assert!(s.contains("2 need you   0 in progress"), "{s}");
 }

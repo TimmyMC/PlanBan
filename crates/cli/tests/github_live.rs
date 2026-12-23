@@ -190,6 +190,133 @@ fn the_work_profile_only_adds_managed_starts() {
     assert_eq!(work.db_file(), read_only.db_file());
     let start = work.start.unwrap();
     assert!(start.launch.contains_key(&start.agent));
+    assert_eq!(start.review.unwrap(), "node review.mjs {{ branch }}");
+}
+
+/// What `review.mjs` prints for the branch, given these pull requests.
+fn review(pulls: serde_json::Value, behind: u32) -> String {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let fixture = tmp.child("fixture.json");
+    fixture
+        .write_str(&json!({"pulls": pulls, "behind": behind}).to_string())
+        .unwrap();
+    let output = Command::new("node")
+        .arg("../../docs/examples/github-live/review.mjs")
+        .args(["clabby/GH-1", "--fixture"])
+        .arg(fixture.path())
+        .assert()
+        .success();
+    String::from_utf8(output.get_output().stdout.clone()).unwrap()
+}
+
+/// An approved, passing pull request with some fields replaced.
+fn pull(number: u32, changes: serde_json::Value) -> serde_json::Value {
+    let mut pull = json!({
+        "number": number, "state": "OPEN", "isCrossRepository": false,
+        "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+        "statusCheckRollup": [check("Lint & test", "SUCCESS", 1), check("Docs", "SKIPPED", 1),
+            {"context": "external", "state": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z"}],
+    });
+    for (name, value) in changes.as_object().unwrap() {
+        pull[name] = value.clone();
+    }
+    pull
+}
+
+/// A check that started on this day; without a conclusion it is still running.
+fn check(name: &str, conclusion: &str, day: u32) -> serde_json::Value {
+    let status = if conclusion.is_empty() {
+        "IN_PROGRESS"
+    } else {
+        "COMPLETED"
+    };
+    json!({"name": name, "workflowName": "CI", "status": status, "conclusion": conclusion,
+        "startedAt": format!("2026-01-{day:02}T00:00:00Z")})
+}
+
+#[test]
+fn review_reports_the_first_state_that_applies() {
+    let failed = check("Lint & test", "FAILURE", 1);
+    let cancelled = check("Docs", "CANCELLED", 1);
+    let running = check("Coverage", "", 1);
+    // Each case also has the problems of those below it, so the order is tested too.
+    let mut fields = json!({});
+    let steps = [
+        (json!({}), 0, "approved", false),
+        (json!({}), 3, "behind trunk", false),
+        (
+            json!({"reviewDecision": "REVIEW_REQUIRED"}),
+            3,
+            "waiting for review",
+            false,
+        ),
+        (
+            json!({"statusCheckRollup": [running]}),
+            3,
+            "checks running",
+            false,
+        ),
+        (
+            json!({"statusCheckRollup": [failed, running, cancelled]}),
+            3,
+            "failed: Lint & test, Docs",
+            true,
+        ),
+        (
+            json!({"mergeable": "CONFLICTING"}),
+            3,
+            "has conflicts",
+            true,
+        ),
+        (
+            json!({"reviewDecision": "CHANGES_REQUESTED"}),
+            3,
+            "changes requested",
+            true,
+        ),
+        (
+            json!({"state": "CLOSED"}),
+            3,
+            "closed without merging",
+            true,
+        ),
+        (json!({"state": "MERGED"}), 3, "merged", false),
+    ];
+    for (change, behind, text, attention) in steps {
+        for (name, value) in change.as_object().unwrap() {
+            fields[name] = value.clone();
+        }
+        let printed = review(json!([pull(231, fields.clone())]), behind);
+        let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        let expected = json!({"text": format!("#231 {text}"), "attention": attention});
+        assert_eq!(printed, expected);
+    }
+}
+
+#[test]
+fn review_uses_the_newest_pull_request_of_this_repository() {
+    assert_eq!(review(json!([]), 0), "");
+    let old = pull(5, json!({"state": "CLOSED"}));
+    let new = pull(9, json!({"reviewDecision": ""}));
+    let fork = pull(12, json!({"isCrossRepository": true}));
+    assert_eq!(review(json!([fork]), 0), "");
+    let printed = review(json!([old, fork, new]), 0);
+    assert!(printed.contains("#9 waiting for review"), "{printed}");
+}
+
+#[test]
+fn review_ignores_check_results_that_a_rerun_replaced() {
+    let failed = || check("Lint & test", "FAILURE", 1);
+    let mut queued = check("Lint & test", "", 1);
+    queued["status"] = json!("QUEUED");
+    queued["startedAt"] = json!("0001-01-01T00:00:00Z");
+    let passed = check("Lint & test", "SUCCESS", 2);
+    for (rerun, text) in [(passed, "#1 approved"), (queued, "#1 checks running")] {
+        for checks in [json!([rerun, failed()]), json!([failed(), rerun])] {
+            let printed = review(json!([pull(1, json!({"statusCheckRollup": checks}))]), 0);
+            assert!(printed.contains(text), "{printed}");
+        }
+    }
 }
 
 #[test]
