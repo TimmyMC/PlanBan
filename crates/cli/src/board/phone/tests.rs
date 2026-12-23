@@ -279,7 +279,7 @@ fn messages_are_shown_in_full() {
 }
 
 #[test]
-fn labels_are_chips_in_their_own_color_with_a_margin_below() {
+fn labels_are_chips_in_their_own_color_half_a_row_above_the_buttons() {
     let mut b = phone();
     let issue = &mut b.rows[4].issue;
     issue.labels = ["dark", "light", "plain"].map(String::from).to_vec();
@@ -299,7 +299,12 @@ fn labels_are_chips_in_their_own_color_with_a_margin_below() {
         let s = screen(&b, width, height);
         let lines: Vec<&str> = s.lines().collect();
         let at = lines.iter().position(|l| l.contains("dark")).unwrap();
-        assert!(lines[at + 1].trim_matches(['"', ' ']).is_empty(), "{s}");
+        // The focused button fills only the lower half of the row below.
+        assert!(
+            lines[at + 1].contains("▗▄▄") && lines[at + 1].contains("╭──"),
+            "{s}"
+        );
+        assert!(lines[at + 2].contains("▐") && lines[at + 2].contains("Go to codex"));
     }
 }
 
@@ -374,5 +379,7 @@ async fn the_event_loop_links_the_issue_and_handles_the_mouse() {
     assert_eq!(CAPTURED.load(Ordering::Relaxed), 1);
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("\x1b]8;;https://example.com/PROJ-"), "{out:?}");
-    assert!(out.contains("Issue ↗"), "{out:?}");
+    // The focused button keeps its look inside the link.
+    assert!(out.contains("\x1b[0m▐\x1b[0;1;7m "), "{out:?}");
+    assert!(out.contains("\x1b[0;1;7m↗"), "{out:?}");
 }
