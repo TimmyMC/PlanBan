@@ -68,9 +68,18 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 `turn finished` and the two `needs` states mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
 
-In a narrow pane, such as on a phone, the board is one list of every status, with
-`in-progress` and `ready` first. Up and down run through all of it, left and right skip to the previous or next
-status.
+### On a phone
+
+In a pane narrower than 80 columns, the board is one list: issues that need you, work in
+progress, issues ready to start, then the rest. The selected issue's git status, labels and
+buttons stay at the bottom. Everything works without the on-screen keyboard:
+
+- Tap an issue or a button, and swipe up or down to move through the list.
+- With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.
+- Starting an agent takes two presses in a row, also with `s`.
+- `Issue ↗` opens the issue's page, in the GitHub app if the phone has it.
+
+There is no details view at this width. Labels have the color GitHub gives them.
 
 Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
 cannot confirm as its own, the start stops and says how to discard it.

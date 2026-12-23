@@ -9,7 +9,7 @@ const query = `
         pageInfo { hasNextPage endCursor }
         nodes {
           number title url
-          labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+          labels(first: 100) { nodes { name color } pageInfo { hasNextPage } }
           blockedBy(first: 100) { nodes { state url } pageInfo { hasNextPage } }
           ${APPROVAL_FIELDS}
         }
@@ -41,12 +41,13 @@ function normalize(issue) {
   if (issue.labels.pageInfo.hasNextPage !== false || issue.blockedBy.pageInfo.hasNextPage !== false) {
     throw new Error(`${key} has incomplete labels or blockers`);
   }
-  const labels = issue.labels.nodes.map(({ name }) => name);
-  const statuses = labels.filter(name => name.startsWith("status:"));
+  const names = issue.labels.nodes.map(({ name }) => name);
+  const labels = issue.labels.nodes.map(({ name, color }) => (color ? { name, color } : name));
+  const statuses = names.filter(name => name.startsWith("status:"));
   if (statuses.length > 1 || statuses[0] === "status:") {
     throw new Error(`${key} has invalid status labels: ${statuses.join(", ")}`);
   }
-  if (labels.includes("roadmap") && statuses.length === 0) return [];
+  if (names.includes("roadmap") && statuses.length === 0) return [];
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
   if (status === "refined" && hasRocket(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
   // The existing tracker map supports labels but has no dependency field.

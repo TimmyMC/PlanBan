@@ -23,6 +23,7 @@ diesel::table! {
         url -> Nullable<Text>,
         labels -> Text,
         last_synced -> Nullable<Text>,
+        label_colors -> Text,
     }
 }
 
