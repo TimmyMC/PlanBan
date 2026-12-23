@@ -29,8 +29,14 @@ concurrency:
 
 jobs:
   mutants:
-    name: cargo-mutants (core)
+    name: cargo-mutants (core, part ${{ matrix.shard }} of 0-3)
     runs-on: windows-latest
+    # Each part tests a quarter of the mutants and writes its own summary and artifact.
+    # The 4 must match the /4 below.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -40,6 +46,11 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node (offline fake tracker in the black-box tests)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
 
       # Pinned for week-over-week reproducibility (mutation operators change between
       # releases). Bump deliberately alongside reviewing any resulting churn.
@@ -51,7 +62,7 @@ jobs:
       - name: Run cargo-mutants on crates/core
         shell: pwsh
         run: |
-          cargo mutants -d crates/core --in-place -vV
+          cargo mutants -d crates/core --in-place -vV --shard ${{ matrix.shard }}/4 --sharding round-robin
           # cargo-mutants exit codes: 0 clean, 1 usage error, 2 missed mutants,
           # 3 some tests timed out, 4 baseline (unmutated) tests failed.
           # Report-only: surface missed mutants (2) and timeouts (3) without failing
@@ -72,7 +83,7 @@ jobs:
           $unviable = Lines "$out/unviable.txt"
 
           $sum = $env:GITHUB_STEP_SUMMARY
-          Add-Content $sum "## Mutation testing — crates/core"
+          Add-Content $sum "## Mutation testing — crates/core, part ${{ matrix.shard }} of 0-3"
           Add-Content $sum ""
           Add-Content $sum "| Outcome | Count |"
           Add-Content $sum "| --- | ---: |"
@@ -96,6 +107,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: warn
