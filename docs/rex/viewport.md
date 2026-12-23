@@ -26,6 +26,21 @@ are unmeasured.
 - **The size changes while the board runs.** Keep the selection visible when
   the keyboard opens and takes almost half of the rows.
 
+## Touch and links
+
+Confirmed on the phone with a prototype on the `claude/board-phone-prototype` branch:
+
+- **Taps arrive as left clicks** once the program turns on mouse reporting.
+  The board does not do that yet.
+- **A vertical swipe sends scroll events**, up to 27 in one flick. Moving one step
+  per event felt better than slowing it down.
+- **Horizontal swipes switch Rex panes** and never reach the program.
+- **The arrow knob sends arrow keys**, also with the keyboard closed. Holding it
+  repeats them, so an arrow key should never start an agent.
+- **A native link (OSC 8) opens a GitHub issue in the GitHub app.** `rex open` fails
+  unless Remote Control is on in the phone's Rex settings. Ratatui skips cells that did not
+  change, so clear the screen when a link goes away or its area stays a link.
+
 ## Measure again
 
 Repeat this after changing the font size, the phone or Rex. Show the pane on the
