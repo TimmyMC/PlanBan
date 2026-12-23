@@ -48,6 +48,8 @@ pub(in crate::board) struct Picture {
     pub(super) area: Rect,
     /// Width and height of a cell in pixels.
     pub(super) cell: (u16, u16),
+    /// Pixels the chips sit below the top of the area.
+    down: u16,
 }
 
 impl Chips {
@@ -124,16 +126,30 @@ impl Chips {
     }
 
     /// The chips as a picture whose top left cell is at `x`, `y`. `None` if there is
-    /// nothing to draw, or a label has characters the bundled font lacks.
-    pub(super) fn picture(self, x: u16, y: u16, cell: (u16, u16)) -> Option<Picture> {
+    /// nothing to draw, or a label has characters the bundled font lacks. `centered` moves
+    /// the chips toward the half row of margin that tall buttons leave below them.
+    pub(super) fn picture(
+        self,
+        x: u16,
+        y: u16,
+        cell: (u16, u16),
+        centered: bool,
+    ) -> Option<Picture> {
         let known = |chip: &Chip| chip.text.chars().all(|c| FONT.has_glyph(c));
         if cell.0 < 4 || cell.1 < 8 || !self.chips.iter().all(known) {
             return None;
         }
         let end = |chip: &Chip| chip.column + chip.text.chars().count() as u16 + 2;
         let width = self.chips.iter().map(end).max()?;
+        // The count of labels left out is text, so it can't move along.
+        let down = if centered && self.left_out == 0 {
+            cell.1 / 5
+        } else {
+            0
+        };
         Some(Picture {
-            area: Rect::new(x, y, width, self.rows),
+            area: Rect::new(x, y, width, self.rows + u16::from(down > 0)),
+            down,
             chips: self,
             cell,
         })
@@ -151,6 +167,7 @@ impl Picture {
         let gap = (h / 9).max(2) as f32;
         for chip in &self.chips.chips {
             let (x, y) = (usize::from(chip.column) * w, usize::from(chip.row) * h);
+            let y = y + usize::from(self.down);
             let length = chip.text.chars().count();
             canvas.pill(
                 [x as f32, y as f32 + gap / 2.0],

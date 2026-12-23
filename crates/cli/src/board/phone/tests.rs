@@ -103,13 +103,42 @@ fn issues_are_grouped_by_what_needs_the_operator() {
             "  L-1  idea",
             "  Summary of L-1",
             "─ W-2 doing ─",
-            "no worktree",
             "Go to codex",
         ];
         assert!(order.map(at).is_sorted(), "{s}");
         assert!(s.contains("Issue ↗") && !s.contains("no agent"), "{s}");
         assert!(s.contains("cached, synced"), "{s}");
     }
+}
+
+#[test]
+fn the_git_status_is_only_shown_for_a_worktree() {
+    let mut b = phone();
+    b.cell = Some((20, 36));
+    let selected = b.selected.clone().unwrap();
+    let row = b.rows.iter_mut().find(|r| r.issue.key == selected).unwrap();
+    row.issue.labels = vec!["label".into()];
+    let chips_below_rule = |b: &Board, (width, height): (u16, u16)| {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut picture = None;
+        terminal.draw(|f| picture = b.draw(f).chips).unwrap();
+        let lines = terminal.backend().to_string();
+        let rule = lines
+            .lines()
+            .position(|l| l.contains("─ W-2 doing ─"))
+            .unwrap();
+        (
+            picture.unwrap().area.y - rule as u16,
+            lines.contains("clean"),
+        )
+    };
+    assert_eq!(chips_below_rule(&b, CLOSED), (1, false));
+    assert_eq!(chips_below_rule(&b, KEYBOARD), (1, false));
+    b.rows
+        .iter_mut()
+        .for_each(|r| r.git = Some(Default::default()));
+    assert_eq!(chips_below_rule(&b, CLOSED), (2, true));
+    assert_eq!(chips_below_rule(&b, KEYBOARD), (1, true));
 }
 
 #[test]

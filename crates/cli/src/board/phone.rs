@@ -222,9 +222,13 @@ impl Board {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
             _ => None,
         };
+        let git = self.selected_row().filter(|row| row.git.is_some());
+        let git = git.map(|row| git_cell(&row.git));
         let button = if area.height >= 20 { 3 } else { 1 };
         // A rule and the facts. Tall buttons start half a row down, which is their margin.
-        let facts = 1 + chips.as_ref().map_or(0, Chips::rows);
+        let facts = chips
+            .as_ref()
+            .map_or(1, |chips| chips.rows() + u16::from(git.is_some()));
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
         let [header, list, bar] = Layout::vertical([
@@ -253,30 +257,29 @@ impl Board {
         let title = format!("─ {} {} ", row.issue.key, row.issue.local_status);
         let rule = "─".repeat(width.saturating_sub(title.chars().count()));
         let mut lines = vec![Line::from(title + &rule).dim()];
-        let git = match &row.git {
-            Some(_) => git_cell(&row.git),
-            None => "no worktree".to_owned(),
-        };
         // On a tall screen the chips have their own rows, else they follow the git status.
-        let (mut line, chips, at) = match chips {
-            Some(chips) => (Line::from(git), chips, (0, 2)),
+        let (chips, at) = match chips {
+            Some(chips) => (chips, (0, 1 + u16::from(git.is_some()))),
             None => {
-                let line = Line::from(git + "  ");
-                let left = line.width().min(width);
-                (line, Chips::new(row, width - left, 1), (left as u16, 1))
+                let left = git.as_ref().map_or(0, |git| Line::raw(git).width() + 2);
+                let left = left.min(width);
+                (Chips::new(row, width - left, 1), (left as u16, 1))
             }
         };
         let picture = self.cell.and_then(|cell| {
             let chips = chips.clone();
-            chips.picture(bar.x + at.0, bar.y + at.1, cell)
+            chips.picture(bar.x + at.0, bar.y + at.1, cell, tall)
         });
         // Never draw outside a screen too small for all of this.
         let picture = picture.filter(|p| area.intersection(p.area) == p.area);
         let mut chips = chips.lines(picture.is_some());
-        if !tall {
-            line.spans.append(&mut chips.remove(0).spans);
+        if let Some(git) = git {
+            if tall {
+                lines.push(git.into());
+            } else {
+                chips[0].spans.insert(0, (git + "  ").into());
+            }
         }
-        lines.push(line);
         lines.extend(chips);
         frame.render_widget(Paragraph::new(lines), bar);
 

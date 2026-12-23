@@ -241,7 +241,7 @@ fn board() -> Board {
         "Run the terminal board on a phone",
     ];
     let labels = [
-        ("complexity:sonnet", "90caf9"),
+        ("area:phone-layout", "90caf9"),
         ("priority:high", "e53935"),
         ("type:feature", "a2eeef"),
         ("area:engine", "ededed"),
@@ -302,7 +302,7 @@ fn snapshot_without_pictures_in_the_terminal() {
 fn chips_have_a_clear_gap_and_black_text_on_a_readable_color() {
     let board = board();
     let picture = Chips::new(&board.rows[0], 57, 2)
-        .picture(0, 0, CELL)
+        .picture(0, 0, CELL, false)
         .unwrap();
     assert_eq!(picture.area.height, 2);
     let canvas = picture.draw();
