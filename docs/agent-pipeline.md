@@ -48,7 +48,8 @@ the owner gate is red, Claude can still give advisory feedback. The App uses
 Sonnet for PRs labeled `dependencies` and Opus for other reviews. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. For protected paths, the App can
-comment or request changes and a human must approve. Owner-gated CI waits
+comment or request changes and a human must approve. Once it only comments on a newer commit,
+its earlier request for changes is dismissed. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
 
