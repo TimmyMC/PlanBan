@@ -82,6 +82,7 @@ cancelled request, so exit status alone never proves success.
 The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195)
 still requires every check on Apple Silicon macOS before a frontend cutover.
 
+See the [phone viewport](viewport.md) for the size to design the board for.
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding
 checks. The [live GitHub example](../examples/github-live/README.md) runs
 independently of Rex. Its first verified sync matched 21 workflow issues out
