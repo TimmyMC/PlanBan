@@ -113,6 +113,7 @@ struct IssueRow {
     url: Option<String>,
     labels: String,
     last_synced: Option<String>,
+    label_colors: String,
 }
 
 #[derive(Queryable, Selectable)]
@@ -357,6 +358,7 @@ impl Db {
             url: issue.url.clone(),
             labels: serde_json::to_string(&issue.labels)?,
             last_synced: issue.last_synced.map(|d| d.to_rfc3339()),
+            label_colors: serde_json::to_string(&issue.label_colors)?,
         };
         diesel::insert_into(issues::table)
             .values(row)
@@ -371,6 +373,7 @@ impl Db {
                 issues::diverged.eq(excluded(issues::diverged)),
                 issues::url.eq(excluded(issues::url)),
                 issues::labels.eq(excluded(issues::labels)),
+                issues::label_colors.eq(excluded(issues::label_colors)),
                 issues::last_synced.eq(excluded(issues::last_synced)),
             ))
             .execute(&mut conn)
@@ -854,6 +857,7 @@ fn row_to_issue(r: IssueRow) -> Result<Issue> {
         diverged: r.diverged,
         url: r.url,
         labels,
+        label_colors: serde_json::from_str(&r.label_colors).unwrap_or_default(),
         last_synced: parse_ts_opt(r.last_synced),
     })
 }

@@ -5,6 +5,8 @@
 //! `push` command and record what we pushed so the next pull can tell "we changed
 //! it" from "someone else changed it" and flag genuine divergence.
 
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use serde_json::json;
 
@@ -115,8 +117,23 @@ fn parse_item(item: &serde_json::Value, map: &TrackerMap) -> std::result::Result
             return Err(format!("expected array at {path}"));
         }
         issue.labels = jsonpath::get_str_array(item, path);
+        issue.label_colors = label_colors(item, path);
     }
     Ok(issue)
+}
+
+/// Colors of the labels given as objects with a `name` and a `color`. Anything but
+/// six hex digits, with or without `#`, counts as no color.
+fn label_colors(item: &serde_json::Value, path: &str) -> BTreeMap<String, String> {
+    let labels = jsonpath::get_array(item, path).into_iter().flatten();
+    labels
+        .filter_map(|label| {
+            let color = jsonpath::get_str(label, "color")?;
+            let hex = color.trim_start_matches('#');
+            let valid = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+            valid.then_some((jsonpath::get_str(label, "name")?, hex.to_owned()))
+        })
+        .collect()
 }
 
 /// Push a status change to the tracker, then record it locally so future pulls
@@ -158,6 +175,38 @@ mod tests {
 
     fn seen(key: &str, status: &str) -> Issue {
         Issue::new(key, "s", status)
+    }
+
+    #[tokio::test]
+    async fn label_colors_are_optional_and_survive_the_database() {
+        let map: TrackerMap = serde_json::from_value(json!({
+            "items": "$", "key": "key", "summary": "key", "status": "key", "labels": "labels"
+        }))
+        .unwrap();
+        let item = json!({"key": "P-1", "labels": [
+            "plain", {"name": "none"}, {"name": "bug", "color": "d73a4a"},
+            {"name": "hash", "color": "#ABCDEF"}, {"name": "bad", "color": "red"},
+            {"name": "long", "color": "d73a4a0"}, {"color": "ffffff"}
+        ]});
+        let issue = parse_item(&item, &map).unwrap();
+        assert_eq!(
+            issue.labels,
+            ["plain", "none", "bug", "hash", "bad", "long"]
+        );
+        let colors = [("bug", "d73a4a"), ("hash", "ABCDEF")];
+        let colors = colors.map(|(n, c)| (n.to_owned(), c.to_owned())).into();
+        assert_eq!(issue.label_colors, colors);
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::connect(dir.path().join("t.db")).await.unwrap();
+        db.upsert_issue(&issue).await.unwrap();
+        let mut stored = db.get_issue("P-1").await.unwrap().unwrap();
+        assert_eq!(stored.label_colors, colors);
+        // The tracker may drop a color later.
+        stored.label_colors.clear();
+        db.upsert_issue(&stored).await.unwrap();
+        let again = db.get_issue("P-1").await.unwrap().unwrap();
+        assert!(again.label_colors.is_empty());
     }
 
     #[test]

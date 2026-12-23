@@ -4,6 +4,8 @@
 //! "status" that is just a string; a "session" runs an "agent"; a "worktree" has
 //! git state. A different team's workflow maps onto these same types via config.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -26,6 +28,9 @@ pub struct Issue {
     pub diverged: bool,
     pub url: Option<String>,
     pub labels: Vec<String>,
+    /// `RRGGBB` by label name, for the labels whose color the tracker reports.
+    #[serde(default)]
+    pub label_colors: BTreeMap<String, String>,
     pub last_synced: Option<DateTime<Utc>>,
 }
 
@@ -47,6 +52,7 @@ impl Issue {
             diverged: false,
             url: None,
             labels: Vec::new(),
+            label_colors: BTreeMap::new(),
             last_synced: None,
         }
     }
