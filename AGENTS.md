@@ -1,14 +1,14 @@
-# Repository Guidelines
+# Repository guidelines
 
-## Project Structure & Module Organization
+Guidance for every coding agent in this repository. `CLAUDE.md` only imports this file, so edit this one.
 
-Read [the Clabby Constitution](docs/CONSTITUTION.md) before making changes. Keep mandatory workflow steps deterministic and leave decisions to the human operator.
+## What this is
 
-- `crates/core/` contains the Rust workflow engine and database migrations. Keep `src/schema.rs` in sync with migrations in this crate.
-- `crates/cli/` contains the command-line interface, black-box tests, and trycmd documentation tests.
-- `ui/src/` contains the React and TypeScript frontend. Browser tests live in `ui/tests/`.
-- `src-tauri/` contains the desktop shell and app icons in `icons/`. It builds separately from the root Cargo workspace.
-- `docs/examples/` provides sample projects for local development.
+`clabby/` is **Clabby** — a local, harness-agnostic command center for agent-assisted
+software work, synced to an issue tracker, with a deterministic workflow engine. It is
+explicitly **not** an autonomous agent runner: it enforces the workflow; the human
+decides. Read [`CONSTITUTION.md`](docs/CONSTITUTION.md) first — its articles
+govern every change. If a change violates an article, the change is wrong.
 
 The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
 Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
@@ -33,28 +33,183 @@ or an admin's 🚀 on a refined issue. Never add either yourself.
 
 Use the [single glossary](GLOSSARY.md) and [domain guidance](docs/agents/domain.md).
 
-## Build, Test, and Development Commands
+## Commands (run from the repo root)
 
-Run these commands from the repository root. CLI tests require Node.js and Git on your PATH.
+```sh
+cargo build                       # build the workspace
+cargo test                        # all tests (core unit + e2e + CLI black-box + trycmd docs)
+cargo test -p clabby-core         # core only — the fast inner loop (§8)
+cargo test -p clabby-core full_pipeline   # the engine end-to-end integration test
+cargo test -p clabby              # black-box CLI tests (require node + git on PATH)
+cargo build --bin clabby          # build just the CLI
 
-- `cargo build` builds the core library and CLI.
-- `just ci` checks Rust formatting, runs Clippy with warnings treated as errors, and runs workspace tests.
-- `pnpm --dir ui install` installs frontend dependencies.
-- `pnpm --dir ui build` type-checks TypeScript and builds the Vite bundle.
-- On Windows, `just desktop` starts Tauri with hot reload and the offline Jira example. Use `just desktop docs/examples/github` to switch projects.
+# Regenerate the trycmd living-doc snapshots after an intentional CLI output change:
+$env:TRYCMD="overwrite"; cargo test -p clabby --test cli_docs   # PowerShell
 
-## Coding Style & Naming Conventions
+# DB schema lives in crates/core/migrations/ (alongside diesel.toml). After adding/editing
+# a migration, keep crates/core/src/schema.rs in sync (queries are checked against it at
+# build time). Run diesel from crates/core so it finds diesel.toml:
+#   cargo install diesel_cli --no-default-features --features sqlite   # one-time
+#   cd crates/core; $env:DATABASE_URL="sqlite://dev.db"; diesel migration run; diesel print-schema > src/schema.rs
 
-Use four-space indentation in Rust, `snake_case` for functions and modules, and `PascalCase` for types. Run `cargo fmt --all`.
+# Run the full CI gate locally before pushing (fmt + clippy -D warnings + test):
+./scripts/ci.ps1                  # or ./scripts/ci.sh, or `just`
 
-Use `PascalCase` for React components and `useCamelCase` for hooks such as `useBoard`. Biome uses two spaces, double quotes, semicolons, and a 100-column limit. Run `pnpm --dir ui format` to apply fixes and `pnpm --dir ui lint` to check them.
+# Frontend (paused, see above):
+pnpm --dir ui install             # dependencies
+pnpm --dir ui build               # type-check + Vite bundle
+pnpm --dir ui format              # apply Biome fixes; `lint` only checks
+pnpm --dir ui test:cov            # Vitest with coverage; `test:e2e` runs Playwright
+just desktop                      # Windows: Tauri + hot reload on the offline Jira example
+just desktop docs/examples/github # same, another project
 
-## Testing Guidelines
+# One-time per clone: enable the git hooks (cargo fmt + Biome on commit, CI on push):
+./scripts/install-hooks.ps1       # or ./scripts/install-hooks.sh
+```
 
-Run `cargo test -p clabby-core` for focused engine tests. Colocate Vitest tests as `*.test.ts` or `*.test.tsx`. Put Playwright specs in `ui/tests/*.spec.ts`. From `ui/`, run `pnpm test:cov` and `pnpm test:e2e`.
+Both hooks live in `scripts/hooks/` and are enabled together by pointing `core.hooksPath`
+there (`install-hooks` does this). The pre-commit hook runs `cargo fmt` on staged Rust
+files and Biome `check --write` on staged frontend files, re-staging anything it reformats
+— so the CI fmt/lint gates never fail on formatting alone. The pre-push hook runs the full
+local CI gate (`cargo fmt --check` + `clippy -D warnings` + `cargo test`) so a red push
+never reaches the remote.
 
-[Coverage thresholds](.github/coverage-thresholds.json) require 85% Rust line coverage. Frontend minimums are 90% for lines, statements, and functions and 85% for branches.
+**Trunk-based development.** `trunk` is the protected default branch — don't push to it
+directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:
+`Lint & test`, `Coverage`, `Frontend`, and `Desktop app`. See
+[`docs/trunk-based-development.md`](docs/trunk-based-development.md) and the broader plan in
+[`docs/quality-roadmap.md`](docs/quality-roadmap.md).
 
-## Commit & Pull Request Guidelines
+**Agent pipeline (opt-in).** An issue can flow refine → implement → review → merge
+through escalating model tiers, each PR reviewed by a strictly higher tier, with humans at the
+decisions that matter: the refiner only ever proposes (`status:refined`) — a human applies
+`status:ready` to authorize implementation — plus clarification, gate-approval, and
+`do-not-merge`. It's off until the owner sets the secrets and flips the `AGENTS_ENABLED` repo
+variable. Gate changes are cleared by an **owner review**, never a label. See
+[`docs/agent-pipeline.md`](docs/agent-pipeline.md).
 
-Branch from protected `trunk` and open a PR targeting it. Follow the `type(scope): summary` pattern seen in history, such as `fix(ci): handle reruns`. Describe the change, link related issues, list checks run, and include screenshots for visible UI changes. Changes to CI gates require owner review.
+**Quality gates worth knowing.** The toolchain is pinned in `rust-toolchain.toml` (bump it
+*and* the `dtolnay/rust-toolchain@<ver>` refs in `ci-complete.yml` together). `crates/core/tests/architecture.rs`
+is a fitness function that fails if `clabby-core` gains a UI/vendor/network dependency or
+import (Constitution §7/§11) — if you're tempted to add one to core, it belongs in a
+command template or driver instead.
+
+**Gate guard — don't loosen gates to go green.** The `Gate integrity` CI job
+(`scripts/gate-guard.sh`) fails the build when a PR *weakens* the test/gate surface:
+deleting a test file, net-removing tests/assertions, adding `#[ignore]`/`.skip`/`.only`/
+`continue-on-error`, lowering a coverage/strictness threshold, removing `-D warnings`/
+`--frozen-lockfile`, editing the gate machinery itself, or dropping a `docs/use-cases.md`
+row. The fix is to make the code pass, not to remove the check. A *deliberate* gate change
+is a human decision: an **owner approves the PR with a review** (Files changed → Approve),
+which re-runs CI and clears the guard. The signal is an identity-bound owner review, *not* a
+label — so an agent can't clear its own gate change by self-applying a label (the
+`label-guard` workflow strips a `gate-change-approved` label added by anyone but an owner).
+CODEOWNERS marks the same paths for required review. Run it locally before pushing:
+`scripts/gate-guard.sh origin/trunk`.
+
+**Skills & self-improvement.** Reusable, repo-specific know-how lives in `.claude/skills/`;
+a `SessionStart` hook lists them each session. When you solve something non-obvious that
+will recur, capture it via the `self-improve` skill (add/update a `SKILL.md`).
+
+Lints: crate roots set `#![warn(clippy::all)]` with the doc/style nags allowed; CI runs
+`clippy -D warnings`. Don't enable `clippy::pedantic` broadly — it's high-noise; the
+allows in `lib.rs`/`main.rs` keep it opt-in if individual pedantic lints are wanted later.
+Deferred work is tracked as GitHub issues (labels `roadmap` / `tech-debt`), not in-repo.
+
+The Rust toolchain is MSVC (`stable-x86_64-pc-windows-msvc`); the build compiles a
+vendored SQLite via `diesel`/`libsqlite3-sys` (`bundled`), so a C toolchain (VS Build
+Tools) is required. Node.js is
+needed only to run the offline example tracker (`docs/examples/tracker.mjs`).
+
+Run the CLI against an example without installing:
+`./target/debug/clabby --config docs/examples/jira/clabby.toml status` (or `cd` into the
+example dir; config is discovered from cwd upward).
+
+## Architecture
+
+A Cargo workspace with a strict separation that mirrors Constitution §7 (core is UI-free)
+and §11 (generic core, workflow in config):
+
+- **`crates/core` (`clabby-core`)** — the engine. No UI/Tauri dependency. Vocabulary is
+  domain-neutral (`Issue`, `status`, `Session`, `Worktree`, `agent`) — nothing names
+  Jira/Azure/Claude. Key modules:
+  - `config.rs` — parses `clabby.toml`; the *entire workflow* lives here, not in code.
+  - `sync.rs` — tracker pull/push + the **divergence rule** (`reconcile`): the tracker
+    always wins on value; a change is flagged `diverged` only when it wasn't our own push.
+  - `runner.rs` — the one place we shell out. Every external action is a rendered command
+    template run via the platform shell. **Windows note:** commands go through
+    `cmd /C "<line>"` with the whole line wrapped in one quote pair (see `shell()`); this
+    is load-bearing for preserving quoted args with spaces — there's a regression test.
+  - `session.rs` — hybrid sessions: `run_managed` (spawn + stream) and `attach` (observe).
+  - `git.rs`, `db.rs` (Diesel/SQLite, compile-time-checked queries against `schema.rs`;
+    schema lives in versioned `crates/core/migrations/`, applied on connect),
+    `template.rs` (minijinja), `jsonpath.rs` (reads issues out of arbitrary tracker JSON),
+    `overview.rs`, `events.rs`.
+- **`crates/cli` (`clabby`)** — a thin driver over core: `clap` commands + a live log
+  printer that subscribes to the core event bus. Presentation (the `status` table) lives
+  here in `render.rs`, never in core.
+
+- **`ui/src`** (React + TypeScript) and **`src-tauri`** (the desktop shell, built separately
+  from the root Cargo workspace) — the paused desktop app.
+- **`docs/examples/`** — sample projects for local development.
+
+Drivers (CLI, cron, future Tauri) all call the same engine functions, so behavior can't
+diverge by entry point.
+
+## Conventions
+
+- **Add a new tracker/agent/VCS by editing config, not code.** If you find yourself
+  adding a vendor-specific type to `core`, it belongs in a command template instead (§5,
+  §11). `docs/examples/github/` exists to prove the engine runs unchanged on a different
+  tracker shape — keep that true.
+- **Tests guard behavior (§9), black-box first.** New *user-facing* behavior gets a
+  black-box test driving the compiled binary in `crates/cli/tests/` — `assert_cmd`/
+  `assert_fs` for functional + failure paths, `trycmd` markdown transcripts for living
+  docs (they fail when output drifts; regenerate with `TRYCMD=overwrite`). New *engine*
+  behavior gets a unit test or extends `crates/core/tests/e2e.rs` (real command-template
+  pipeline against offline fakes — a JSON file + a temp git repo, no network/credentials).
+- **Style.** Rust: `cargo fmt --all`, four spaces, `snake_case` functions and modules,
+  `PascalCase` types. Frontend: `PascalCase` components, `useCamelCase` hooks; Biome uses two
+  spaces, double quotes, semicolons and a 100-column limit.
+- **Coverage floors** live in [`.github/coverage-thresholds.json`](.github/coverage-thresholds.json):
+  85% of Rust lines; 90% of frontend lines, statements and functions, and 85% of branches.
+- **Commits and PRs.** Use `type(scope): summary`, such as `fix(ci): handle reruns`. In the PR,
+  describe the change, link related issues, list the checks you ran, and include screenshots
+  for visible UI changes.
+- Timestamps are stored as RFC3339 text and booleans as 0/1 integers in SQLite, mapped to
+  domain types in `db.rs`.
+
+**Test taxonomy — where a new test belongs, and which gate fails without it.** Full version in
+[`docs/testing.md`](docs/testing.md); the short map:
+
+| Layer | Lives in | Tooling |
+| --- | --- | --- |
+| CLI use-case docs | `crates/cli/tests/cmd/*.md` | `trycmd` snapshots |
+| CLI behavior tests | `crates/cli/tests/cli_blackbox.rs` | `assert_cmd` / `assert_fs` |
+| Engine unit tests | `crates/core/src/*.rs` `#[cfg(test)]` | std test |
+| Engine pipeline tests | `crates/core/tests/e2e.rs` | std test + temp git/SQLite |
+| Frontend component tests | `ui/src/**/*.test.ts(x)` | Vitest |
+| Frontend UX e2e *(priority)* | `ui/tests/*.spec.ts` | Playwright |
+| Fitness functions | `crates/core/tests/architecture.rs` + the coverage gates | std test / Vitest |
+
+Which gate reddens when a use case is added without a test:
+
+- New CLI command/flag, no row + test → `crates/cli/tests/use_case_coverage.rs` (walks the clap
+  tree; needs a [`docs/use-cases.md`](docs/use-cases.md) row naming a real `cli_blackbox::<fn>`).
+- New `Api` seam method or UX flow, no tagged spec → `ui/src/use-case-coverage.test.ts` (needs
+  an `@usecase:api/<method>` / `@usecase:flow/<id>` tag on a Playwright spec).
+- Vendor/UI/network dep or import leaks into core → `crates/core/tests/architecture.rs` (§7/§11).
+- Command output drifts → `trycmd` (`crates/cli/tests/cmd/*.md`).
+
+The **Gate guard** (below) is the meta-gate over all of these: it stops them being silently
+weakened to go green.
+
+## Status / roadmap
+
+Milestones 1–2 are complete: the headless command center (sync, sessions, worktrees,
+overview, cron) plus the deterministic workflow engine. M2 lives in `engine.rs` (the
+`Engine` struct: `transition` runs a transition's steps under gate-with-override;
+`override_for_issue` resumes a blocked one) and `audit.rs` (override reasons →
+`audit_log`); transitions/steps/hooks are config in `clabby.toml`. CLI: `clabby move`
+and `clabby override`. M3 (Tauri + React board, Playwright e2e) is in too. Planned and
+deferred work lives in GitHub issues (labels `roadmap` / `tech-debt`), not in-repo.
