@@ -156,7 +156,17 @@ jobs:
           case "$result" in
             APPROVED) add=review:passed; remove=review:changes-requested ;;
             CHANGES_REQUESTED) add=review:changes-requested; remove=review:passed ;;
-            COMMENTED) echo "Human approval still required."; exit 0 ;;
+            COMMENTED)
+              # A comment doesn't replace an earlier request for changes, and Claude may not
+              # approve here, so withdraw its request now that it found no defect.
+              gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews" \
+                --jq '.[] | select(.user.login == "claude[bot]" and .state == "CHANGES_REQUESTED") | .id' |
+                while read -r id; do
+                  gh api -X PUT "repos/$GH_REPO/pulls/$PR/reviews/$id/dismissals" --silent \
+                    -f event=DISMISS -f message="Claude found no defect in $HEAD_SHA."
+                done
+              gh pr edit "$PR" --remove-label review:changes-requested
+              echo "Human approval still required."; exit 0 ;;
             *) exit 1 ;;
           esac
           gh pr edit "$PR" --add-label "$add" --remove-label "$remove"
