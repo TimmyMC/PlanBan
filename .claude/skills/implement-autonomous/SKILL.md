@@ -118,7 +118,7 @@ concrete, unambiguous implementation plan. **No approval gate** — proceed stra
 
 ## 6. Implement + gate (≤3 attempts)
 
-Implement per the plan and add/extend tests per the `CLAUDE.md` test taxonomy. Then run the
+Implement per the plan and add/extend tests per the `AGENTS.md` test taxonomy. Then run the
 local gate:
 
 - `cargo fmt --all`

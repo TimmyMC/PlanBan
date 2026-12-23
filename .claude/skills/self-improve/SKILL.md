@@ -12,17 +12,17 @@ for owner review. Never edit CI or permissions as a side effect of a retro.
 
 The point of this loop is that the *next* agent (or you, next session) starts where the
 last one finished. When you've just spent effort figuring something out that isn't
-obvious from the code or `CLAUDE.md`, record it as a skill.
+obvious from the code or `AGENTS.md`, record it as a skill.
 
 ## When to capture (and when not to)
 
 Capture when **all** of these hold:
 - It's **reusable** — it'll come up again, not a one-off for this exact change.
-- It's **non-obvious** — not derivable by reading the code, `CLAUDE.md`, or git history.
+- It's **non-obvious** — not derivable by reading the code, `AGENTS.md`, or git history.
 - It's **procedural or a gotcha** — a sequence of steps, a sharp edge, a "do X not Y".
 
-Do **not** capture: one-off facts, anything already in `CLAUDE.md`/`docs/CONSTITUTION.md`/the
-code, secrets, or transient state. If it belongs in `CLAUDE.md` (always-loaded project
+Do **not** capture: one-off facts, anything already in `AGENTS.md`/`docs/CONSTITUTION.md`/the
+code, secrets, or transient state. If it belongs in `AGENTS.md` (always-loaded project
 rules), put it there instead — skills are for on-demand, task-specific know-how.
 
 ## How to add a skill

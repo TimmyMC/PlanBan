@@ -17,6 +17,23 @@ def jobs_pass(jobs):
     return {name: job["result"] for name, job in jobs.items()} == expected
 
 
+def wants_review(pr):
+    """Only collaborators can push a branch here, so those PRs need no label.
+    Forks do, and dependabot-triage decides for Dependabot."""
+    own = not pr["isCrossRepository"] and "dependabot" not in pr["author"]["login"].lower()
+    labeled = any(label["name"] == "agent-review" for label in pr["labels"])
+    return (pr["state"] == "OPEN" and pr["baseRefName"] == "trunk" and not pr["isDraft"]
+            and pr["reviewDecision"] != "APPROVED" and (own or labeled))
+
+
+def next_unreviewed(prs):
+    """The oldest PR that wants a review and has none from Claude on its last commit."""
+    def reviewed(pr):
+        return any(r["author"]["login"] == "claude" and r["commit"]["oid"] == pr["headRefOid"]
+                   for r in pr["reviews"])
+    return min((pr["number"] for pr in prs if wants_review(pr) and not reviewed(pr)), default=None)
+
+
 def review_ready(pr, head, advisory=False):
     if pr["headRefOid"] != head:
         return False
@@ -74,7 +91,12 @@ def review(command, number, head, mode):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
+    if sys.argv[1:] == ["wanted"]:
+        sys.exit(not wants_review(json.load(sys.stdin)))
+    elif sys.argv[1:] == ["next"]:
+        fields = "number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,reviews"
+        print(next_unreviewed(gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)) or "")
+    elif len(sys.argv) > 1:
         review(*sys.argv[1:])
     elif not jobs_pass(json.load(sys.stdin)):
         sys.exit("Required CI job missing, skipped or unsuccessful. Check Detect changes and job results.")
