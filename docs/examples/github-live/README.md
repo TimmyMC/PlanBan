@@ -7,7 +7,10 @@ cron jobs or transitions. For the offline fixture see [github](../github/).
 ```sh
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml sync
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
+cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
+
+`board` is the keyboard view. It syncs when opened and on `r`.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
@@ -18,7 +21,68 @@ Run `node docs/examples/github-live/fetch.mjs` to see the full JSON, including
 titles, URLs and labels. The helper adds `clabby:blocked-by:<URL>` to the
 local label list for each open native blocker. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
-The CLI table currently shows only keys and status from this data.
+The `status` table shows only keys and status from this data. Open an issue's
+details in `board` to see its title, URL and labels.
+
+## Start work from the board
+
+`work.toml` adds managed starts to the same board. Open it in a Rex pane:
+
+```sh
+cargo run -p clabby -- --config docs/examples/github-live/work.toml board
+```
+
+| Key | Command | Effect |
+| --- | --- | --- |
+| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a new Rex window |
+| `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
+| `g` | `focus KEY` | Goes to that agent's pane |
+| `a` | | Selects the next issue needing attention |
+| | `focus` | Returns to the board from any pane |
+| | `release [KEY]` | Removes a finished workspace |
+
+An admin must approve the issue first, in either way:
+
+- React to a `status:refined` issue with 🚀. The board shows it as `ready` after the next sync.
+  GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
+  again cancels the approval, so remove the reaction and add it again.
+- Apply `status:ready`.
+
+A start also needs a trusted author and no open blockers. The only change it makes on GitHub is
+replacing that status with `status:in-progress`. Answer the agent's permission
+prompts in its pane.
+
+While the board is open, it reads every two seconds what each agent's harness
+reports to Rex. This changes nothing in the tracker or in the agent's pane.
+
+| State | Meaning |
+| --- | --- |
+| `working` | The agent is busy |
+| `needs permission` | A permission request is waiting in the pane |
+| `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
+| `turn finished` | The agent stopped after a turn. It may be done or asking you something |
+| `idle` | The agent is waiting for input |
+| `disconnected` | The pane is no longer open |
+| `unknown` | The harness reports nothing, or Rex cannot be read |
+
+`turn finished` and the two `needs` states mark the card with `!` and count toward the total in the
+header. Press `a` to select the next one, then `g` to go to its pane.
+
+In a narrow pane, such as on a phone, the board is one list of every status, with
+`in-progress` and `ready` first. Up and down run through all of it, left and right skip to the previous or next
+status.
+
+Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
+cannot confirm as its own, the start stops and says how to discard it.
+
+A workspace is removed only when its pane is closed, it has no changed, untracked
+or unexpected ignored files, and its latest commit is on GitHub. `disposable`
+lists ignored directories that may go with it. The local branch is kept. After
+each sync the board does this by itself for commits GitHub reports as merged.
+Closing an agent's pane never means its work succeeded.
+
+To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
+leaves the issue `in-progress`, because only a person can make it ready again.
 
 ## Cache behavior
 
@@ -29,7 +93,9 @@ fetch. Run `status` without `sync` to inspect the last known board offline.
 
 Clabby updates returned rows but retains previously seen issues that disappear
 from later results, including closed issues. Even a successful empty fetch
-leaves the cache intact. Use the helper's fresh output to confirm membership
+leaves the cache intact. After a successful sync the board hides those issues,
+except any with a workspace, an open run or a live agent. `status` still lists
+them. Use the helper's fresh output to confirm membership
 and recheck blockers on GitHub before starting work.
 
 ## Offline verification

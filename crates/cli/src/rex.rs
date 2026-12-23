@@ -1,0 +1,253 @@
+//! The Rex driver: the only module that talks to the Rex CLI (§5, §7).
+//!
+//! Panes are always addressed by the full IDs Rex returned, never by label or
+//! focus, so a missing pane is an error rather than a different pane.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pane {
+    pub session: String,
+    /// Absent while a launch is in progress.
+    pub block: Option<String>,
+}
+
+/// Rex exits with this code when a session, window or block does not exist.
+const NOT_FOUND: i32 = 3;
+
+async fn rex(args: &[&str]) -> Result<std::process::Output> {
+    // Tests replace the program; it may carry leading arguments.
+    let program = std::env::var("CLABBY_REX").unwrap_or_else(|_| "rex".to_owned());
+    let mut words = program.split_whitespace();
+    let mut command = tokio::process::Command::new(words.next().unwrap_or("rex"));
+    command.args(words).args(args).kill_on_drop(true);
+    command.stdin(std::process::Stdio::null());
+    tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .context("Rex did not answer")?
+        .context("could not run Rex; is it installed and on PATH?")
+}
+
+async fn query(args: &[&str]) -> Result<Value> {
+    let out = rex(args).await?;
+    if !out.status.success() {
+        bail!(
+            "rex {}: {}",
+            args[0],
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("unexpected output from rex {}", args[0]))
+}
+
+fn id(value: &Value, prefix: &str) -> Result<String> {
+    let id = value.as_str().filter(|s| s.starts_with(prefix));
+    Ok(id.context("Rex returned no usable ID")?.to_owned())
+}
+
+/// The pane this process runs in, or `None` outside Rex.
+pub async fn here() -> Result<Option<Pane>> {
+    if std::env::var_os("REX_BLOCK").is_none() {
+        return Ok(None);
+    }
+    let me = query(&["whoami", "--json"]).await?;
+    Ok(Some(Pane {
+        session: id(&me["session_id"], "session:")?,
+        block: Some(id(&me["block_id"], "block:")?),
+    }))
+}
+
+/// Every block in a session. A session that no longer exists has none.
+async fn blocks(session: &str) -> Result<Vec<Value>> {
+    let args = ["block", "ls", "-s", session, "--json"];
+    let out = rex(&args).await?;
+    if out.status.code() == Some(NOT_FOUND) {
+        return Ok(Vec::new());
+    }
+    if !out.status.success() {
+        bail!(
+            "rex block ls: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut list: Value = serde_json::from_slice(&out.stdout)?;
+    match list["blocks"].take() {
+        Value::Array(blocks) => Ok(blocks),
+        _ => bail!("unexpected output from rex block ls"),
+    }
+}
+
+/// Whether the pane is open. An unfinished launch is looked up by its unique label.
+pub async fn find(pane: &Pane, label: &str) -> Result<Option<Pane>> {
+    let blocks = blocks(&pane.session).await?;
+    let matches: Vec<_> = blocks
+        .iter()
+        .filter(|b| match &pane.block {
+            Some(block) => b["block_id"] == block.as_str(),
+            None => b["label"] == label,
+        })
+        .collect();
+    match matches[..] {
+        [] => Ok(None),
+        [block] => Ok(Some(Pane {
+            session: pane.session.clone(),
+            block: Some(id(&block["block_id"], "block:")?),
+        })),
+        _ => bail!("several Rex panes are labelled {label:?}; close the extra ones"),
+    }
+}
+
+/// Run `argv` in a new window without taking focus.
+pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> Result<Pane> {
+    let cwd = cwd.to_str().context("workspace path is not valid text")?;
+    let mut args = vec![
+        "run",
+        "-s",
+        session,
+        "--focus=false",
+        "--label",
+        label,
+        "--json",
+        "--shell=none",
+        "-c",
+        cwd,
+        "--",
+    ];
+    args.extend(argv.iter().map(String::as_str));
+    let created = query(&args).await?;
+    Ok(Pane {
+        session: session.to_owned(),
+        block: Some(id(&created["block_ids"][0], "block:")?),
+    })
+}
+
+/// What an agent is doing, as its harness reports it to Rex. None of these say
+/// whether the work succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Activity {
+    // Ordered so that the greatest of several records is the one to show.
+    Unknown,
+    Idle,
+    TurnFinished,
+    Working,
+    NeedsAttention,
+    NeedsPermission,
+    Disconnected,
+}
+
+impl Activity {
+    /// A finished turn counts: an agent that asks something in plain text ends its
+    /// turn, and nothing in the report tells that apart from finished work.
+    pub fn needs_operator(self) -> bool {
+        matches!(
+            self,
+            Activity::TurnFinished | Activity::NeedsAttention | Activity::NeedsPermission
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Activity::Unknown => "unknown",
+            Activity::Idle => "idle",
+            Activity::TurnFinished => "turn finished",
+            Activity::Working => "working",
+            Activity::NeedsAttention => "needs attention",
+            Activity::NeedsPermission => "needs permission",
+            Activity::Disconnected => "disconnected",
+        }
+    }
+
+    /// Rex keeps the latest report for each part of a program, such as a subtask,
+    /// so all records are current and a waiting part outranks a working one.
+    /// Only the state and kind are read, never the program's own text.
+    fn from_records(status: &Value) -> Self {
+        let records = status["records"].as_array().into_iter().flatten();
+        let states = records.map(|r| match (r["state"].as_str(), r["kind"].as_str()) {
+            (Some("blocked"), Some("permission")) => Activity::NeedsPermission,
+            // An error means the program stopped, so it also waits for the operator.
+            (Some("blocked" | "error"), _) => Activity::NeedsAttention,
+            (Some("working"), _) => Activity::Working,
+            (Some("done"), _) => Activity::TurnFinished,
+            (Some("idle"), _) => Activity::Idle,
+            _ => Activity::Unknown,
+        });
+        states.max().unwrap_or(Activity::Unknown)
+    }
+}
+
+/// Read what the program in this pane reports. Never starts a Rex server.
+pub async fn activity(pane: &Pane) -> Activity {
+    let Some(block) = pane.block.as_deref() else {
+        return Activity::Unknown; // the launch has not been confirmed
+    };
+    let session = pane.session.as_str();
+    let mut args = vec!["block", "call", "-s", session, "-b", block];
+    args.extend(["program_status", "--autostart=false"]);
+    // Short, so one stuck call does not hold back the other agents.
+    match tokio::time::timeout(Duration::from_secs(2), rex(&args)).await {
+        Ok(Ok(out)) if out.status.success() => serde_json::from_slice(&out.stdout)
+            .map_or(Activity::Unknown, |v| Activity::from_records(&v)),
+        Ok(Ok(out)) if out.status.code() == Some(NOT_FOUND) => Activity::Disconnected,
+        _ => Activity::Unknown,
+    }
+}
+
+/// Focus exactly this pane.
+pub async fn focus(pane: &Pane) -> Result<()> {
+    let block = pane.block.as_deref().context("no pane was recorded")?;
+    let out = rex(&["focus", "-s", &pane.session, block]).await?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(NOT_FOUND) => bail!("its pane is no longer open in Rex"),
+        _ => bail!("rex focus: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn records_map_to_the_state_that_most_needs_the_operator() {
+        use Activity::*;
+        let of = |records: Value| Activity::from_records(&json!({ "records": records }));
+        let one = |state: &str, kind: Value| of(json!([{"state": state, "kind": kind}]));
+        assert_eq!(one("blocked", json!("permission")), NeedsPermission);
+        for kind in [Value::Null, json!("question"), json!("auth"), json!("new")] {
+            assert_eq!(one("blocked", kind), NeedsAttention);
+        }
+        assert_eq!(one("error", Value::Null), NeedsAttention);
+        assert_eq!(one("working", json!("permission")), Working);
+        assert_eq!(one("done", Value::Null), TurnFinished);
+        assert_eq!(one("idle", Value::Null), Idle);
+        assert_eq!(one("new", Value::Null), Unknown);
+        for nothing in [json!([]), json!([{}]), json!("text"), Value::Null] {
+            assert_eq!(of(nothing), Unknown);
+        }
+        // A waiting subtask is not hidden by its parent or by an unknown record.
+        let waiting = json!({"id": "sub", "state": "blocked", "kind": "permission",
+            "updated_at": "2026-01-01T00:00:00Z"});
+        let parent = json!({"state": "working", "updated_at": "2026-01-02T00:00:00Z"});
+        assert_eq!(
+            of(json!([waiting, parent, {"state": "new"}])),
+            NeedsPermission
+        );
+    }
+
+    #[test]
+    fn no_state_reads_as_success() {
+        use Activity::*;
+        for state in [TurnFinished, Idle, Disconnected] {
+            for word in ["success", "succeeded", "complete", "done"] {
+                assert!(!state.as_str().contains(word));
+            }
+        }
+    }
+}

@@ -7,7 +7,8 @@ use serde_json::json;
 fn project() -> assert_fs::TempDir {
     let tmp = assert_fs::TempDir::new().unwrap();
     let example = std::path::Path::new("../../docs/examples/github-live");
-    tmp.copy_from(example, &["fetch.mjs"]).unwrap();
+    tmp.copy_from(example, &["fetch.mjs", "approved.mjs"])
+        .unwrap();
     let config = std::fs::read_to_string(example.join("clabby.toml")).unwrap();
     let offline = config.replace("node fetch.mjs", "node fetch.mjs --pages pages.json");
     assert_ne!(config, offline);
@@ -59,6 +60,27 @@ fn github_fetch_reports_only_open_blockers_without_changing_status() {
             "labels":["status:needs-decision","area:desktop","clabby:blocked-by:https://github.com/TimmyMC/PlanBan/issues/83"]
         }])
     );
+}
+
+#[test]
+fn an_admin_rocket_shows_a_refined_issue_as_ready() {
+    let tmp = project();
+    let mut row = issue(5, &["status:refined"]);
+    row["labeled"] = json!({"nodes":[
+        {"createdAt":"2026-01-01T00:00:00Z","label":{"name":"status:refined"}}]});
+    row["reactions"] = json!({"nodes":[
+        {"createdAt":"2026-01-02T00:00:00Z","user":{"login":"Boss"}}]});
+    tmp.child("pages.json")
+        .write_str(&json!([page(vec![row], false)]).to_string())
+        .unwrap();
+    for (admin, status) in [("boss", "ready"), ("other", "refined")] {
+        Command::new("node")
+            .current_dir(tmp.path())
+            .args(["fetch.mjs", "--pages", "pages.json", admin])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(r#""status":"{status}""#)));
+    }
 }
 
 #[test]
@@ -138,4 +160,32 @@ fn github_pages_preserve_work_and_exclude_tracking_only_issues() {
         .args(["issue", "set-status", "GH-2", "ready"])
         .assert()
         .failure();
+}
+
+#[test]
+fn the_work_profile_only_adds_managed_starts() {
+    let example = std::path::Path::new("../../docs/examples/github-live");
+    let read_only = clabby_core::Config::load(example.join("clabby.toml")).unwrap();
+    let work = clabby_core::Config::load(example.join("work.toml")).unwrap();
+    assert!(read_only.start.is_none() && read_only.tracker.push.is_none());
+    assert_eq!(work.db_file(), read_only.db_file());
+    let start = work.start.unwrap();
+    assert!(start.launch.contains_key(&start.agent));
+}
+
+#[test]
+fn claiming_refuses_every_change_except_ready_to_in_progress() {
+    // Refused from the arguments alone, before any GitHub call.
+    for args in [
+        ["GH-1", "ready"],
+        ["GH-1", "refined"],
+        ["1; x", "in-progress"],
+    ] {
+        Command::new("node")
+            .arg("../../docs/examples/github-live/claim.mjs")
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("refusing"));
+    }
 }

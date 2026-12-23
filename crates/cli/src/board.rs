@@ -1,0 +1,1411 @@
+//! `clabby board` — the overview as a keyboard-driven terminal board.
+//!
+//! Presentation (§7): core supplies the rows, this module lays them out, and
+//! `workspace` carries out starts and releases.
+//! [`event_loop`] is generic over the backend and input source so tests drive the
+//! real loop headlessly (§8).
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Local, Utc};
+use clabby_core::config::Config;
+use clabby_core::db::Db;
+use clabby_core::events::EventBus;
+use clabby_core::model::SessionStatus;
+use clabby_core::overview::{self, OverviewRow};
+use clabby_core::sync;
+use ratatui::backend::Backend;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Text};
+use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio::time::{interval, MissedTickBehavior};
+
+use crate::render::{git_cell, session_cell};
+use crate::rex::{self, Activity, Pane};
+use crate::workspace;
+
+const COLUMN_WIDTH: u16 = 28;
+const NO_AGENT: &str = "no agent";
+const POLL: Duration = Duration::from_secs(2);
+
+/// Fail early, before touching the project, when there is no terminal to draw on.
+pub fn require_terminal() -> Result<()> {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return Ok(());
+    }
+    bail!("`clabby board` needs an interactive terminal; use `clabby status` instead")
+}
+
+pub async fn run(config: &Config, db: &Db) -> Result<()> {
+    let mut terminal = ratatui::try_init()?;
+    let (tx, input) = mpsc::unbounded_channel();
+    // Blocks in `read` until the process exits; the board is the last thing it runs.
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let result = event_loop(&mut terminal, input, config, db).await;
+    ratatui::restore();
+    result
+}
+
+async fn event_loop<B>(
+    terminal: &mut Terminal<B>,
+    mut input: mpsc::UnboundedReceiver<Event>,
+    config: &Config,
+    db: &Db,
+) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+{
+    let file = saved_file(config);
+    let mut saved = Saved {
+        pane: None,
+        ..load_saved(&file)
+    };
+    let mut stored = None;
+    let states = config.states.iter().map(|s| s.name.clone()).collect();
+    let mut board = Board::new(&config.project.name, states);
+    board.selected.clone_from(&saved.selected);
+    if let Some(start) = &config.start {
+        board.starters = start.launch.keys().cloned().collect();
+        board.starters.sort();
+        let known = |agent: &String| board.starters.contains(agent);
+        let agent = saved.agent.take().filter(known);
+        board.starter = agent.or_else(|| Some(start.agent.clone()));
+        board.first = vec![start.claim.clone(), start.from.clone()];
+    }
+    board.set_rows(overview::build(db).await?);
+
+    let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
+    board.syncing = true;
+    // Rex may be slow or unreachable, so every call to it runs beside the input.
+    let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
+    let mut focusing: Option<Task<Result<()>>> = None;
+    let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
+    let mut ticks = interval(POLL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        // Save as it changes: closing the pane kills the process without a quit.
+        saved.selected.clone_from(&board.selected);
+        saved.agent.clone_from(&board.starter);
+        if stored.as_ref() != Some(&saved) {
+            if let Err(e) = save(&file, &saved) {
+                board.notice = Some(format!("could not save selection: {e}"));
+            }
+            stored = Some(saved.clone());
+        }
+        board.narrow = terminal.size()?.width < 2 * COLUMN_WIDTH;
+        terminal.draw(|frame| board.draw(frame))?;
+        tokio::select! {
+            event = input.recv() => {
+                let Some(event) = event else { return Ok(()) };
+                let Event::Key(key) = event else { continue }; // a resize just redraws
+                match board.on_key(key) {
+                    Action::Quit => return Ok(()),
+                    Action::Refresh if job.is_none() => {
+                        job = Some(Box::pin(sync_job(config, db)));
+                        board.syncing = true;
+                    }
+                    Action::Start(key) if job.is_none() => {
+                        board.notice = Some(format!("starting {key}…"));
+                        let agent = board.starter.clone();
+                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
+                    }
+                    Action::Start(_) => {
+                        board.notice = Some("busy; press s again when it finishes".to_owned());
+                    }
+                    Action::Focus(key) => {
+                        focusing = Some(Box::pin(async move {
+                            workspace::focus_agent(db, &key).await
+                        }));
+                    }
+                    Action::Refresh | Action::None => {}
+                }
+            }
+            // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
+            pane = finished(&mut here) => {
+                here = None;
+                saved.pane = pane.ok().flatten();
+            }
+            focused = finished(&mut focusing) => {
+                focusing = None;
+                board.notice = focused.err().map(|e| format!("{e:#}"));
+            }
+            _ = ticks.tick(), if polling.is_none() => {
+                polling = Some(Box::pin(workspace::activities(db)));
+            }
+            agents = finished(&mut polling) => {
+                polling = None;
+                board.set_agents(agents);
+            }
+            done = finished(&mut job) => {
+                job = None;
+                match done {
+                    Done::Sync(result) => board.finish_sync(result),
+                    Done::Start(message, rows) => {
+                        board.notice = Some(message);
+                        if let Ok(rows) = rows {
+                            board.set_rows(rows);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Background work. One job runs at a time, so a start never races a sync.
+type Job<'a> = Task<'a, Done>;
+
+/// The task's result, or never if there is no task.
+async fn finished<T>(task: &mut Option<Task<'_, T>>) -> T {
+    match task {
+        Some(task) => task.await,
+        None => std::future::pending().await,
+    }
+}
+
+enum Done {
+    Sync(Result<Synced>),
+    Start(String, clabby_core::Result<Vec<OverviewRow>>),
+}
+
+struct Synced {
+    synced_from: Option<DateTime<Utc>>,
+    skipped: usize,
+    rows: Vec<OverviewRow>,
+    /// Outcomes of releasing delivered workspaces.
+    released: Vec<String>,
+}
+
+async fn sync_job(config: &Config, db: &Db) -> Done {
+    Done::Sync(refresh(config, db).await)
+}
+
+async fn start_job(
+    config: &Config,
+    db: &Db,
+    key: String,
+    agent: Option<String>,
+    synced_from: Option<DateTime<Utc>>,
+) -> Done {
+    let result = workspace::start(config, db, &key, agent.as_deref()).await;
+    let message = result.unwrap_or_else(|e| format!("{e:#}"));
+    Done::Start(message, current_rows(db, synced_from).await)
+}
+
+async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
+    let started = Utc::now();
+    let outcome = sync::sync(db, config, &EventBus::new()).await?;
+    let released = workspace::release_delivered(config, db).await?;
+    // A skipped record could be any cached issue, so absence proves nothing.
+    let synced_from = (outcome.skipped == 0).then_some(started);
+    let rows = current_rows(db, synced_from).await?;
+    Ok(Synced {
+        synced_from,
+        skipped: outcome.skipped,
+        rows,
+        released,
+    })
+}
+
+/// Every cached issue, minus those the sync that began at `synced_from` did not
+/// return, such as closed ones. An issue with work left on this machine stays.
+async fn current_rows(
+    db: &Db,
+    synced_from: Option<DateTime<Utc>>,
+) -> clabby_core::Result<Vec<OverviewRow>> {
+    let runs = db.open_runs().await?;
+    let mut rows = overview::build(db).await?;
+    rows.retain(|row| {
+        !missing_from_sync(row, synced_from)
+            || row.worktree_path.is_some()
+            || runs.iter().any(|run| run.issue_key == row.issue.key)
+            || row
+                .sessions
+                .iter()
+                .any(|s| matches!(s.status, SessionStatus::Running | SessionStatus::Waiting))
+    });
+    Ok(rows)
+}
+
+fn missing_from_sync(row: &OverviewRow, synced_from: Option<DateTime<Utc>>) -> bool {
+    synced_from.is_some_and(|start| row.issue.last_synced.is_none_or(|seen| seen < start))
+}
+
+/// What survives closing the board.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    selected: Option<String>,
+    pane: Option<Pane>,
+    /// Agent chosen for new starts.
+    agent: Option<String>,
+}
+
+fn saved_file(config: &Config) -> PathBuf {
+    config.db_file().with_extension("board.json")
+}
+
+fn load_saved(path: &Path) -> Saved {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save(path: &Path, saved: &Saved) -> Result<()> {
+    Ok(std::fs::write(path, serde_json::to_string(saved)?)?)
+}
+
+/// Focus the pane the board was last opened in.
+pub async fn focus(config: &Config) -> Result<()> {
+    let pane = load_saved(&saved_file(config)).pane;
+    let pane = pane.context("the board has not been opened in Rex")?;
+    rex::focus(&pane).await.context("cannot focus the board")
+}
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    None,
+    Refresh,
+    Start(String),
+    Focus(String),
+    Quit,
+}
+
+struct Board {
+    project: String,
+    states: Vec<String>,
+    rows: Vec<OverviewRow>,
+    /// Live state of each open run by issue key; never saved.
+    agents: HashMap<String, Activity>,
+    /// Agents that can be started, and the one `s` uses.
+    starters: Vec<String>,
+    starter: Option<String>,
+    selected: Option<String>,
+    /// Scroll offset of the open details view.
+    details: Option<u16>,
+    /// Too narrow for columns side by side, such as a phone: one list of every status.
+    narrow: bool,
+    /// Statuses the single list opens with: work under way, then work to start.
+    first: Vec<String>,
+    syncing: bool,
+    /// Whether the most recent sync succeeded; otherwise the rows are cached.
+    fresh: bool,
+    skipped: usize,
+    /// Only a complete sync can establish which issues are missing.
+    synced_from: Option<DateTime<Utc>>,
+    error: Option<String>,
+    /// Outcome of the last action, shown until the next one.
+    notice: Option<String>,
+}
+
+impl Board {
+    fn new(project: &str, states: Vec<String>) -> Self {
+        Board {
+            project: project.to_owned(),
+            states,
+            rows: Vec::new(),
+            agents: HashMap::new(),
+            starters: Vec::new(),
+            starter: None,
+            selected: None,
+            details: None,
+            narrow: false,
+            first: Vec::new(),
+            syncing: false,
+            fresh: false,
+            skipped: 0,
+            synced_from: None,
+            error: None,
+            notice: None,
+        }
+    }
+
+    /// Row indexes per column: configured states in order, then any other status.
+    /// The single list moves the `first` statuses to the top.
+    fn columns(&self) -> Vec<(&str, Vec<usize>)> {
+        let mut columns: Vec<(&str, Vec<usize>)> =
+            self.states.iter().map(|s| (s.as_str(), vec![])).collect();
+        for (i, row) in self.rows.iter().enumerate() {
+            let status = row.issue.local_status.as_str();
+            match columns.iter_mut().find(|(name, _)| *name == status) {
+                Some((_, rows)) => rows.push(i),
+                None => columns.push((status, vec![i])),
+            }
+        }
+        if self.narrow {
+            let rank = |status: &str| self.first.iter().position(|s| s == status);
+            columns.sort_by_key(|(status, _)| rank(status).unwrap_or(self.first.len()));
+        }
+        columns
+    }
+
+    /// Column and position within it of the selected issue.
+    fn position(&self) -> Option<(usize, usize)> {
+        let selected = self.selected.as_deref()?;
+        self.columns()
+            .iter()
+            .enumerate()
+            .find_map(|(c, (_, rows))| {
+                let r = rows
+                    .iter()
+                    .position(|&i| self.rows[i].issue.key == selected)?;
+                Some((c, r))
+            })
+    }
+
+    fn selected_row(&self) -> Option<&OverviewRow> {
+        let selected = self.selected.as_deref()?;
+        self.rows.iter().find(|r| r.issue.key == selected)
+    }
+
+    fn set_rows(&mut self, rows: Vec<OverviewRow>) {
+        self.rows = rows;
+        if self.selected_row().is_none() {
+            self.details = None;
+            let first = self.columns().iter().find_map(|(_, r)| r.first().copied());
+            self.selected = first.map(|i| self.rows[i].issue.key.clone());
+        }
+    }
+
+    fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
+        match agents {
+            Ok(agents) => self.agents = agents,
+            // An old state must not pass for a current one.
+            Err(_) => self
+                .agents
+                .values_mut()
+                .for_each(|a| *a = Activity::Unknown),
+        }
+    }
+
+    fn needs_attention(&self, row: &OverviewRow) -> bool {
+        let agent = self.agents.get(&row.issue.key);
+        needs_attention(row) || agent.is_some_and(|a| a.needs_operator())
+    }
+
+    /// Select the next issue needing attention in board order, wrapping around.
+    fn next_attention(&mut self) {
+        let columns = self.columns();
+        let order: Vec<&OverviewRow> = columns
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|&i| &self.rows[i]))
+            .collect();
+        let selected = self.selected.as_deref();
+        let current = order
+            .iter()
+            .position(|r| Some(r.issue.key.as_str()) == selected);
+        let after = current.map_or(0, |i| i + 1);
+        let next = (order[after..].iter().chain(&order[..after]))
+            .find(|r| self.needs_attention(r))
+            .map(|r| r.issue.key.clone());
+        match next {
+            Some(key) => {
+                self.selected = Some(key);
+                self.details = self.details.map(|_| 0);
+            }
+            None => self.notice = Some("nothing needs attention".to_owned()),
+        }
+    }
+
+    fn finish_sync(&mut self, result: Result<Synced>) {
+        self.syncing = false;
+        self.fresh = result.is_ok();
+        match result {
+            Ok(synced) => {
+                self.error = None;
+                self.synced_from = synced.synced_from;
+                self.skipped = synced.skipped;
+                self.set_rows(synced.rows);
+                if !synced.released.is_empty() {
+                    self.notice = Some(synced.released.join("; "));
+                }
+            }
+            Err(e) => self.error = Some(format!("sync failed: {e}")),
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> Action {
+        // Windows also reports key releases.
+        if key.kind == KeyEventKind::Release {
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Action::Quit;
+            }
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('r') => return Action::Refresh,
+            KeyCode::Char('a') => self.next_attention(),
+            KeyCode::Char('t') => self.toggle_starter(),
+            KeyCode::Char(c @ ('s' | 'g')) => {
+                let Some(key) = self.selected.clone() else {
+                    return Action::None;
+                };
+                return if c == 's' {
+                    Action::Start(key)
+                } else {
+                    Action::Focus(key)
+                };
+            }
+            KeyCode::Esc => self.details = None,
+            KeyCode::Enter if self.details.is_none() && self.selected.is_some() => {
+                self.details = Some(0);
+            }
+            code => match self.details {
+                Some(scroll) => self.scroll_details(code, scroll),
+                None => self.move_selection(code),
+            },
+        }
+        Action::None
+    }
+
+    /// Use the next agent for new starts, wrapping around.
+    fn toggle_starter(&mut self) {
+        let current = self
+            .starters
+            .iter()
+            .position(|a| Some(a) == self.starter.as_ref());
+        let next = current.map_or(0, |i| (i + 1) % self.starters.len());
+        match self.starters.get(next) {
+            Some(agent) => self.starter = Some(agent.clone()),
+            None => self.notice = Some("no agents are configured to start".to_owned()),
+        }
+    }
+
+    fn scroll_details(&mut self, code: KeyCode, scroll: u16) {
+        let last = self
+            .selected_row()
+            .map_or(0, |r| self.details_lines(r).len());
+        self.details = Some(match code {
+            KeyCode::Up => scroll.saturating_sub(1),
+            KeyCode::Down if usize::from(scroll) + 1 < last => scroll + 1,
+            _ => scroll,
+        });
+    }
+
+    fn move_selection(&mut self, code: KeyCode) {
+        let Some((col, pos)) = self.position() else {
+            return;
+        };
+        let columns = self.columns();
+        // Sideways moves skip empty columns, since a selection is always an issue.
+        let filled = |c: &usize| !columns[*c].1.is_empty();
+        let above = (0..col).rfind(filled);
+        let below = (col + 1..columns.len()).find(filled);
+        let target = match code {
+            // The single list runs on into the next status, and sideways skips to one.
+            KeyCode::Up if self.narrow && pos == 0 => above.map(|c| (c, usize::MAX)),
+            KeyCode::Down if self.narrow && pos + 1 == columns[col].1.len() => {
+                below.map(|c| (c, 0))
+            }
+            KeyCode::Left if self.narrow => above.map(|c| (c, 0)),
+            KeyCode::Right if self.narrow => below.map(|c| (c, 0)),
+            KeyCode::Up => pos.checked_sub(1).map(|p| (col, p)),
+            KeyCode::Down => Some((col, pos + 1)),
+            KeyCode::Left => above.map(|c| (c, pos)),
+            KeyCode::Right => below.map(|c| (c, pos)),
+            _ => None,
+        };
+        let Some((c, p)) = target else { return };
+        let rows = &columns[c].1;
+        let key = self.rows[rows[p.min(rows.len() - 1)]].issue.key.clone();
+        self.selected = Some(key);
+    }
+
+    fn draw(&self, frame: &mut Frame) {
+        let showing = self.details.zip(self.selected_row());
+        let help = if showing.is_some() {
+            "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit"
+        } else if self.narrow {
+            "↑↓ move  ←→ status  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+        } else {
+            "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+        };
+        let help = pack(help, "  ", usize::from(frame.area().width));
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(0),
+            Constraint::Length(help.len() as u16),
+        ])
+        .areas(frame.area());
+
+        frame.render_widget(Paragraph::new(self.header()), header);
+        frame.render_widget(Text::from_iter(help), footer);
+        match showing {
+            Some((scroll, row)) => {
+                let details = Paragraph::new(self.details_lines(row))
+                    .wrap(Wrap { trim: false })
+                    .scroll((scroll, 0));
+                frame.render_widget(details, body);
+            }
+            None if self.narrow && !self.rows.is_empty() => self.draw_list(frame, body),
+            None => self.draw_columns(frame, body),
+        }
+    }
+
+    fn header(&self) -> Vec<Line<'_>> {
+        let last = self.rows.iter().filter_map(|r| r.issue.last_synced).max();
+        let last = last.map_or_else(
+            || "never synced".to_owned(),
+            |t| {
+                let format = if self.narrow {
+                    "%H:%M"
+                } else {
+                    "%Y-%m-%d %H:%M"
+                };
+                format!("synced {}", t.with_timezone(&Local).format(format))
+            },
+        );
+        let mut state = if self.fresh {
+            last
+        } else {
+            format!("cached, {last}")
+        };
+        if self.skipped > 0 {
+            state.push_str(&format!(", {} skipped", self.skipped));
+        }
+        if self.syncing {
+            state.push_str(", syncing…");
+        }
+        if let Some(agent) = &self.starter {
+            state.push_str(&format!(" | agent: {agent}"));
+        }
+        let attention = self.rows.iter().filter(|r| self.needs_attention(r));
+        let attention = format!("{} need attention", attention.count());
+        // The total stays visible beside a message.
+        let message = |text: &str, color| {
+            let first = text.lines().next().unwrap_or_default();
+            Line::from(format!("{attention} | {first}")).fg(color)
+        };
+        let second = match (&self.error, &self.notice) {
+            (Some(e), _) => message(e, Color::Red),
+            (None, Some(n)) => message(n, Color::Yellow),
+            (None, None) => Line::from(format!("{} issue(s), {attention}", self.rows.len())),
+        };
+        vec![
+            // A phone has no room for the project name.
+            Line::from(if self.narrow {
+                state
+            } else {
+                format!("{state} | {}", self.project)
+            })
+            .bold(),
+            second,
+        ]
+    }
+
+    fn draw_columns(&self, frame: &mut Frame, area: Rect) {
+        if self.rows.is_empty() {
+            let hint = if self.syncing {
+                "No issues yet. Syncing…"
+            } else {
+                "No issues. Press r to sync."
+            };
+            frame.render_widget(hint, area);
+            return;
+        }
+        let columns = self.columns();
+        let (col, pos) = self.position().unwrap_or_default();
+        // Show the page of columns that contains the selection.
+        let visible = usize::from(area.width / COLUMN_WIDTH).clamp(1, columns.len());
+        let first = (col / visible * visible).min(columns.len() - visible);
+        let areas = Layout::horizontal(vec![Constraint::Fill(1); visible]).split(area);
+
+        for (offset, area) in areas.iter().enumerate() {
+            let index = first + offset;
+            let (name, rows) = &columns[index];
+            let title = format!("{name} ({}) {}/{}", rows.len(), index + 1, columns.len());
+            let cards = rows.iter().map(|&i| self.card(&self.rows[i]));
+            let list = List::new(cards)
+                .block(Block::bordered().title(title))
+                .highlight_symbol("> ")
+                .highlight_spacing(HighlightSpacing::Always)
+                .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            let mut state = ListState::default().with_selected((index == col).then_some(pos));
+            frame.render_stateful_widget(list, *area, &mut state);
+        }
+    }
+
+    /// Every status in one list, with whole titles.
+    fn draw_list(&self, frame: &mut Frame, area: Rect) {
+        let mut items = Vec::new();
+        let mut selected = None;
+        for (name, rows) in self.columns() {
+            if rows.is_empty() {
+                continue;
+            }
+            let heading = Line::from(format!("{name} ({})", rows.len()));
+            let mut lines = vec![heading.bold().fg(Color::Cyan)];
+            if !items.is_empty() {
+                lines.insert(0, Line::default());
+            }
+            items.push(ListItem::new(Text::from(lines)));
+            for row in rows.iter().map(|&i| &self.rows[i]) {
+                if Some(&row.issue.key) == self.selected.as_ref() {
+                    selected = Some(items.len());
+                }
+                let attention = self.needs_attention(row);
+                let mark = if attention { "! " } else { "" };
+                let key = format!("{mark}{}", row.issue.key);
+                let title = format!("{key} {}", row.issue.summary);
+                // Leave room for the selection mark and the indent of later lines.
+                let title = pack(&title, " ", usize::from(area.width.saturating_sub(4)));
+                let mut lines: Vec<Line> = title
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| match text.strip_prefix(&key) {
+                        Some(rest) if i == 0 => {
+                            Line::from(vec![key.clone().bold(), rest.to_owned().into()])
+                        }
+                        _ if i == 0 => Line::from(text).bold(),
+                        _ => Line::from(format!("  {text}")),
+                    })
+                    .collect();
+                if attention {
+                    lines = lines.into_iter().map(|l| l.fg(Color::Yellow)).collect();
+                }
+                let mut notes = self.warnings(row);
+                let agent = self.agent_state(row);
+                if agent != NO_AGENT {
+                    notes.insert(0, &agent);
+                }
+                if !notes.is_empty() {
+                    lines.push(Line::from(format!("  {}", notes.join(", "))).dim());
+                }
+                items.push(ListItem::new(Text::from(lines)));
+            }
+        }
+        let list = List::new(items)
+            .highlight_symbol("> ")
+            .highlight_spacing(HighlightSpacing::Always)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+            // Keep the next issues in view while scrolling.
+            .scroll_padding(2);
+        let mut state = ListState::default().with_selected(selected);
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+
+    fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
+        let key = if self.needs_attention(row) {
+            Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
+        } else {
+            Line::from(row.issue.key.as_str())
+        };
+        let mut lines = vec![
+            key.bold(),
+            Line::from(row.issue.summary.as_str()),
+            Line::from(self.agent_state(row)).dim(),
+        ];
+        lines.extend(self.warnings(row).into_iter().map(Line::from));
+        ListItem::new(Text::from(lines))
+    }
+
+    fn agent_state(&self, row: &OverviewRow) -> String {
+        let name = row.sessions.last().and_then(|s| s.agent.as_deref());
+        let name = name.unwrap_or("agent");
+        match self.agents.get(&row.issue.key) {
+            Some(activity) => format!("{name} {}", activity.as_str()),
+            None if row.sessions.is_empty() => NO_AGENT.to_owned(),
+            None => format!("{name} {}", session_cell(&row.sessions)),
+        }
+    }
+
+    fn warnings(&self, row: &OverviewRow) -> Vec<&'static str> {
+        let mut warnings = Vec::new();
+        if row.issue.diverged {
+            warnings.push("diverged");
+        }
+        if missing_from_sync(row, self.synced_from) {
+            warnings.push("not in last sync");
+        }
+        warnings
+    }
+
+    fn details_lines<'a>(&self, row: &'a OverviewRow) -> Vec<Line<'a>> {
+        let issue = &row.issue;
+        let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_owned());
+        let labels = if issue.labels.is_empty() {
+            "-".to_owned()
+        } else {
+            issue.labels.join(", ")
+        };
+        let mut lines = vec![
+            Line::from(issue.key.as_str()).bold(),
+            Line::from(issue.summary.as_str()),
+            Line::default(),
+            Line::from(format!("Status:   {}", issue.local_status)),
+            Line::from(format!("Tracker:  {}", issue.tracker_status)),
+            Line::from(format!("Labels:   {labels}")),
+            Line::from(format!("Assignee: {}", or_dash(&issue.assignee))),
+            Line::from(format!("URL:      {}", or_dash(&issue.url))),
+            Line::from(format!("Worktree: {}", or_dash(&row.worktree_path))),
+            Line::from(format!("Git:      {}", git_cell(&row.git))),
+        ];
+        for warning in self.warnings(row) {
+            lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
+        }
+        lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
+        for s in row.sessions.iter().rev() {
+            let agent = s.agent.as_deref().unwrap_or("external");
+            lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
+        }
+        lines
+    }
+}
+
+/// Break text into lines of at most `width`, only at separators.
+fn pack(text: &str, separator: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in text.split(separator) {
+        match lines.last_mut() {
+            Some(line)
+                if line.chars().count() + separator.len() + part.chars().count() <= width =>
+            {
+                line.push_str(separator);
+                line.push_str(part);
+            }
+            _ => lines.push(part.to_owned()),
+        }
+    }
+    lines
+}
+
+fn needs_attention(row: &OverviewRow) -> bool {
+    let latest = row.sessions.last().map(|s| s.status);
+    row.issue.diverged || matches!(latest, Some(SessionStatus::Failed | SessionStatus::Waiting))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use assert_fs::prelude::*;
+    use clabby_core::model::{Issue, RunState, Session, SessionKind};
+    use ratatui::backend::{ClearType, TestBackend, WindowSize};
+    use ratatui::buffer::Cell;
+    use ratatui::layout::{Position, Size};
+    use serde_json::{json, Value};
+    use std::convert::Infallible;
+    use std::sync::{Arc, Mutex};
+
+    fn row(key: &str, status: &str) -> OverviewRow {
+        let mut issue = Issue::new(key, format!("Summary of {key}"), status);
+        issue.last_synced = Some(Utc::now());
+        OverviewRow {
+            issue,
+            sessions: vec![],
+            worktree_path: None,
+            git: None,
+        }
+    }
+
+    fn with_session(mut row: OverviewRow, status: SessionStatus) -> OverviewRow {
+        row.sessions.push(Session {
+            id: 7,
+            issue_key: row.issue.key.clone(),
+            kind: SessionKind::Managed,
+            pid: None,
+            worktree_path: None,
+            branch: None,
+            agent: Some("codex".into()),
+            status,
+            log_path: None,
+            exit_code: None,
+            started_at: Utc::now(),
+            updated_at: Utc::now(),
+        });
+        row
+    }
+
+    /// To do: A-1, A-2 | Empty | Done: A-3 | (unconfigured) Odd: A-4
+    fn board() -> Board {
+        let states = ["To do", "Empty", "Done"].map(String::from).to_vec();
+        let mut board = Board::new("Demo", states);
+        board.set_rows(vec![
+            row("A-1", "To do"),
+            row("A-2", "To do"),
+            row("A-3", "Done"),
+            row("A-4", "Odd"),
+        ]);
+        board
+    }
+
+    fn press(board: &mut Board, code: KeyCode) -> Action {
+        board.on_key(KeyEvent::from(code))
+    }
+
+    fn screen(board: &Board, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| board.draw(f)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn arrows_move_between_cards_and_skip_empty_columns() {
+        let mut b = board();
+        let mut path = vec![];
+        for code in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Right,
+            KeyCode::Right,
+            KeyCode::Right,
+            KeyCode::Left,
+            KeyCode::Left,
+            KeyCode::Left,
+        ] {
+            press(&mut b, code);
+            path.push(b.selected.clone().unwrap());
+        }
+        assert_eq!(
+            path,
+            ["A-1", "A-2", "A-2", "A-3", "A-4", "A-4", "A-3", "A-1", "A-1"]
+        );
+    }
+
+    #[test]
+    fn key_releases_are_ignored_and_ctrl_c_quits() {
+        let mut b = board();
+        let mut release = KeyEvent::from(KeyCode::Char('q'));
+        release.kind = KeyEventKind::Release;
+        assert_eq!(b.on_key(release), Action::None);
+        assert_eq!(press(&mut b, KeyCode::Char('c')), Action::None);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(b.on_key(ctrl_c), Action::Quit);
+        assert_eq!(press(&mut b, KeyCode::Char('q')), Action::Quit);
+        assert_eq!(press(&mut b, KeyCode::Char('r')), Action::Refresh);
+        let selected = || "A-1".to_owned();
+        assert_eq!(press(&mut b, KeyCode::Char('s')), Action::Start(selected()));
+        assert_eq!(press(&mut b, KeyCode::Char('g')), Action::Focus(selected()));
+        let mut empty = Board::new("Demo", vec![]);
+        assert_eq!(press(&mut empty, KeyCode::Char('s')), Action::None);
+    }
+
+    #[test]
+    fn wide_board_shows_every_column_including_unconfigured_statuses() {
+        let s = screen(&board(), 130, 20);
+        for text in ["To do (2)", "Empty (0)", "Done (1)", "Odd (1)", "no agent"] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(s.contains("> A-1"), "{s}");
+    }
+
+    #[test]
+    fn narrow_board_follows_the_selection() {
+        let mut b = board();
+        let s = screen(&b, 30, 20);
+        assert!(s.contains("To do (2) 1/4") && !s.contains("Done"), "{s}");
+        press(&mut b, KeyCode::Right);
+        let s = screen(&b, 30, 20);
+        assert!(s.contains("Done (1) 3/4") && !s.contains("To do"), "{s}");
+        for size in [(1, 1), (5, 3), (10, 6)] {
+            screen(&b, size.0, size.1); // must not panic
+        }
+    }
+
+    #[test]
+    fn empty_board_explains_how_to_sync() {
+        let mut b = Board::new("Demo", vec!["To do".into()]);
+        for code in [KeyCode::Down, KeyCode::Right, KeyCode::Enter] {
+            press(&mut b, code);
+        }
+        let s = screen(&b, 60, 8);
+        assert!(s.contains("Press r to sync"), "{s}");
+        assert!(s.contains("cached, never synced"), "{s}");
+        b.syncing = true;
+        assert!(screen(&b, 60, 8).contains("Syncing"));
+    }
+
+    #[test]
+    fn details_show_tracker_labels_and_sessions_and_scroll() {
+        let mut b = board();
+        let mut r = with_session(row("A-1", "To do"), SessionStatus::Failed);
+        r.issue.labels = vec!["area:tui".into()];
+        r.issue.url = Some("https://example.test/1".into());
+        b.set_rows(vec![r]);
+        assert!(!screen(&b, 80, 20).contains("area:tui"));
+        press(&mut b, KeyCode::Enter);
+        let s = screen(&b, 80, 20);
+        for text in [
+            "area:tui",
+            "example.test/1",
+            "#7 codex: failed",
+            "Assignee: -",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        for _ in 0..99 {
+            press(&mut b, KeyCode::Down);
+        }
+        assert!(screen(&b, 80, 20).contains("#7 codex"));
+        press(&mut b, KeyCode::Up);
+        press(&mut b, KeyCode::Esc);
+        assert!(screen(&b, 80, 20).contains("To do (1)"));
+    }
+
+    #[test]
+    fn attention_covers_divergence_and_failed_or_waiting_agents() {
+        let mut diverged = row("A-1", "To do");
+        diverged.issue.diverged = true;
+        assert!(needs_attention(&diverged));
+        for (status, expected) in [
+            (SessionStatus::Failed, true),
+            (SessionStatus::Waiting, true),
+            (SessionStatus::Running, false),
+            (SessionStatus::Exited, false),
+        ] {
+            assert_eq!(
+                needs_attention(&with_session(row("A", "x"), status)),
+                expected
+            );
+        }
+        let mut b = board();
+        b.set_rows(vec![diverged]);
+        let s = screen(&b, 60, 12);
+        assert!(s.contains("! A-1") && s.contains("1 need attention"), "{s}");
+    }
+
+    #[test]
+    fn waiting_agents_are_counted_marked_and_visited_in_turn() {
+        let mut b = board();
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-1"));
+        assert!(screen(&b, 130, 20).contains("0 need attention | nothing needs attention"));
+
+        let agents = [
+            ("A-1", Activity::TurnFinished),
+            ("A-2", Activity::NeedsPermission),
+            ("A-3", Activity::Disconnected),
+            ("A-4", Activity::NeedsAttention),
+        ];
+        b.set_agents(Ok(agents.map(|(k, a)| (k.to_owned(), a)).into()));
+        let s = screen(&b, 130, 20);
+        for text in [
+            "3 need attention",
+            "! A-1",
+            "! A-2",
+            "! A-4",
+            "agent turn finished",
+            "agent needs permission",
+            "agent disconnected",
+            "agent needs attention",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("! A-3"), "{s}");
+        for expected in ["A-2", "A-4", "A-1"] {
+            press(&mut b, KeyCode::Char('a'));
+            assert_eq!(b.selected.as_deref(), Some(expected));
+        }
+
+        b.set_agents(Err(anyhow::anyhow!("database is locked")));
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches("agent unknown").count(), 4, "{s}");
+        assert!(s.contains("0 need attention"), "{s}");
+        press(&mut Board::new("Demo", vec![]), KeyCode::Char('a')); // must not panic
+    }
+
+    #[test]
+    fn failed_sync_keeps_cached_rows_and_success_marks_missing_issues() {
+        let mut b = board();
+        press(&mut b, KeyCode::Down);
+        b.finish_sync(Err(anyhow::anyhow!("offline")));
+        let s = screen(&b, 130, 20);
+        assert!(
+            s.contains("cached, synced") && s.contains("sync failed: offline"),
+            "{s}"
+        );
+        assert!(
+            s.contains("> A-2") && !s.contains("not in last sync"),
+            "{s}"
+        );
+
+        let started = Utc::now();
+        let mut gone = row("A-1", "To do");
+        gone.issue.last_synced = Some(started - chrono::Duration::seconds(1));
+        let mut seen = row("A-2", "Done");
+        seen.issue.last_synced = Some(started);
+        b.finish_sync(Ok(Synced {
+            synced_from: Some(started),
+            skipped: 0,
+            rows: vec![gone, seen],
+            released: vec![],
+        }));
+        let s = screen(&b, 130, 20);
+        assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
+        assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
+        assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[test]
+    fn a_narrow_board_is_one_list_that_runs_through_every_status() {
+        let mut b = board();
+        b.narrow = true;
+        b.set_agents(Ok([("A-3".to_owned(), Activity::NeedsPermission)].into()));
+        let s = screen(&b, 48, 16);
+        for text in [
+            "To do (2)",
+            "> A-1 Summary of A-1",
+            "Done (1)",
+            "! A-3 Summary",
+            "agent needs permission",
+            "Odd (1)",
+            "A-4",
+            "q quit",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("Empty") && !s.contains("no agent"), "{s}");
+
+        let mut visit = |code, expected: &[&str]| {
+            for key in expected {
+                press(&mut b, code);
+                assert_eq!(b.selected.as_deref(), Some(*key), "{code:?}");
+            }
+        };
+        visit(KeyCode::Down, &["A-2", "A-3", "A-4", "A-4"]);
+        visit(KeyCode::Up, &["A-3", "A-2", "A-1", "A-1"]);
+        visit(KeyCode::Right, &["A-3", "A-4", "A-4"]);
+        visit(KeyCode::Left, &["A-3", "A-1", "A-1"]);
+        for height in 0..12 {
+            screen(&b, 10, height); // must not panic
+        }
+
+        // Work under way and work to start come first, also when moving.
+        b.first = vec!["Odd".into(), "Done".into()];
+        let s = screen(&b, 48, 16);
+        let at = |text| s.find(text).unwrap();
+        assert!(at("Odd (1)") < at("Done (1)") && at("Done (1)") < at("To do (2)"));
+        b.selected = Some("A-4".into());
+        for expected in ["A-3", "A-1"] {
+            press(&mut b, KeyCode::Down);
+            assert_eq!(b.selected.as_deref(), Some(expected));
+        }
+
+        b.rows[0].issue.summary = "A title too long for one line keeps its ending".into();
+        assert!(screen(&b, 30, 20).contains("ending"));
+    }
+
+    #[test]
+    fn t_switches_the_agent_that_s_starts() {
+        let mut b = board();
+        assert!(!screen(&b, 130, 20).contains("agent:"));
+        press(&mut b, KeyCode::Char('t'));
+        assert!(screen(&b, 130, 20).contains("no agents are configured"));
+
+        b.starters = vec!["claude".into(), "codex".into()];
+        b.starter = Some("claude".into());
+        for expected in ["codex", "claude"] {
+            press(&mut b, KeyCode::Char('t'));
+            assert_eq!(b.starter.as_deref(), Some(expected));
+            assert!(screen(&b, 130, 20).contains(&format!("agent: {expected}")));
+        }
+        // The whole key help fits a standard terminal, also in details.
+        assert!(screen(&b, 80, 20).contains("q quit"));
+        press(&mut b, KeyCode::Enter);
+        assert!(screen(&b, 80, 20).contains("q quit"));
+    }
+
+    #[tokio::test]
+    async fn partial_sync_keeps_cached_rows_until_the_next_complete_sync() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let mut b = board();
+        b.finish_sync(refresh(&config, &db).await);
+        assert_eq!(b.rows.len(), 3);
+
+        let tracker = tmp.path().join("tracker.mjs");
+        std::fs::write(&tracker, "console.log('[{},null]')").unwrap();
+        b.finish_sync(refresh(&config, &db).await);
+        assert_eq!(b.rows.len(), 3);
+        assert_eq!(current_rows(&db, b.synced_from).await.unwrap().len(), 3);
+        let rendered = screen(&b, 80, 20);
+        assert!(rendered.contains("2 skipped"), "{rendered}");
+        assert!(!rendered.contains("not in last sync"), "{rendered}");
+
+        std::fs::write(&tracker, "console.log('[]')").unwrap();
+        b.finish_sync(refresh(&config, &db).await);
+        assert!(b.rows.is_empty());
+        assert!(!screen(&b, 80, 20).contains("skipped"));
+    }
+
+    #[tokio::test]
+    async fn issues_the_tracker_stops_returning_leave_unless_work_remains() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let keys = |rows: &[OverviewRow]| -> Vec<String> {
+            rows.iter().map(|r| r.issue.key.clone()).collect()
+        };
+        let before = refresh(&config, &db).await.unwrap();
+        assert_eq!(before.rows.len(), 3);
+        let mut run = db.insert_run("PROJ-12", "one", "b", "w").await.unwrap();
+
+        std::fs::write(tmp.path().join("tracker.mjs"), "console.log('[]')").unwrap();
+        let after = refresh(&config, &db).await.unwrap();
+        assert_eq!(keys(&after.rows), ["PROJ-12"], "its run is still open");
+        assert_eq!(db.list_issues().await.unwrap().len(), 3, "cache is kept");
+
+        run.state = RunState::Released;
+        db.update_run(&run).await.unwrap();
+        let since = after.synced_from;
+        assert!(current_rows(&db, since).await.unwrap().is_empty());
+        // Until a sync succeeds nothing is known to be gone.
+        assert_eq!(current_rows(&db, None).await.unwrap().len(), 3);
+    }
+
+    #[test]
+    fn unusable_selection_files_are_ignored() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        let file = tmp.child("board.json");
+        assert_eq!(load_saved(file.path()), Saved::default());
+        for bad in ["", "not json", "[]", r#"{"selected":3}"#] {
+            file.write_str(bad).unwrap();
+            assert_eq!(load_saved(file.path()), Saved::default());
+        }
+    }
+
+    /// The real loop against the offline tracker: sync, move, quit, then reopen.
+    #[tokio::test]
+    async fn selection_survives_reopening_the_board() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+
+        let open = async |keys: &[KeyCode]| {
+            let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+            let (tx, rx) = mpsc::unbounded_channel();
+            for &code in keys {
+                tx.send(Event::Key(KeyEvent::from(code))).unwrap();
+            }
+            event_loop(&mut terminal, rx, &config, &db).await.unwrap();
+            terminal.backend().to_string()
+        };
+        let quit = KeyCode::Char('q');
+        open(&[KeyCode::Right, KeyCode::Char('r'), quit]).await;
+        let chosen = load_saved(&saved_file(&config)).selected.unwrap();
+        let reopened = open(&[quit]).await;
+        assert!(reopened.contains(&format!("> {chosen}")), "{reopened}");
+        assert_ne!(chosen, "PROJ-12", "the test must move off the first card");
+    }
+
+    /// A test screen that can be read while the event loop is drawing on it.
+    #[derive(Clone)]
+    struct SharedScreen(Arc<Mutex<TestBackend>>);
+
+    type Drawn<T = ()> = std::result::Result<T, Infallible>;
+
+    impl Backend for SharedScreen {
+        type Error = Infallible;
+        fn draw<'a, I: Iterator<Item = (u16, u16, &'a Cell)>>(&mut self, cells: I) -> Drawn {
+            self.0.lock().unwrap().draw(cells)
+        }
+        fn hide_cursor(&mut self) -> Drawn {
+            self.0.lock().unwrap().hide_cursor()
+        }
+        fn show_cursor(&mut self) -> Drawn {
+            self.0.lock().unwrap().show_cursor()
+        }
+        fn get_cursor_position(&mut self) -> Drawn<Position> {
+            self.0.lock().unwrap().get_cursor_position()
+        }
+        fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Drawn {
+            self.0.lock().unwrap().set_cursor_position(position)
+        }
+        fn clear(&mut self) -> Drawn {
+            self.0.lock().unwrap().clear()
+        }
+        fn clear_region(&mut self, region: ClearType) -> Drawn {
+            self.0.lock().unwrap().clear_region(region)
+        }
+        fn size(&self) -> Drawn<Size> {
+            self.0.lock().unwrap().size()
+        }
+        fn window_size(&mut self) -> Drawn<WindowSize> {
+            self.0.lock().unwrap().window_size()
+        }
+        fn flush(&mut self) -> Drawn {
+            Ok(())
+        }
+    }
+
+    impl SharedScreen {
+        async fn shows(&self, seconds: u64, wanted: &[&str]) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+            loop {
+                let screen = self.0.lock().unwrap().to_string();
+                if wanted.iter().all(|text| screen.contains(text)) {
+                    return;
+                }
+                let late = tokio::time::Instant::now() > deadline;
+                assert!(!late, "expected {wanted:?} on:\n{screen}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// The real loop polling a fake Rex, through every way a report can change.
+    #[tokio::test]
+    async fn agent_states_follow_rex_without_a_sync_or_blocking_input() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        // Process-wide, but no other unit test depends on which Rex it reaches.
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        for key in ["PROJ-12", "PROJ-31", "PROJ-44"] {
+            let mut run = db.insert_run(key, "one", key, key).await.unwrap();
+            run.state = RunState::Active;
+            let pane = json!({"session": "session:1", "block": format!("block:{key}")});
+            run.terminal = Some(pane.to_string());
+            db.update_run(&run).await.unwrap();
+        }
+        let runs = db.open_runs().await.unwrap();
+        let tracker = std::fs::read(tmp.path().join("issues.json")).unwrap();
+        // Written aside, then renamed, so the fake never reads half a file.
+        let report = |fail: &str, panes: &[(&str, Value)]| {
+            let blocks: Vec<Value> = panes
+                .iter()
+                .map(|(key, records)| {
+                    json!({"block_id": format!("block:{key}"), "records": records})
+                })
+                .collect();
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, json!({"blocks": blocks, "fail": fail}).to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let blocked = |at: &str| json!([{"state": "blocked", "kind": "permission", "msg": "SECRET", "updated_at": at}]);
+        let (new, old) = ("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z");
+        let waiting = [
+            ("PROJ-12", blocked(new)),
+            ("PROJ-31", blocked(new)),
+            ("PROJ-44", json!([])), // a harness without status support
+        ];
+        report("", &waiting);
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c: char| {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            tx.send(Event::Key(key)).unwrap();
+        };
+        let script = async {
+            let both = ["2 need attention", "! PROJ-12", "! PROJ-31"];
+            screen.shows(20, &both).await;
+            screen.shows(20, &["agent unknown", "synced"]).await;
+            assert!(!screen.0.lock().unwrap().to_string().contains("SECRET"));
+            // "cached, synced" also matches above, so let the opening sync finish.
+            while screen.0.lock().unwrap().to_string().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // Only polling may pick up what follows: a sync would now fail visibly.
+            std::fs::remove_file(tmp.path().join("tracker.mjs")).unwrap();
+
+            // The next report wins even if it is older, and an unknown one hides nothing.
+            let older = json!([{"state": "working", "updated_at": old}]);
+            let unknown = json!([{"state": "new", "updated_at": new}]);
+            report("", &[("PROJ-12", older), ("PROJ-31", unknown)]);
+            let changed = ["0 need attention", "agent working", "agent unknown"];
+            screen.shows(20, &changed).await;
+            screen.shows(20, &["agent disconnected"]).await; // PROJ-44 lost its pane
+
+            report("all", &waiting);
+            screen.shows(20, &["0 need attention"]).await;
+            let unreachable = || screen.0.lock().unwrap().to_string();
+            while unreachable().matches("agent unknown").count() < 3 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            report("", &waiting);
+            screen.shows(20, &both).await;
+            send('a');
+            screen.shows(5, &["> ! PROJ-31"]).await;
+            send('g');
+            let focused = || {
+                let text = std::fs::read_to_string(tmp.path().join("rex.json")).unwrap();
+                text.contains(r#""focused":"block:PROJ-31""#)
+            };
+            while !focused() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            // Both the poll and the focus are now stuck, and keys still work.
+            report("hang", &waiting);
+            send('g');
+            send('a');
+            screen.shows(5, &["> ! PROJ-12"]).await;
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db);
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("every state should reach the screen")
+            .unwrap();
+
+        assert_eq!(db.open_runs().await.unwrap(), runs);
+        let calls = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
+        for call in calls.lines() {
+            let reads = call.starts_with("whoami") || call.contains(" program_status ");
+            assert!(reads || call.starts_with("focus "), "unexpected: {call}");
+        }
+        let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
+        assert_eq!(after, tracker, "reading states never changes the tracker");
+        assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+    }
+
+    #[tokio::test]
+    async fn background_sync_fills_an_empty_board() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let file = saved_file(&config);
+        let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+        // The first selection is saved once the sync delivers rows; then quit.
+        let quit_after_sync = async {
+            while load_saved(&file).selected.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                .unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db);
+        let both = async { tokio::join!(run, quit_after_sync).0 };
+        tokio::time::timeout(std::time::Duration::from_secs(30), both)
+            .await
+            .expect("sync should populate the board")
+            .unwrap();
+        assert!(terminal.backend().to_string().contains("PROJ-12"));
+    }
+}

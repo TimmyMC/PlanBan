@@ -9,6 +9,10 @@
 #   - migrations/ are versioned SQL, not Rust logic.
 exclude_globs = ["src/schema.rs", "migrations/**"]
 
+# Mutants are only made in crates/core, but the managed start and release tests drive the
+# compiled CLI in crates/cli. Without them, most of start.rs is reported as missed.
+test_workspace = true
+
 # The crates/core e2e test (`full_pipeline`) does real git + temp-SQLite work, so a
 # mutated build's tests run slower than a trivial unit suite. Give the auto-derived
 # per-test timeout headroom so a merely-slower mutant isn't miscounted as a "timeout".

@@ -42,7 +42,7 @@ Never promise interception of every external close action.
 4. Verify the resulting Git state and run the configured checks for that
    revision. Pass actionable failures to the agent within a retry budget.
    Pause on ambiguity, exhaustion or a protected decision.
-5. Find or open one draft PR. Monitor the current head, checks and independent
+5. Find or open one ready-for-review PR. Monitor the current head, checks and independent
    review. A new push invalidates old evidence. GitHub enforces merge rules.
 6. Verify merge or explicit abandonment, then reconcile cleanup automatically.
    Distinguish work delivered through squash merge from subsequent local commits.
@@ -79,8 +79,11 @@ Real Codex and Claude panes on Windows natively report tool permission requests,
 workspace trust prompts and finished turns, without an adapter. A missing
 block never redirected focus. Both harnesses also exit 0 when quit after a
 cancelled request, so exit status alone never proves success.
-The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195)
-still requires every check on Apple Silicon macOS before a frontend cutover.
+The [transport spike (#195)](https://github.com/TimmyMC/PlanBan/issues/195) is
+complete on Windows. The [Apple Silicon macOS checks (#213)](https://github.com/TimmyMC/PlanBan/issues/213)
+are shelved until a Mac is available. They do not block the board but are required before a
+frontend cutover. The desktop app is paused, not removed
+([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
 
 See the [phone viewport](viewport.md) for the size to design the board for.
 See the [Rex probe matrix](probe.md) for reproduction steps and outstanding

@@ -10,6 +10,9 @@ Read [the Clabby Constitution](docs/CONSTITUTION.md) before making changes. Keep
 - `src-tauri/` contains the desktop shell and app icons in `icons/`. It builds separately from the root Cargo workspace.
 - `docs/examples/` provides sample projects for local development.
 
+The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
+Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
+
 ## Agent skills
 
 ### Issue tracker
@@ -23,7 +26,8 @@ worktree cleanup, follow [the execution procedure](docs/agent-pipeline.md#execut
 ### Triage labels
 
 Use [Clabby's role mapping](docs/agents/triage-labels.md). A complete brief can reach
-`status:refined` only after validation. Only a human authorizes new work with `status:ready`.
+`status:refined` only after validation. Only a human authorizes new work, with `status:ready`
+or an admin's 🚀 on a refined issue. Never add either yourself.
 
 ### Domain docs
 

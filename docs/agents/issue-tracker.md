@@ -24,8 +24,9 @@ stop after presenting the draft. Never post comments or edit labels in draft mod
 
 Use the approved non-owner identity and explicit target repository. Never
 give an agent owner credentials. If unavailable, hand the drafts to the operator.
-Opening issues can trigger automation. Use `roadmap` for a tracking-only
-parent. Publish approved work items in dependency order, starting with
+Opening issues can trigger automation. Use `roadmap` without a status for a
+tracking-only parent or a shelved issue. To return a shelved issue, replace
+`roadmap` with `status:unrefined`. Publish approved work items in dependency order, starting with
 `status:unrefined`. Do not send a second refiner if automation has claimed
 the issue. Re-read state and labels before editing. Stop on concurrent changes.
 
@@ -34,7 +35,8 @@ ordering. Check `gh issue create --help` for `--parent` and `--blocked-by`.
 Where unavailable, include `Part of #N` and `Blocked by: #N` in the body.
 Verify links after publishing. Before recommending human approval, check
 both native blockers and text references. Treat unknown or open dependencies
-as unresolved. The local selector does not enforce these edges.
+as unresolved. The local selector
+(`scripts/pick-ready-issue.mjs`) skips such issues.
 
 ## Implementation and review
 

@@ -10,6 +10,9 @@ explicitly **not** an autonomous agent runner: it enforces the workflow; the hum
 decides. Read [`CONSTITUTION.md`](docs/CONSTITUTION.md) first — its articles
 govern every change. If a change violates an article, the change is wrong.
 
+The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
+Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
+
 ## Agent skills
 
 ### Issue tracker
@@ -23,7 +26,8 @@ worktree cleanup, follow [the execution procedure](docs/agent-pipeline.md#execut
 ### Triage labels
 
 Use [Clabby's role mapping](docs/agents/triage-labels.md). A complete brief can reach
-`status:refined` only after validation. Only a human authorizes new work with `status:ready`.
+`status:refined` only after validation. Only a human authorizes new work, with `status:ready`
+or an admin's 🚀 on a refined issue. Never add either yourself.
 
 ### Domain docs
 
@@ -68,7 +72,7 @@ directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:
 [`docs/trunk-based-development.md`](docs/trunk-based-development.md) and the broader plan in
 [`docs/quality-roadmap.md`](docs/quality-roadmap.md).
 
-**Tiered agent pipeline (opt-in).** An issue can flow refine → implement → review → merge
+**Agent pipeline (opt-in).** An issue can flow refine → implement → review → merge
 through escalating model tiers, each PR reviewed by a strictly higher tier, with humans at the
 decisions that matter: the refiner only ever proposes (`status:refined`) — a human applies
 `status:ready` to authorize implementation — plus clarification, gate-approval, and
