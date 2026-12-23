@@ -54,7 +54,10 @@ function normalize(issue) {
   for (const blocker of issue.blockedBy.nodes) {
     if (blocker.state === "CLOSED") continue;
     if (blocker.state !== "OPEN" || !blocker.url) throw new Error(`Unknown blocker on ${key}`);
-    labels.push(`clabby:blocked-by:${blocker.url}`);
+    const ref = blocker.url
+      .replace("https://github.com/TimmyMC/PlanBan/issues/", "GH-")
+      .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
+    labels.push(`blocked by ${ref}`);
   }
   return [{
     key,
