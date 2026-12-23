@@ -1,9 +1,12 @@
 //! PROTOTYPE, throwaway. Question: how should the board look and work on a phone?
 //! Inbox won. Tabs, Deck and Preview were dropped; see the earlier commits.
-//! Sample data; every action is a stub.
+//! Real issue text with invented status, agents and git. Only the Issue button is real.
 //! Run: cargo run -p clabby --example board_phone_prototype
 //! Still frame: ... -- shot WIDTH HEIGHT [KEYS]   (KEYS: u d l r e(nter) b(ack))
+use std::collections::HashMap;
 use std::io::Write;
+use std::sync::{mpsc, LazyLock};
+use std::time::Duration;
 
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{
@@ -39,68 +42,73 @@ const fn it(
 const ITEMS: &[Item] = &[
     it(
         "GH-88",
-        "Cover managed session failure and event order",
+        "Test overview::build() in isolation (drives `clabby status`, currently no unit test)",
         "in-progress",
         Some(("claude", "needs permission")),
     ),
     it(
         "GH-199",
-        "Show agent attention on the board and jump to the pane that needs it",
+        "Surface agent attention without guessing",
         "in-progress",
         Some(("codex", "turn finished")),
     ),
     it(
         "GH-91",
-        "Report missing worktrees as unavailable in the overview",
+        "Add sync resilience edge-case tests (empty tracker response, per-item parse failure)",
         "in-progress",
         Some(("claude", "working")),
     ),
     it(
         "GH-89",
-        "Log malformed tracker items and continue reconciliation",
+        "Unit-test session.rs streaming/lifecycle (log capture, exit-status mapping)",
         "in-progress",
         Some(("codex", "working")),
     ),
     it(
         "GH-200",
-        "Resume a verified workflow after an interrupted run",
+        "Resume a verified workflow after interruption",
         "ready",
         None,
     ),
     it(
         "GH-202",
-        "Reconcile mandatory cleanup after a merge or an explicit abandonment",
+        "Reconcile mandatory cleanup on every exit path",
         "ready",
         None,
     ),
     it(
         "GH-27",
-        "Run the terminal UI and the engine from one binary",
+        "Run the terminal UI and engine tests on macOS in CI",
         "unrefined",
         None,
     ),
     it(
         "GH-213",
-        "Run the Rex probe checks on Apple Silicon macOS",
+        "Verify the Rex transport checks on Apple Silicon macOS",
         "blocked",
         None,
     ),
     it(
         "GH-232",
-        "Pause the desktop app until the terminal board is settled",
+        "Decide the future of the desktop app",
         "deferred",
         None,
     ),
-    it("GH-106", "Quality roadmap", "unrefined", None),
+    it(
+        "GH-106",
+        "Adopt GitHub merge queue to end the O(N^2) rebase cascade",
+        "unrefined",
+        None,
+    ),
     it(
         "GH-201",
-        "Limit retries when a configured check keeps failing",
+        "Show PR progress on the board",
         "needs-decision",
         None,
     ),
     it(
         "GH-198",
-        "Start an issue from the board in its own worktree",
+        "Start one real issue in a managed worktree",
         "refined",
         None,
     ),
@@ -131,7 +139,9 @@ enum Cmd {
 
 struct App {
     sel: usize,
-    page: Option<usize>, // focused action on the issue page
+    page: Option<usize>, // focused button on the issue page
+    scroll: u16,
+    links: mpsc::Sender<String>,
     starter: &'static str,
     note: Option<String>,
     hits: Vec<(Rect, Cmd)>,
@@ -162,23 +172,112 @@ fn clip(text: &str, width: usize) -> String {
         + "…"
 }
 
+#[derive(serde::Deserialize)]
+struct Info {
+    url: String,
+    body: String,
+    labels: String,
+}
+static INFO: LazyLock<HashMap<String, Info>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("board_phone_prototype.json")).unwrap());
+
 /// Git status of the worktree, if there is one, and the labels.
 fn facts(i: &Item) -> (Option<&'static str>, &'static str) {
-    match i.key {
-        "GH-88" => (Some("+2 ahead, dirty"), "area:engine, priority:high"),
-        "GH-199" => (Some("+3 ahead"), "area:tui, priority:high"),
-        "GH-91" => (Some("dirty"), "area:engine, type:feature"),
-        "GH-89" => (Some("clean"), "area:engine, type:tech-debt"),
-        "GH-200" | "GH-202" => (None, "area:engine, type:feature"),
-        _ => (None, "area:tui, roadmap"),
+    let git = match i.key {
+        "GH-88" => Some("+2 ahead, dirty"),
+        "GH-199" => Some("+3 ahead"),
+        "GH-91" => Some("dirty"),
+        "GH-89" => Some("clean"),
+        _ => None,
+    };
+    (git, &INFO[i.key].labels)
+}
+
+/// Inline Markdown as plain text: links keep their label, emphasis and code lose their marks.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open..].find("](").and_then(|m| {
+            let end = rest[open + m..].find(')')?;
+            Some((&rest[open + 1..open + m], open + m + end + 1))
+        });
+        let Some((label, end)) = link else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(label);
+        rest = &rest[end..];
     }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "")
+}
+
+/// Enough Markdown for an issue: headings, lists, checkboxes and rewrapped paragraphs.
+fn markdown(body: &str, width: usize) -> Vec<Line<'static>> {
+    // Join hard-wrapped lines first: (first prefix, later prefix, text, heading).
+    let mut blocks: Vec<(String, String, String, bool)> = vec![];
+    let mut open = false;
+    for line in body.lines() {
+        let t = line.trim();
+        let pad = " ".repeat((line.len() - line.trim_start().len()).min(4) / 2 * 2);
+        if t.is_empty() {
+            open = false;
+        } else if t.starts_with('#') {
+            blocks.push((
+                String::new(),
+                String::new(),
+                t.trim_matches(['#', ' ']).into(),
+                true,
+            ));
+            open = false;
+        } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            let item = item.trim_start();
+            let (mark, item) = match (item.strip_prefix("[ ] "), item.strip_prefix("[x] ")) {
+                (Some(i), _) => ("☐ ", i),
+                (_, Some(i)) => ("☑ ", i),
+                _ => ("• ", item),
+            };
+            blocks.push((
+                format!("{pad}{mark}"),
+                format!("{pad}  "),
+                item.into(),
+                false,
+            ));
+            open = true;
+        } else if open {
+            let text = &mut blocks.last_mut().unwrap().2;
+            text.push(' ');
+            text.push_str(t);
+        } else {
+            blocks.push((String::new(), String::new(), t.into(), false));
+            open = true;
+        }
+    }
+    let mut lines = vec![];
+    let mut was_item = false;
+    for (first, later, text, heading) in blocks {
+        let item = !first.is_empty();
+        if !(item && was_item) && !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        was_item = item;
+        for (n, l) in wrap(&plain(&text), width - later.len())
+            .into_iter()
+            .enumerate()
+        {
+            let l = Line::from(format!("{}{l}", if n == 0 { &first } else { &later }));
+            lines.push(if heading { l.bold() } else { l });
+        }
+    }
+    lines
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(links: mpsc::Sender<String>) -> Self {
         App {
             sel: 0,
             page: None,
+            scroll: 0,
+            links,
             starter: "codex",
             note: None,
             hits: vec![],
@@ -196,9 +295,9 @@ impl App {
                 "codex"
             };
             a.push((format!("Start {}", self.starter), Cmd::Start));
-            a.push((format!("Use {other} instead"), Cmd::Agent));
+            a.push((format!("Use {other}"), Cmd::Agent));
         }
-        a.push(("Open on web".into(), Cmd::Web));
+        a.push(("Issue ↗".into(), Cmd::Web));
         a
     }
     fn members(g: usize) -> Vec<usize> {
@@ -211,14 +310,21 @@ impl App {
         let at = pool.iter().position(|&i| i == self.sel).unwrap_or(0) as i32;
         self.sel = pool[(at + by).clamp(0, pool.len() as i32 - 1) as usize];
     }
+    fn open(&mut self) {
+        self.page = Some(0);
+        self.scroll = 0;
+    }
     fn run(&mut self, c: Cmd) {
         let k = ITEMS[self.sel].key;
         self.note = None;
         match c {
-            Cmd::Select(i) if self.sel == i => self.page = Some(0),
+            Cmd::Select(i) if self.sel == i => self.open(),
             Cmd::Select(i) => self.sel = i,
-            Cmd::Open => self.page = Some(0),
+            Cmd::Open => self.open(),
             Cmd::Back => self.page = None,
+            Cmd::Step(n) if self.page.is_some() => {
+                self.scroll = self.scroll.saturating_add_signed(n as i16);
+            }
             Cmd::Step(n) => self.step(n),
             Cmd::Agent => {
                 self.starter = if self.starter == "codex" {
@@ -231,7 +337,22 @@ impl App {
             Cmd::Start => {
                 self.note = Some(format!("Prototype: would start {} on {k}", self.starter))
             }
-            Cmd::Web => self.note = Some(format!("Prototype: would open {k} on this phone")),
+            Cmd::Web => {
+                self.note = Some(format!("Opening {k}…"));
+                let links = self.links.clone();
+                let url = INFO[k].url.clone();
+                // Rex opens it on the device that shows this pane.
+                std::thread::spawn(move || {
+                    let out = std::process::Command::new("rex")
+                        .args(["open", &url])
+                        .output();
+                    let _ = links.send(match out {
+                        Ok(o) if o.status.success() => format!("Opened {k}"),
+                        Ok(o) => String::from_utf8_lossy(&o.stderr).trim().replace('\n', " "),
+                        Err(e) => format!("rex open failed: {e}"),
+                    });
+                });
+            }
         }
     }
     /// True to quit.
@@ -242,10 +363,13 @@ impl App {
             (KeyCode::Char('g'), _) if self.actions()[0].1 == Cmd::Go => self.run(Cmd::Go),
             (KeyCode::Char('s'), None) => self.run(Cmd::Open),
             (KeyCode::Char('t'), _) => self.run(Cmd::Agent),
-            (KeyCode::Up, Some(p)) => self.page = Some(p.saturating_sub(1)),
-            (KeyCode::Down, Some(p)) => self.page = Some((p + 1).min(n - 1)),
+            (KeyCode::Up, Some(_)) => self.run(Cmd::Step(-1)),
+            (KeyCode::Down, Some(_)) => self.run(Cmd::Step(1)),
+            // Right never acts: a held knob repeats, and could start an agent.
+            (KeyCode::Right, Some(p)) => self.page = Some((p + 1) % n),
+            (KeyCode::Char('o'), _) => self.run(Cmd::Web),
             (KeyCode::Left | KeyCode::Esc | KeyCode::Backspace, Some(_)) => self.run(Cmd::Back),
-            (KeyCode::Enter | KeyCode::Right, Some(p)) => {
+            (KeyCode::Enter, Some(p)) => {
                 let c = self.actions()[p].1;
                 self.run(c)
             }
@@ -261,7 +385,7 @@ impl App {
         self.hits.clear();
         let tall = f.area().height >= 40;
         let foot = match self.page {
-            Some(_) => self.actions().len() as u16 * if tall { 3 } else { 1 } + 2,
+            Some(_) => 4,
             None if tall => 6,
             None => 3,
         };
@@ -273,7 +397,7 @@ impl App {
         .areas(f.area());
         self.header(f, head);
         if self.page.is_some() {
-            self.issue(f, body, foot, tall);
+            self.issue(f, body, foot);
         } else {
             self.list(f, body);
             self.bar(f, foot, tall);
@@ -419,39 +543,53 @@ impl App {
             self.button(f, cells[n], &label, n == 0, c);
         }
     }
-    fn issue(&mut self, f: &mut Frame, body: Rect, foot: Rect, tall: bool) {
+    fn issue(&mut self, f: &mut Frame, body: Rect, foot: Rect) {
         let i = &ITEMS[self.sel];
-        let mut lines = vec![Line::from(i.key).bold().fg(Color::Blue)];
-        lines.extend(
-            wrap(i.title, body.width.into())
-                .into_iter()
-                .map(|l| Line::from(l).bold()),
-        );
+        let w = usize::from(body.width);
+        let mut lines = vec![Line::from(i.key).bold().fg(COLORS[group(i)])];
+        lines.extend(wrap(i.title, w).into_iter().map(|l| Line::from(l).bold()));
         lines.push(Line::default());
-        lines.push(Line::from(format!("Status  {}", i.status)));
-        if let Some((a, s)) = i.agent {
-            lines.push(Line::from(format!("Agent   {a} {s}")));
-            lines.push(Line::from(format!("Git     {}", facts(i).0.unwrap_or("-"))));
+        let (git, labels) = facts(i);
+        let agent = i.agent.map(|(a, s)| format!("{a} {s}"));
+        for (name, value) in [
+            ("Status", Some(i.status)),
+            ("Agent", agent.as_deref()),
+            ("Git", git),
+            ("Labels", Some(labels)),
+        ] {
+            for (n, l) in wrap(value.unwrap_or_default(), w - 8)
+                .into_iter()
+                .enumerate()
+            {
+                if value.is_some() {
+                    let name = if n == 0 { name } else { "" };
+                    lines.push(vec![format!("{name:<8}").dim(), l.into()].into());
+                }
+            }
         }
-        lines.push(Line::from(format!("Labels  {}", facts(i).1)));
-        f.render_widget(Paragraph::new(lines), body);
-        let focus = self.page.unwrap_or(0);
-        let h = if tall { 3 } else { 1 };
-        for (n, (label, c)) in self.actions().into_iter().enumerate() {
-            let r = Rect {
-                y: foot.y + n as u16 * h,
-                height: h,
-                ..foot
-            };
-            self.button(f, r, &label, n == focus, c);
-        }
-        let last = Rect {
-            y: foot.bottom() - 1,
-            height: 1,
+        lines.push(Line::default());
+        lines.extend(markdown(&INFO[i.key].body, w));
+        let below = (lines.len() as u16).saturating_sub(body.height);
+        self.scroll = self.scroll.min(below);
+        f.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)), body);
+        let more = if self.scroll < below {
+            " more ↓ "
+        } else {
+            ""
+        };
+        let rule = "─".repeat(w - more.chars().count());
+        f.render_widget(Line::from(format!("{rule}{more}")).dim(), foot);
+        let row = Rect {
+            y: foot.y + 1,
+            height: 3,
             ..foot
         };
-        f.render_widget(Line::from("‹ Back (←)"), last);
-        self.hits.push((last, Cmd::Back));
+        let actions = self.actions();
+        let cells = Layout::horizontal(vec![Constraint::Fill(1); actions.len() + 1]).split(row);
+        self.button(f, cells[0], "‹ Back", false, Cmd::Back);
+        for (n, (label, c)) in actions.into_iter().enumerate() {
+            self.button(f, cells[n + 1], &label, self.page == Some(n), c);
+        }
     }
 }
 
@@ -459,7 +597,8 @@ fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "shot") {
         let n = |i: usize| args[i].parse::<u16>().unwrap();
-        let mut app = App::new();
+        let (links, _) = mpsc::channel();
+        let mut app = App::new(links);
         let mut t = Terminal::new(TestBackend::new(n(1), n(2))).unwrap();
         for c in args.get(3).map_or("", |s| s).chars() {
             app.key(match c {
@@ -478,9 +617,17 @@ fn main() -> std::io::Result<()> {
     let mut log = std::fs::File::create(std::env::temp_dir().join("board-phone-prototype.log"))?;
     let mut term = ratatui::try_init()?;
     execute!(std::io::stdout(), EnableMouseCapture)?;
-    let mut app = App::new();
+    let (links, opened) = mpsc::channel();
+    let mut app = App::new(links);
     loop {
         term.draw(|f| app.draw(f))?;
+        if let Ok(note) = opened.try_recv() {
+            app.note = Some(note);
+            continue;
+        }
+        if !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
         let e = event::read()?;
         if !matches!(&e, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
             writeln!(log, "{e:?}")?;
