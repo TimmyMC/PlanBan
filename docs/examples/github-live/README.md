@@ -66,8 +66,29 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 | `disconnected` | The pane is no longer open |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
-`turn finished` and the two `needs` states mark the card with `!` and count toward the total in the
+`turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
+
+### Pull requests
+
+Below the agent state, the board shows how far the issue's newest pull request has come. It
+looks when it opens, after each sync and every minute. It only reads from GitHub.
+
+| Text | Meaning | `!` |
+| --- | --- | --- |
+| `#231 merged` | | |
+| `#231 closed without merging` | | yes |
+| `#231 changes requested` | A reviewer wants changes | yes |
+| `#231 has conflicts` | It conflicts with trunk | yes |
+| `#231 failed: Lint & test` | These checks failed | yes |
+| `#231 checks running` | | |
+| `#231 waiting for review` | GitHub does not count the current commit as approved, even if a review job passed | |
+| `#231 behind trunk` | Approved, but trunk has newer commits | |
+| `#231 approved` | Approved and up to date | |
+| `PR state unknown` | `review.mjs` failed or took longer than 30 seconds | |
+
+The first line that applies is shown. Pull requests from forks are ignored. An issue without a
+pull request has no such line.
 
 ### On a phone
 

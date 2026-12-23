@@ -8,12 +8,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
-use crate::Result;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stream {
@@ -41,6 +42,16 @@ pub struct CommandOutput {
     pub status: i32,
     pub stdout: String,
     pub stderr: String,
+}
+
+impl From<std::process::Output> for CommandOutput {
+    fn from(out: std::process::Output) -> Self {
+        CommandOutput {
+            status: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
 }
 
 impl CommandOutput {
@@ -78,6 +89,51 @@ pub fn shell(cmd_line: &str) -> Command {
 
 /// Run a command to completion, capturing all output.
 pub async fn run_capture(cmd_line: &str, cwd: Option<&Path>) -> Result<CommandOutput> {
+    Ok(capturing(cmd_line, cwd).output().await?.into())
+}
+
+/// Like [`run_capture`], but the command is stopped, with every program it started, if
+/// it takes longer than `limit`, which is an error, or if the caller stops waiting.
+/// Only for commands that are safe to stop halfway.
+pub async fn run_capture_within(
+    cmd_line: &str,
+    cwd: Option<&Path>,
+    limit: Duration,
+) -> Result<CommandOutput> {
+    let child = capturing(cmd_line, cwd).kill_on_drop(true).spawn()?;
+    let pid = child.id();
+    let output = std::pin::pin!(child.wait_with_output());
+    // Declared after the child, so it is dropped before it.
+    let mut tree = KillTree(pid);
+    match tokio::time::timeout(limit, output).await {
+        Ok(out) => {
+            tree.0 = None;
+            Ok(out?.into())
+        }
+        Err(_) => Err(Error::command(format!(
+            "no answer within {} seconds",
+            limit.as_secs()
+        ))),
+    }
+}
+
+/// Killing the shell leaves the program it started running on Windows, where that
+/// program would also keep this process from exiting. Elsewhere the shell replaces
+/// itself with a single command.
+struct KillTree(Option<u32>);
+
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.filter(|_| cfg!(windows)) else {
+            return;
+        };
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+    }
+}
+
+fn capturing(cmd_line: &str, cwd: Option<&Path>) -> Command {
     let mut cmd = shell(cmd_line);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -85,12 +141,7 @@ pub async fn run_capture(cmd_line: &str, cwd: Option<&Path>) -> Result<CommandOu
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
-    let out = cmd.output().await?;
-    Ok(CommandOutput {
-        status: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    cmd
 }
 
 /// A spawned, streaming child process. Caller owns the `child` handle (to await
@@ -189,6 +240,27 @@ mod tests {
         let out = run_capture("exit 3", None).await.unwrap();
         assert_eq!(out.status, 3);
         assert!(!out.success());
+    }
+
+    #[tokio::test]
+    async fn a_slow_command_is_stopped_with_everything_it_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "const { writeFileSync } = require('fs');
+            writeFileSync('started', '');
+            setTimeout(() => writeFileSync('late', ''), 5000);";
+        std::fs::write(tmp.path().join("slow.js"), script).unwrap();
+        let slow = |limit| {
+            let limit = Duration::from_secs(limit);
+            run_capture_within("node slow.js", Some(tmp.path()), limit)
+        };
+        // One reaches its limit and the other is abandoned.
+        let abandoned = tokio::time::timeout(Duration::from_secs(3), slow(60));
+        let (late, abandoned) = tokio::join!(slow(3), abandoned);
+        assert!(late.unwrap_err().to_string().contains("3 seconds"));
+        assert!(abandoned.is_err());
+        assert!(tmp.path().join("started").exists());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!tmp.path().join("late").exists(), "it kept running");
     }
 
     // Regression: a quoted argument containing a space (e.g. a status like

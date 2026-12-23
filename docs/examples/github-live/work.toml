@@ -27,6 +27,7 @@ base = "origin/trunk"
 branch = "clabby/{{ key }}"
 agent = "claude"
 delivered = "node delivered.mjs {{ head }}"
+review = "node review.mjs {{ branch }}"
 disposable = ["target/", "node_modules/", "dist/"]
 
 # Edit the prompts or add an agent here. Permission prompts stay with the operator.

@@ -379,6 +379,17 @@ impl Board {
                     });
                 }
                 lines.push((first.into(), Some(key)));
+                if let Some(review) = self.reviews.get(key).filter(|_| !brief) {
+                    for text in pack(&review.text, " ", width.saturating_sub(2)) {
+                        let text = Span::from(text);
+                        let text = if review.attention {
+                            text.fg(color)
+                        } else {
+                            text.dim()
+                        };
+                        lines.push((vec![edge(), text].into(), Some(key)));
+                    }
+                }
                 if !brief {
                     for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
                         lines.push((vec![edge(), text.into()].into(), Some(key)));
