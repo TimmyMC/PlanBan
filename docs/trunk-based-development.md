@@ -57,7 +57,7 @@ job is what gates that crate so it can't silently stop compiling.
 If a PR deliberately changes the test/gate surface, `Gate integrity` stays red until an
 **owner approves the PR with a review** — an identity-bound signal (not a label an agent
 could self-apply). The approval re-runs CI and clears the gate; see the "Gate guard"
-section of [`CLAUDE.md`](../CLAUDE.md).
+section of [`AGENTS.md`](../AGENTS.md).
 
 The coverage bar is **80% line coverage**, measured across the workspace by
 `cargo-llvm-cov`. Measured coverage is ~82%; the 80% floor leaves a small buffer

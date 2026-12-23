@@ -70,7 +70,7 @@ warnings-as-errors or frozen-lockfile enforcement, editing the gate machinery it
 removing a use-case row. The fix is to make the code pass, not to remove the check. A
 *deliberate* gate change is a human decision: an **owner approves the PR with a review**
 (identity-bound — not a label an agent could self-apply). See the "Gate guard" section of
-[`CLAUDE.md`](../CLAUDE.md) for the full rule set and the local run
+[`AGENTS.md`](../AGENTS.md) for the full rule set and the local run
 (`scripts/gate-guard.sh origin/trunk`).
 
 ## The one honest residual

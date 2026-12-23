@@ -10,7 +10,7 @@ cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
 
-`board` is the keyboard view. It syncs when opened and on `r`.
+`board` is the keyboard view. It syncs when opened and on `r`, then every five minutes while it is open.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
@@ -18,8 +18,9 @@ items without a workflow status. It keeps issues that also have a
 when a work item has no status. Multiple status labels fail the fetch.
 
 Run `node docs/examples/github-live/fetch.mjs` to see the full JSON, including
-titles, URLs and labels. The helper adds `clabby:blocked-by:<URL>` to the
-local label list for each open native blocker. That metadata is informational.
+titles, URLs and labels. The helper adds `blocked by GH-<number>` to the
+local label list for each open native blocker, or `blocked by owner/repo#<number>`
+for one in another repository. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
 The `status` table shows only keys and status from this data. Open an issue's
 details in `board` to see its title, URL and labels.
