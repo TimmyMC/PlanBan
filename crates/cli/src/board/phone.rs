@@ -373,7 +373,7 @@ impl Board {
             .saturating_sub(height)
             .min(selected.start);
         let mut hits = vec![];
-        for (y, (line, key)) in (area.top()..).zip(lines.into_iter().skip(top).take(height)) {
+        for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
             let row = Rect {
                 y,
                 height: 1,
