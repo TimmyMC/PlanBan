@@ -22,6 +22,18 @@ are unmeasured.
 - **The size changes while the board runs.** Keep the selection visible when
   the keyboard opens and takes almost half of the rows.
 
+## Light and dark
+
+The phone switches between light and dark by itself, so the TUI must look good and
+stay readable in both. Check every change to it in both themes.
+
+- **Use the terminal's own colors** for text, background and accents. Never assume a
+  white or black background.
+- **Label chips always have black text**, whatever the theme.
+- **Set the background of a cell whose text has a fixed color.** Rex on the phone changes text
+  that contrasts poorly with its cell. White text on an image, without a cell background,
+  turned gray.
+
 ## Touch and links
 
 Confirmed on the phone with a prototype on the `claude/board-phone-prototype` branch:
