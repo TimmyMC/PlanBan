@@ -13,6 +13,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 use ratatui::Frame;
 
+mod chips;
+
+use chips::Chips;
+pub(super) use chips::{remove_picture, Picture};
+
 use super::{pack, Action, Activity, Board, OverviewRow, NO_AGENT};
 use crate::render::git_cell;
 
@@ -32,6 +37,15 @@ pub(super) enum Target {
 }
 
 pub(super) type Hits = Vec<(Rect, Target)>;
+
+/// What was drawn, besides the cells.
+#[derive(Default)]
+pub(super) struct Drawn {
+    pub(super) hits: Hits,
+    /// The labels, where the terminal can show pictures.
+    pub(super) chips: Option<Picture>,
+}
+
 type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,7 +210,7 @@ impl Board {
         Action::None
     }
 
-    pub(super) fn draw_phone(&self, frame: &mut Frame) -> Hits {
+    pub(super) fn draw_phone(&self, frame: &mut Frame) -> Drawn {
         let area = frame.area();
         let width = usize::from(area.width);
         let message = self.error.as_ref().or(self.notice.as_ref());
@@ -205,12 +219,12 @@ impl Board {
         let header = 1 + message.len().clamp(1, 4) as u16;
         let tall = area.height >= 40;
         let chips = match self.selected_row() {
-            Some(row) if tall => chips(row, width, 2),
-            _ => vec![],
+            Some(row) if tall => Some(Chips::new(row, width, 2)),
+            _ => None,
         };
         let button = if area.height >= 20 { 3 } else { 1 };
         // A rule and the facts. Tall buttons start half a row down, which is their margin.
-        let facts = if tall { 1 + chips.len() as u16 } else { 1 };
+        let facts = 1 + chips.as_ref().map_or(0, Chips::rows);
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
         let [header, list, bar] = Layout::vertical([
@@ -234,7 +248,7 @@ impl Board {
 
         let mut hits = self.draw_groups(frame, list);
         let Some(row) = self.selected_row() else {
-            return hits;
+            return Drawn { hits, chips: None };
         };
         let title = format!("─ {} {} ", row.issue.key, row.issue.local_status);
         let rule = "─".repeat(width.saturating_sub(title.chars().count()));
@@ -243,15 +257,27 @@ impl Board {
             Some(_) => git_cell(&row.git),
             None => "no worktree".to_owned(),
         };
-        if tall {
-            lines.push(git.into());
-            lines.extend(chips);
-        } else {
-            let mut line = Line::from(git + "  ");
-            let left = width.saturating_sub(line.width());
-            line.spans.extend(self::chips(row, left, 1).remove(0).spans);
-            lines.push(line);
+        // On a tall screen the chips have their own rows, else they follow the git status.
+        let (mut line, chips, at) = match chips {
+            Some(chips) => (Line::from(git), chips, (0, 2)),
+            None => {
+                let line = Line::from(git + "  ");
+                let left = line.width().min(width);
+                (line, Chips::new(row, width - left, 1), (left as u16, 1))
+            }
+        };
+        let picture = self.cell.and_then(|cell| {
+            let chips = chips.clone();
+            chips.picture(bar.x + at.0, bar.y + at.1, cell)
+        });
+        // Never draw outside a screen too small for all of this.
+        let picture = picture.filter(|p| area.intersection(p.area) == p.area);
+        let mut chips = chips.lines(picture.is_some());
+        if !tall {
+            line.spans.append(&mut chips.remove(0).spans);
         }
+        lines.push(line);
+        lines.extend(chips);
         frame.render_widget(Paragraph::new(lines), bar);
 
         let row = Rect {
@@ -287,7 +313,10 @@ impl Board {
             frame.render_widget(text, cells[n]);
             hits.push((cells[n], Target::Button(n)));
         }
-        hits
+        Drawn {
+            hits,
+            chips: picture,
+        }
     }
 
     fn counts(&self) -> Line<'static> {
@@ -442,44 +471,7 @@ fn clip(text: &str, width: usize) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// Labels as colored chips on at most `rows` lines, then a count of those left out.
-fn chips(row: &OverviewRow, width: usize, rows: usize) -> Vec<Line<'static>> {
-    let labels = &row.issue.labels;
-    let mut lines = vec![Line::default()];
-    for (n, name) in labels.iter().enumerate() {
-        let left = labels.len() - n;
-        let text = clip(name, 30);
-        let needed = text.chars().count() + 2;
-        // The last line keeps room for the count, unless this label is the last.
-        let room = |last_line: bool| {
-            let count = if last_line && left > 1 { 5 } else { 0 };
-            width.saturating_sub(count)
-        };
-        let line = lines.last().map_or(0, Line::width);
-        if line + needed > room(lines.len() == rows) {
-            if lines.len() == rows || needed > room(lines.len() + 1 == rows) {
-                lines[..].last_mut().into_iter().for_each(|l| {
-                    l.push_span(format!("+{left}").dim());
-                });
-                break;
-            }
-            lines.push(Line::default());
-        }
-        let hex = row.issue.label_colors.get(name);
-        let hex = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok());
-        let [_, r, g, b] = hex.unwrap_or(0xed_ed_ed).to_be_bytes();
-        let color = Color::Rgb(r, g, b);
-        // GitHub's threshold for black or white text on a label.
-        let light = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-        let ink = if light > 0.453 * 255.0 { 0 } else { 255 };
-        let text = Span::styled(text, Style::new().bg(color).fg(Color::Rgb(ink, ink, ink)));
-        let spans = ["\u{e0b6}".fg(color), text, "\u{e0b4}".fg(color), " ".into()];
-        if let Some(line) = lines.last_mut() {
-            line.spans.extend(spans);
-        }
-    }
-    lines
-}
-
+#[cfg(test)]
+mod snapshots;
 #[cfg(test)]
 mod tests;
