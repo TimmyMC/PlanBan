@@ -41,6 +41,7 @@ fn github_fetch_reports_only_open_blockers_without_changing_status() {
     let mut row = issue(118, &["status:needs-decision", "area:desktop"]);
     row["blockedBy"]["nodes"] = json!([
         {"state":"OPEN","url":"https://github.com/TimmyMC/PlanBan/issues/83"},
+        {"state":"OPEN","url":"https://github.com/other/repo/issues/4"},
         {"state":"CLOSED","url":"https://github.com/TimmyMC/PlanBan/issues/81"}
     ]);
     tmp.child("pages.json")
@@ -57,7 +58,7 @@ fn github_fetch_reports_only_open_blockers_without_changing_status() {
         json!([{
             "key":"GH-118","title":"Example","status":"needs-decision",
             "url":"https://github.com/TimmyMC/PlanBan/issues/118",
-            "labels":["status:needs-decision","area:desktop","clabby:blocked-by:https://github.com/TimmyMC/PlanBan/issues/83"]
+            "labels":["status:needs-decision","area:desktop","blocked by GH-83","blocked by other/repo#4"]
         }])
     );
 }
