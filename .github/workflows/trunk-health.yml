@@ -53,6 +53,6 @@ jobs:
         run: |
           set -euo pipefail
           gh issue close "$ISSUE" --comment "Trunk is green again: $RUN_URL"
-          gh pr list --state open --base trunk --limit 100 --json number,isDraft,reviewDecision \
-            --jq '.[] | select((.isDraft | not) and .reviewDecision == "APPROVED") | .number' |
-            while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr"; done
+          # automerge.yml decides which of them may merge.
+          gh pr list --state open --base trunk --draft=false --limit 100 --json number --jq '.[].number' |
+            while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr" || true; done
