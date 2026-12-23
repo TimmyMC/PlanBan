@@ -1,6 +1,7 @@
 //! PROTOTYPE, throwaway. Question: how should the board look and work on a phone?
-//! Three layouts at 57x53 (keyboard closed) and 57x30 (open), see docs/rex/viewport.md.
-//! Sample data; every action is a stub. Keys 1/2/3 or Tab switch layouts.
+//! 1 Inbox (list, then an issue page), 2 Preview (list and issue together). Tabs and
+//! Deck were dropped; see the first commit. Designed at 57x53 (keyboard closed) and 57x30 (open), see docs/rex/viewport.md.
+//! Sample data; every action is a stub. Keys 1/2 or Tab switch layouts.
 //! Run: cargo run -p clabby --example board_phone_prototype
 //! Still frame: ... -- shot LAYOUT WIDTH HEIGHT [KEYS]   (KEYS: u d l r e(nter) b(ack))
 use std::io::Write;
@@ -105,6 +106,7 @@ const ITEMS: &[Item] = &[
         None,
     ),
 ];
+const COLORS: [Color; 4] = [Color::Red, Color::Blue, Color::Green, Color::Reset];
 const GROUPS: [&str; 4] = ["Needs you", "Working", "Ready", "Later"];
 
 fn group(i: &Item) -> usize {
@@ -119,7 +121,6 @@ fn group(i: &Item) -> usize {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
     Select(usize),
-    Tab(usize),
     Go,
     Start,
     Agent,
@@ -133,6 +134,9 @@ struct App {
     layout: u8,
     sel: usize,
     page: Option<usize>, // focused action on the issue page
+    /// Preview: the focused button, and whether Start waits for a second press.
+    focus: usize,
+    armed: bool,
     starter: &'static str,
     note: Option<String>,
     hits: Vec<(Rect, Cmd)>,
@@ -169,6 +173,8 @@ impl App {
             layout,
             sel: 0,
             page: None,
+            focus: 0,
+            armed: false,
             starter: "codex",
             note: None,
             hits: vec![],
@@ -197,25 +203,22 @@ impl App {
             .collect()
     }
     fn step(&mut self, by: i32) {
-        let pool = if self.layout == 2 {
-            Self::members(group(&ITEMS[self.sel]))
-        } else {
-            (0..4).flat_map(Self::members).collect()
-        };
+        let pool: Vec<usize> = (0..4).flat_map(Self::members).collect();
         let at = pool.iter().position(|&i| i == self.sel).unwrap_or(0) as i32;
         self.sel = pool[(at + by).clamp(0, pool.len() as i32 - 1) as usize];
-    }
-    fn tab(&mut self, by: i32) {
-        let g = (group(&ITEMS[self.sel]) as i32 + by).clamp(0, 3) as usize;
-        self.sel = Self::members(g)[0];
     }
     fn run(&mut self, c: Cmd) {
         let k = ITEMS[self.sel].key;
         self.note = None;
+        let armed = std::mem::take(&mut self.armed);
+        if matches!(c, Cmd::Select(_) | Cmd::Step(_)) {
+            self.focus = 0;
+        }
         match c {
+            Cmd::Select(i) if self.layout == 2 => self.sel = i,
+            Cmd::Start if self.layout == 2 && !armed => self.armed = true,
             Cmd::Select(i) if self.sel == i => self.page = Some(0),
             Cmd::Select(i) => self.sel = i,
-            Cmd::Tab(g) => self.sel = Self::members(g)[0],
             Cmd::Open => self.page = Some(0),
             Cmd::Back => self.page = None,
             Cmd::Step(n) => self.step(n),
@@ -238,15 +241,21 @@ impl App {
         let n = self.actions().len();
         match (k, self.page) {
             (KeyCode::Char('q'), _) => return true,
-            (KeyCode::Char(c @ '1'..='3'), _) => {
+            (KeyCode::Char(c @ '1'..='2'), _) => {
                 self.layout = c as u8 - b'0';
                 self.page = None;
             }
             (KeyCode::Tab, _) => {
-                self.layout = self.layout % 3 + 1;
+                self.layout = self.layout % 2 + 1;
                 self.page = None;
             }
             (KeyCode::Char('g'), _) if self.actions()[0].1 == Cmd::Go => self.run(Cmd::Go),
+            (KeyCode::Char('s'), None) if self.layout == 2 => {
+                if let Some(p) = self.actions().iter().position(|a| a.1 == Cmd::Start) {
+                    self.focus = p;
+                    self.run(Cmd::Start);
+                }
+            }
             (KeyCode::Char('s'), None) => self.run(Cmd::Open),
             (KeyCode::Char('t'), _) => self.run(Cmd::Agent),
             (KeyCode::Up, Some(p)) => self.page = Some(p.saturating_sub(1)),
@@ -256,8 +265,18 @@ impl App {
                 let c = self.actions()[p].1;
                 self.run(c)
             }
-            (KeyCode::Left, None) if self.layout == 2 => self.tab(-1),
-            (KeyCode::Right, None) if self.layout == 2 => self.tab(1),
+            (KeyCode::Left | KeyCode::Right | KeyCode::Esc, None) if self.layout == 2 => {
+                self.armed = false;
+                self.focus = match k {
+                    KeyCode::Left => self.focus.saturating_sub(1),
+                    KeyCode::Right => (self.focus + 1).min(n - 1),
+                    _ => 0,
+                };
+            }
+            (KeyCode::Enter, None) if self.layout == 2 => {
+                let c = self.actions()[self.focus].1;
+                self.run(c)
+            }
             (KeyCode::Up, None) => self.run(Cmd::Step(-1)),
             (KeyCode::Down, None) => self.run(Cmd::Step(1)),
             (KeyCode::Enter | KeyCode::Right, None) => self.run(Cmd::Open),
@@ -269,29 +288,121 @@ impl App {
     fn draw(&mut self, f: &mut Frame) {
         self.hits.clear();
         let tall = f.area().height >= 40;
+        let foot = match (self.page, self.layout) {
+            (Some(_), _) => self.actions().len() as u16 * if tall { 3 } else { 1 } + 2,
+            (_, 2) if tall => 13,
+            (_, 2) => 7,
+            _ if tall => 4,
+            _ => 2,
+        };
         let [head, body, foot] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
-            Constraint::Length(if self.page.is_some() || self.layout == 3 {
-                self.actions().len() as u16 * if tall { 3 } else { 1 } + 2
-            } else if tall {
-                4
-            } else {
-                2
-            }),
+            Constraint::Length(foot),
         ])
         .areas(f.area());
         self.header(f, head);
-        match (self.page, self.layout) {
-            (Some(_), _) | (_, 3) => self.issue(f, body, foot, tall),
-            (_, 2) => {
-                self.list(f, body, Some(group(&ITEMS[self.sel])));
-                self.tabs(f, foot, tall);
+        if self.page.is_some() {
+            self.issue(f, body, foot, tall);
+        } else if self.layout == 2 {
+            self.compact(f, body);
+            self.preview(f, foot, tall);
+        } else {
+            self.list(f, body);
+            self.bar(f, foot, tall);
+        }
+    }
+    /// One line per issue; the preview has the rest. Spaced out for thumbs if it fits.
+    fn compact(&mut self, f: &mut Frame, r: Rect) {
+        let w = usize::from(r.width);
+        let build = |roomy: bool| {
+            let mut lines: Vec<(Line, Option<usize>)> = vec![];
+            for g in 0..4 {
+                let color = COLORS[g];
+                if g > 0 && !roomy {
+                    lines.push((Line::default(), None));
+                }
+                let rule = format!(" {}", "─".repeat(w - GROUPS[g].len() - 1));
+                lines.push((vec![GROUPS[g].bold().fg(color), rule.dim()].into(), None));
+                for i in Self::members(g) {
+                    let item = &ITEMS[i];
+                    let text = format!(" {:<7}{}", item.key, clip(item.title, w - 9));
+                    let line = if i == self.sel {
+                        Line::from(format!("{text:<w$}")).reversed()
+                    } else {
+                        Line::from(text)
+                    };
+                    lines.push((line, Some(i)));
+                    if roomy {
+                        lines.push((Line::default(), Some(i)));
+                    }
+                }
             }
-            _ => {
-                self.list(f, body, None);
-                self.bar(f, foot, tall);
+            lines
+        };
+        let h = usize::from(r.height);
+        let mut lines = build(true);
+        if lines.len() > h {
+            lines = build(false);
+        }
+        let at = lines
+            .iter()
+            .position(|l| l.1 == Some(self.sel))
+            .unwrap_or(0);
+        let top = (at + 3)
+            .saturating_sub(h)
+            .min(lines.len().saturating_sub(h));
+        for (y, (l, hit)) in lines.into_iter().skip(top).take(h).enumerate() {
+            let row = Rect {
+                y: r.y + y as u16,
+                height: 1,
+                ..r
+            };
+            f.render_widget(l, row);
+            if let Some(i) = hit {
+                self.hits.push((row, Cmd::Select(i)));
             }
+        }
+    }
+    fn preview(&mut self, f: &mut Frame, r: Rect, tall: bool) {
+        let i = &ITEMS[self.sel];
+        let color = COLORS[group(i)];
+        let state = i
+            .agent
+            .map_or(i.status.to_owned(), |(a, s)| format!("{a} {s}"));
+        let mut lines = vec![
+            Line::from("━".repeat(r.width.into())).fg(color),
+            vec![i.key.bold(), "  ".into(), state.fg(color)].into(),
+        ];
+        let title = wrap(i.title, r.width.into());
+        lines.extend(
+            title
+                .into_iter()
+                .take(if tall { 3 } else { 2 })
+                .map(Line::from),
+        );
+        if tall {
+            lines.resize(6, Line::default());
+            lines.push(Line::from(format!("Status  {}", i.status)).dim());
+            if i.agent.is_some() {
+                lines.push(Line::from("Git     3 changed files").dim());
+            }
+            lines.push(Line::from("Labels  area:tui, roadmap").dim());
+        }
+        f.render_widget(Paragraph::new(lines), r);
+        let row = Rect {
+            y: r.bottom() - 3,
+            height: 3,
+            ..r
+        };
+        let actions = self.actions();
+        let cells = Layout::horizontal(vec![Constraint::Fill(1); actions.len()]).split(row);
+        for (n, (label, c)) in actions.into_iter().enumerate() {
+            let label = match c {
+                Cmd::Start if self.armed => "Tap to confirm".to_owned(),
+                _ => label.replace(" instead", ""),
+            };
+            self.button(f, cells[n], &label, n == self.focus, c);
         }
     }
     fn header(&self, f: &mut Frame, r: Rect) {
@@ -308,23 +419,18 @@ impl App {
             f.render_widget(Line::from("11:20").dim().right_aligned(), r);
         }
     }
-    fn list(&mut self, f: &mut Frame, r: Rect, only: Option<usize>) {
+    fn list(&mut self, f: &mut Frame, r: Rect) {
         let w = usize::from(r.width);
         let mut lines: Vec<(Line, Option<usize>)> = vec![];
         let mut at = (0, 0);
         for g in 0..4 {
-            if only.is_some_and(|o| o != g) {
-                continue;
-            }
-            let color = [Color::Red, Color::Blue, Color::Green, Color::Reset][g];
-            if only.is_none() {
-                let name = GROUPS[g];
-                let rule = "─".repeat(w - name.len() - 1);
-                lines.push((
-                    Line::from(vec![name.bold().fg(color), format!(" {rule}").dim()]),
-                    None,
-                ));
-            }
+            let color = COLORS[g];
+            let name = GROUPS[g];
+            let rule = "─".repeat(w - name.len() - 1);
+            lines.push((
+                Line::from(vec![name.bold().fg(color), format!(" {rule}").dim()]),
+                None,
+            ));
             for i in Self::members(g) {
                 let item = &ITEMS[i];
                 let on = i == self.sel;
@@ -336,7 +442,7 @@ impl App {
                         Span::raw("  ")
                     }
                 };
-                let brief = g == 3 && only.is_none();
+                let brief = g == 3;
                 if brief {
                     let title = clip(item.title, w - 3 - item.key.len());
                     let spans = vec![bar(), item.key.bold(), format!(" {title}").into()];
@@ -419,25 +525,6 @@ impl App {
             self.button(f, cells[n], &label, n == 0, c);
         }
     }
-    fn tabs(&mut self, f: &mut Frame, r: Rect, tall: bool) {
-        f.render_widget(Line::from("─".repeat(r.width.into())).dim(), r);
-        let row = Rect {
-            y: r.y + 1,
-            height: if tall { 3 } else { 1 },
-            ..r
-        };
-        let cells = Layout::horizontal([Constraint::Fill(1); 4]).split(row);
-        for g in 0..4 {
-            let label = format!("{} {}", GROUPS[g], Self::members(g).len());
-            self.button(
-                f,
-                cells[g],
-                &label,
-                g == group(&ITEMS[self.sel]),
-                Cmd::Tab(g),
-            );
-        }
-    }
     fn issue(&mut self, f: &mut Frame, body: Rect, foot: Rect, tall: bool) {
         let i = &ITEMS[self.sel];
         let mut lines = vec![Line::from(i.key).bold().fg(Color::Blue)];
@@ -469,16 +556,8 @@ impl App {
             height: 1,
             ..foot
         };
-        if self.page.is_some() {
-            f.render_widget(Line::from("‹ Back (←)"), last);
-            self.hits.push((last, Cmd::Back));
-        } else {
-            let [a, b] = Layout::horizontal([Constraint::Fill(1); 2]).areas(last);
-            f.render_widget(Line::from("‹ Previous"), a);
-            f.render_widget(Line::from("Next ›").right_aligned(), b);
-            self.hits.push((a, Cmd::Step(-1)));
-            self.hits.push((b, Cmd::Step(1)));
-        }
+        f.render_widget(Line::from("‹ Back (←)"), last);
+        self.hits.push((last, Cmd::Back));
     }
 }
 
@@ -507,6 +586,7 @@ fn main() -> std::io::Result<()> {
     let mut term = ratatui::try_init()?;
     execute!(std::io::stdout(), EnableMouseCapture)?;
     let mut app = App::new(start);
+    let mut wheel = 0; // a flick on the phone sends up to 27 events
     loop {
         term.draw(|f| app.draw(f))?;
         let e = event::read()?;
@@ -529,8 +609,17 @@ fn main() -> std::io::Result<()> {
                         app.run(c);
                     }
                 }
-                MouseEventKind::ScrollUp => app.run(Cmd::Step(-1)),
-                MouseEventKind::ScrollDown => app.run(Cmd::Step(1)),
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    wheel += if m.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    if wheel % 3 == 0 {
+                        app.run(Cmd::Step(wheel / 3));
+                        wheel = 0;
+                    }
+                }
                 _ => {}
             },
             _ => {}
