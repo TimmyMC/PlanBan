@@ -209,9 +209,10 @@ impl Board {
             _ => vec![],
         };
         let button = if area.height >= 20 { 3 } else { 1 };
-        // A rule, the facts, and an empty row under each row of chips.
-        let facts = if tall { 2 + 2 * chips.len() as u16 } else { 3 };
-        let bar = facts + button;
+        // A rule and the facts. Tall buttons start half a row down, which is their margin.
+        let facts = if tall { 1 + chips.len() as u16 } else { 1 };
+        let margin = u16::from(button == 1);
+        let bar = 1 + facts + margin + button;
         let [header, list, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),
@@ -244,9 +245,7 @@ impl Board {
         };
         if tall {
             lines.push(git.into());
-            for chips in chips {
-                lines.extend([chips, Line::default()]);
-            }
+            lines.extend(chips);
         } else {
             let mut line = Line::from(git + "  ");
             let left = width.saturating_sub(line.width());
@@ -268,13 +267,22 @@ impl Board {
         });
         let cells = Layout::horizontal(widths).split(row);
         for (n, (label, _)) in buttons.iter().enumerate() {
-            let mut style = Style::new();
-            if n == self.focus.min(buttons.len() - 1) {
-                style = style.bold().reversed();
+            let focused = n == self.focus.min(buttons.len() - 1);
+            let mut text = Paragraph::new(label.as_str()).centered();
+            if focused {
+                text = text.style(Style::new().bold().reversed());
             }
-            let mut text = Paragraph::new(label.as_str()).centered().style(style);
             if button == 3 {
-                text = text.block(Block::bordered().border_type(BorderType::Rounded));
+                // The focused button is as large as the outline of the others.
+                let block = if focused {
+                    let edge = Style::new().not_reversed();
+                    Block::bordered()
+                        .border_type(BorderType::QuadrantInside)
+                        .border_style(edge)
+                } else {
+                    Block::bordered().border_type(BorderType::Rounded)
+                };
+                text = text.block(block);
             }
             frame.render_widget(text, cells[n]);
             hits.push((cells[n], Target::Button(n)));
@@ -412,13 +420,15 @@ pub(super) fn write_link(
 ) -> io::Result<()> {
     write!(out, "\x1b7")?;
     for y in area.top()..area.bottom() {
-        let focused = buffer[(area.x, y)].modifier.contains(Modifier::REVERSED);
-        let style = if focused { "0;1;7" } else { "0" };
-        let cells = (area.left()..area.right()).map(|x| buffer[(x, y)].symbol());
-        let text: String = cells.collect();
         let (row, column) = (y + 1, area.x + 1);
-        write!(out, "\x1b[{row};{column}H\x1b[{style}m")?;
-        write!(out, "\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\\x1b[0m")?;
+        write!(out, "\x1b[{row};{column}H\x1b]8;;{url}\x1b\\")?;
+        for x in area.left()..area.right() {
+            let cell = &buffer[(x, y)];
+            let focused = cell.modifier.contains(Modifier::REVERSED);
+            let style = if focused { "0;1;7" } else { "0" };
+            write!(out, "\x1b[{style}m{}", cell.symbol())?;
+        }
+        write!(out, "\x1b]8;;\x1b\\\x1b[0m")?;
     }
     write!(out, "\x1b8")?;
     out.flush()
