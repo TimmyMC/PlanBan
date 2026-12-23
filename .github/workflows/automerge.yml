@@ -166,6 +166,9 @@ jobs:
           gh pr merge "$pr" --match-head-commit "$head" --squash --delete-branch ||
             { echo "::warning::PR #$pr can't merge yet (see above)."; exit 0; }
           gh workflow run ci-complete.yml --ref trunk || echo "::warning::could not start CI on trunk"
+          if gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename' | grep -xF .github/labels.yml; then
+            gh workflow run label-sync.yml --ref trunk || echo "::warning::could not start the label sync"
+          fi
 
           # Merges made with GITHUB_TOKEN have left linked issues open, which keeps the
           # issues they block from starting.
