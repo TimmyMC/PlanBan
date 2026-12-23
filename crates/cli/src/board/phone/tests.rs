@@ -1,0 +1,378 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use assert_fs::prelude::*;
+use clabby_core::config::Config;
+use clabby_core::db::Db;
+use clabby_core::model::SessionStatus;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use tokio::sync::mpsc;
+
+use super::super::tests::{board, press, row, screen, with_session};
+use super::super::{event_loop, refresh};
+use super::*;
+
+const CLOSED: (u16, u16) = (57, 53);
+const KEYBOARD: (u16, u16) = (57, 30);
+
+/// Needs you: W-2 | In progress: W-1 | Ready: R-1, R-2 | Later: L-1
+fn phone() -> Board {
+    let states = ["idea", "ready", "doing"].map(String::from).to_vec();
+    let mut board = Board::new("Demo", states);
+    board.first = vec!["doing".into(), "ready".into()];
+    board.starters = vec!["claude".into(), "codex".into()];
+    board.starter = Some("codex".into());
+    let mut rows = vec![
+        row("L-1", "idea"),
+        row("R-1", "ready"),
+        row("R-2", "ready"),
+        with_session(row("W-1", "doing"), SessionStatus::Running),
+        with_session(row("W-2", "doing"), SessionStatus::Running),
+    ];
+    for row in &mut rows {
+        row.issue.url = Some(format!("https://example.com/{}", row.issue.key));
+    }
+    board.set_narrow(true);
+    let agents = [
+        ("W-1".to_owned(), Activity::Working),
+        ("W-2".to_owned(), Activity::NeedsPermission),
+    ];
+    board.set_agents(Ok(agents.into()));
+    board.set_rows(rows);
+    board
+}
+
+fn select(board: &mut Board, key: &str) {
+    board.selected = Some(key.to_owned());
+    board.focus = 0;
+}
+
+fn hits(board: &Board, (width, height): (u16, u16)) -> Hits {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut hits = vec![];
+    terminal.draw(|f| hits = board.draw(f)).unwrap();
+    hits
+}
+
+fn mouse(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
+    let modifiers = KeyModifiers::NONE;
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers,
+    }
+}
+
+fn tap_at(board: &mut Board, at: (u16, u16)) -> Action {
+    let hits = hits(board, CLOSED);
+    board.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), at), &hits)
+}
+
+/// Tap the first place on screen that shows `text`.
+fn tap(board: &mut Board, text: &str) -> Action {
+    let s = screen(board, CLOSED.0, CLOSED.1);
+    let found = s.lines().enumerate().find_map(|(y, line)| {
+        let x = line[..line.find(text)?].chars().count();
+        Some((x as u16 - 1, y as u16)) // each line starts with a quote
+    });
+    tap_at(board, found.unwrap_or_else(|| panic!("no {text} on:\n{s}")))
+}
+
+#[test]
+fn issues_are_grouped_by_what_needs_the_operator() {
+    let b = phone();
+    for (width, height) in [CLOSED, KEYBOARD] {
+        let s = screen(&b, width, height);
+        let at = |text| {
+            s.find(text)
+                .unwrap_or_else(|| panic!("missing {text}:\n{s}"))
+        };
+        let order = [
+            "1 need you   1 in progress   2 ready",
+            "Needs you ─",
+            "▌ W-2  codex needs permission",
+            "▌ Summary of W-2",
+            "In progress ─",
+            "  W-1  codex working",
+            "Ready ─",
+            "  R-1 ",
+            "  Summary of R-1",
+            "Later ─",
+            "  L-1  idea",
+            "  Summary of L-1",
+            "─ W-2 doing ─",
+            "no worktree",
+            "Go to codex",
+        ];
+        assert!(order.map(at).is_sorted(), "{s}");
+        assert!(s.contains("Issue ↗") && !s.contains("no agent"), "{s}");
+        assert!(s.contains("cached, synced"), "{s}");
+    }
+}
+
+#[test]
+fn without_configured_starts_the_statuses_stay_and_nothing_can_be_started() {
+    let mut b = board();
+    b.set_narrow(true);
+    b.rows[2].issue.diverged = true;
+    let s = screen(&b, 57, 30);
+    for text in [
+        "1 need you   4 issue(s)",
+        "A-3  diverged",
+        "To do ─",
+        "Odd ─",
+    ] {
+        assert!(s.contains(text), "missing {text}:\n{s}");
+    }
+    for text in ["Empty", "Done ─", "Later", "Start", "Go to", "Issue"] {
+        assert!(!s.contains(text), "unexpected {text}:\n{s}");
+    }
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert!(b.details.is_none(), "there is no details view to open");
+}
+
+#[test]
+fn up_and_down_run_through_every_group_and_any_size_can_be_drawn() {
+    let mut b = phone();
+    let mut visit = |code, expected: &[&str]| {
+        for key in expected {
+            press(&mut b, code);
+            assert_eq!(b.selected.as_deref(), Some(*key), "{code:?}");
+        }
+    };
+    visit(KeyCode::Down, &["W-1", "R-1", "R-2", "L-1", "L-1"]);
+    visit(KeyCode::Up, &["R-2", "R-1", "W-1", "W-2", "W-2"]);
+    b.rows[1].issue.summary = "A title too long for one line keeps its ending".into();
+    assert!(screen(&b, 30, 40).contains("ending"));
+    b.rows[1].issue.labels = vec!["a-label".into(); 9];
+    for key in ["W-2", "R-1", "L-1"] {
+        select(&mut b, key);
+        for height in 0..45 {
+            for width in [1, 2, 10, 57] {
+                screen(&b, width, height); // must not panic
+            }
+        }
+        let s = screen(&b, 57, 16);
+        assert!(s.contains(&format!("▌ {key}")), "{s}");
+    }
+}
+
+#[test]
+fn a_long_title_is_cut_only_where_issues_can_wait_and_space_is_short() {
+    let mut b = phone();
+    let title = "A title that is much too long to fit on a single line of a phone";
+    for row in &mut b.rows {
+        row.issue.summary = title.into();
+    }
+    let s = screen(&b, 57, 53);
+    assert_eq!(s.matches("of a phone").count(), 5, "{s}");
+    assert!(s.contains("  L-1  idea "), "{s}");
+    let cut = "  L-1 A title that is much too long to fit on a single l…";
+    assert!(!s.contains(cut), "{s}");
+    select(&mut b, "L-1");
+    let s = screen(&b, 57, 30);
+    assert!(s.contains(&cut.replacen("  ", "▌ ", 1)), "{s}");
+}
+
+#[test]
+fn taps_select_issues_and_press_buttons() {
+    let mut b = phone();
+    assert_eq!(tap(&mut b, "Go to codex"), Action::Focus("W-2".into()));
+    assert_eq!(tap(&mut b, "Summary of R-2"), Action::None);
+    assert_eq!(b.selected.as_deref(), Some("R-2"));
+    let page = Action::Open("https://example.com/R-2".into());
+    assert_eq!(tap(&mut b, "Issue ↗"), page);
+    assert_eq!(tap(&mut b, "Use claude"), Action::None);
+    assert_eq!(b.starter.as_deref(), Some("claude"));
+    // Headings and other events do nothing.
+    assert_eq!(tap(&mut b, "Needs you"), Action::None);
+    let moved = mouse(MouseEventKind::Moved, (1, 4));
+    assert_eq!(b.on_mouse(moved, &hits(&b, CLOSED)), Action::None);
+    assert_eq!(b.selected.as_deref(), Some("R-2"));
+}
+
+#[test]
+fn swipes_move_one_issue_per_event() {
+    let mut b = phone();
+    let mut swipe = |kind| {
+        b.on_mouse(mouse(kind, (5, 5)), &vec![]);
+        b.selected.clone().unwrap()
+    };
+    assert_eq!(swipe(MouseEventKind::ScrollDown), "W-1");
+    assert_eq!(swipe(MouseEventKind::ScrollDown), "R-1");
+    assert_eq!(swipe(MouseEventKind::ScrollUp), "W-1");
+}
+
+#[test]
+fn arrow_keys_choose_a_button_and_only_enter_presses_it() {
+    let mut b = phone();
+    select(&mut b, "R-1");
+    for focus in [1, 2, 2, 2] {
+        assert_eq!(press(&mut b, KeyCode::Right), Action::None);
+        assert_eq!(b.focus, focus);
+    }
+    let page = Action::Open("https://example.com/R-1".into());
+    assert_eq!(press(&mut b, KeyCode::Enter), page);
+    press(&mut b, KeyCode::Left);
+    press(&mut b, KeyCode::Enter);
+    assert_eq!(b.starter.as_deref(), Some("claude"));
+    press(&mut b, KeyCode::Down);
+    assert_eq!(b.focus, 0, "another issue starts at its main button");
+}
+
+#[test]
+fn starting_an_agent_takes_two_presses_in_a_row() {
+    let start = || Action::Start("R-1".into());
+    let mut b = phone();
+    select(&mut b, "R-1");
+    assert_eq!(tap(&mut b, "Start codex"), Action::None);
+    let s = screen(&b, 57, 53);
+    assert!(s.contains("Tap to confirm") && s.contains("press again to start R-1"));
+    assert_eq!(tap(&mut b, "Tap to confirm"), start());
+    assert!(b.notice.is_none() && b.armed.is_none());
+
+    for code in [KeyCode::Enter, KeyCode::Char('s')] {
+        assert_eq!(press(&mut b, code), Action::None);
+        assert_eq!(press(&mut b, code), start());
+    }
+
+    // Anything in between cancels it.
+    for code in [KeyCode::Right, KeyCode::Esc, KeyCode::Char('t')] {
+        press(&mut b, KeyCode::Char('s'));
+        press(&mut b, code);
+        assert_eq!(press(&mut b, KeyCode::Char('s')), Action::None, "{code:?}");
+        press(&mut b, KeyCode::Esc);
+    }
+    press(&mut b, KeyCode::Char('s'));
+    tap(&mut b, "Summary of R-2");
+    assert_eq!(press(&mut b, KeyCode::Char('s')), Action::None);
+    b.on_mouse(mouse(MouseEventKind::ScrollUp, (5, 5)), &vec![]);
+    assert_eq!(b.selected.as_deref(), Some("R-1"));
+    assert_eq!(press(&mut b, KeyCode::Char('s')), Action::None);
+}
+
+#[test]
+fn a_closed_pane_cannot_be_visited() {
+    let mut b = phone();
+    b.set_agents(Ok([("W-2".to_owned(), Activity::Disconnected)].into()));
+    let s = screen(&b, 57, 30);
+    assert!(
+        s.contains("codex disconnected") && !s.contains("Go to"),
+        "{s}"
+    );
+}
+
+#[test]
+fn messages_are_shown_in_full() {
+    let mut b = phone();
+    b.notice =
+        Some("Rex is not accepting actions. Turn on Remote Control\nin its Settings.".into());
+    let s = screen(&b, 57, 30);
+    assert!(
+        s.contains("Turn on Remote Control") && s.contains("its Settings."),
+        "{s}"
+    );
+    b.error = Some("sync failed: offline".into());
+    assert!(screen(&b, 57, 30).contains("sync failed: offline"));
+}
+
+#[test]
+fn labels_are_chips_in_their_own_color_with_a_margin_below() {
+    let mut b = phone();
+    let issue = &mut b.rows[4].issue;
+    issue.labels = ["dark", "light", "plain"].map(String::from).to_vec();
+    let colors = [("dark", "0e2a16"), ("light", "ffcc00")];
+    issue.label_colors = colors.map(|(n, c)| (n.to_owned(), c.to_owned())).into();
+    let line = chips(&b.rows[4], 57, 1).remove(0);
+    let style = |text: &str| {
+        let span = line.spans.iter().find(|s| s.content == text).unwrap();
+        (span.style.bg.unwrap(), span.style.fg.unwrap())
+    };
+    let (black, white) = (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255));
+    assert_eq!(style("dark"), (Color::Rgb(0x0e, 0x2a, 0x16), white));
+    assert_eq!(style("light"), (Color::Rgb(0xff, 0xcc, 0), black));
+    assert_eq!(style("plain"), (Color::Rgb(0xed, 0xed, 0xed), black));
+
+    for (width, height) in [CLOSED, KEYBOARD] {
+        let s = screen(&b, width, height);
+        let lines: Vec<&str> = s.lines().collect();
+        let at = lines.iter().position(|l| l.contains("dark")).unwrap();
+        assert!(lines[at + 1].trim_matches(['"', ' ']).is_empty(), "{s}");
+    }
+}
+
+#[test]
+fn labels_that_do_not_fit_are_counted() {
+    let mut row = row("A-1", "To do");
+    let text = |row: &OverviewRow, width, rows| -> Vec<String> {
+        let lines = chips(row, width, rows);
+        lines.iter().map(|l| l.to_string()).collect()
+    };
+    assert_eq!(text(&row, 57, 2), [""]);
+    row.issue.labels = vec!["12345678".into(); 5]; // 11 cells each, 10 without the gap
+    let shown = |line: &str| line.matches("12345678").count();
+    let one = text(&row, 30, 1);
+    assert!(one.len() == 1 && shown(&one[0]) == 2 && one[0].ends_with("+3"));
+    let two = text(&row, 40, 2);
+    assert!(
+        two.len() == 2 && shown(&two[0]) == 3 && shown(&two[1]) == 2,
+        "{two:?}"
+    );
+    assert!(!two[1].contains('+'));
+    assert_eq!(text(&row, 5, 1), ["+5"]);
+    row.issue.labels = vec!["x".repeat(80)];
+    assert!(text(&row, 57, 1)[0].contains('…'));
+}
+
+#[test]
+fn only_plain_web_addresses_become_links() {
+    let mut b = phone();
+    let area = hits(&b, CLOSED).pop().unwrap().0;
+    let link = b.issue_link(&hits(&b, CLOSED));
+    assert_eq!(link, Some((area, "https://example.com/W-2")));
+    for bad in [
+        "file:///etc/passwd",
+        "https://a/\x1b\\\x1b[2J",
+        "https://a b",
+    ] {
+        b.rows[4].issue.url = Some(bad.into());
+        assert_eq!(b.issue_link(&hits(&b, CLOSED)), None, "{bad:?}");
+        assert!(!screen(&b, 57, 53).contains("Issue"));
+    }
+}
+
+/// The real loop: it asks for taps, writes the link, and scrolls.
+#[tokio::test]
+async fn the_event_loop_links_the_issue_and_handles_the_mouse() {
+    static CAPTURED: AtomicUsize = AtomicUsize::new(0);
+    let tmp = assert_fs::TempDir::new().unwrap();
+    tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+    let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+    let db = Db::connect(config.db_file()).await.unwrap();
+    refresh(&config, &db).await.unwrap();
+    for mut issue in db.list_issues().await.unwrap() {
+        issue.url = Some(format!("https://example.com/{}", issue.key));
+        db.upsert_issue(&issue).await.unwrap();
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    let scroll = mouse(MouseEventKind::ScrollDown, (5, 5));
+    tx.send(Event::Mouse(scroll)).unwrap();
+    let quit = KeyEvent::from(KeyCode::Char('q'));
+    tx.send(Event::Key(quit)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(57, 30)).unwrap();
+    let mut out = vec![];
+    let capture = |on: bool| {
+        assert!(on);
+        CAPTURED.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    };
+    event_loop(&mut terminal, rx, &config, &db, &mut out, capture)
+        .await
+        .unwrap();
+    assert_eq!(CAPTURED.load(Ordering::Relaxed), 1);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("\x1b]8;;https://example.com/PROJ-"), "{out:?}");
+    assert!(out.contains("Issue ↗"), "{out:?}");
+}

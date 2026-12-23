@@ -1,0 +1,475 @@
+//! The board on a narrow screen, such as a phone: one list grouped by what needs
+//! the operator, with the selected issue's facts and buttons below it. Taps, swipes
+//! and arrow keys all work, so the on-screen keyboard can stay closed.
+
+use std::io::{self, Write};
+use std::ops::Range;
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::Frame;
+
+use super::{pack, Action, Activity, Board, OverviewRow, NO_AGENT};
+use crate::render::git_cell;
+
+/// Narrower screens get this layout. A phone in portrait is 57 columns.
+pub(super) const BELOW_WIDTH: u16 = 80;
+
+const NEEDS_YOU: &str = "Needs you";
+const IN_PROGRESS: &str = "In progress";
+const READY: &str = "Ready";
+const LATER: &str = "Later";
+
+/// What a tap on part of the screen does.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Target {
+    Card(String),
+    Button(usize),
+}
+
+pub(super) type Hits = Vec<(Rect, Target)>;
+type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Button {
+    Go,
+    Start,
+    SwitchAgent,
+    Issue,
+}
+
+impl Board {
+    /// Regroup the status columns by what the operator can do. Without a configured
+    /// start the statuses mean nothing to us, so they stay as they are.
+    pub(super) fn phone_groups<'a>(
+        &self,
+        columns: Vec<(&'a str, Vec<usize>)>,
+    ) -> Vec<(&'a str, Vec<usize>)> {
+        let mut groups: Vec<(&str, Vec<usize>)> = vec![(NEEDS_YOU, vec![])];
+        let start = <&[String; 2]>::try_from(self.first.as_slice()).ok();
+        if start.is_some() {
+            groups.extend([IN_PROGRESS, READY, LATER].map(|name| (name, vec![])));
+        }
+        for (status, rows) in columns {
+            let (attention, rest): (Vec<_>, Vec<_>) = rows
+                .into_iter()
+                .partition(|&i| self.needs_attention(&self.rows[i]));
+            groups[0].1.extend(attention);
+            let Some([claimed, ready]) = start else {
+                groups.push((status, rest));
+                continue;
+            };
+            for i in rest {
+                let started = self.agents.contains_key(&self.rows[i].issue.key);
+                let group = match status {
+                    _ if started || status == claimed => 1,
+                    _ if status == ready => 2,
+                    _ => 3,
+                };
+                groups[group].1.push(i);
+            }
+        }
+        groups.retain(|(_, rows)| !rows.is_empty());
+        groups
+    }
+
+    fn buttons(&self) -> Vec<(String, Button)> {
+        let Some(row) = self.selected_row() else {
+            return vec![];
+        };
+        let mut buttons = vec![];
+        let key = &row.issue.key;
+        match (self.agents.get(key), &self.starter) {
+            (Some(Activity::Disconnected), _) => {}
+            (Some(_), _) => {
+                let agent = row.sessions.last().and_then(|s| s.agent.as_deref());
+                buttons.push((format!("Go to {}", agent.unwrap_or("agent")), Button::Go));
+            }
+            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
+                let label = if self.armed.as_ref() == Some(key) {
+                    "Tap to confirm".to_owned()
+                } else {
+                    format!("Start {agent}")
+                };
+                buttons.push((label, Button::Start));
+                if let Some(other) = self.next_starter().filter(|other| *other != agent) {
+                    buttons.push((format!("Use {other}"), Button::SwitchAgent));
+                }
+            }
+            _ => {}
+        }
+        if web_page(row).is_some() {
+            buttons.push(("Issue ↗".to_owned(), Button::Issue));
+        }
+        buttons
+    }
+
+    /// `armed` is the issue whose start was waiting for this second press.
+    fn press(&mut self, button: Button, armed: Option<String>) -> Action {
+        let Some(key) = self.selected.clone() else {
+            return Action::None;
+        };
+        match button {
+            Button::Go => Action::Focus(key),
+            Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
+            Button::Start => {
+                // One stray tap must not start an agent.
+                self.notice = Some(format!("press again to start {key}"));
+                self.armed = Some(key);
+                Action::None
+            }
+            Button::SwitchAgent => {
+                self.toggle_starter();
+                Action::None
+            }
+            Button::Issue => {
+                let url = self.selected_row().and_then(web_page);
+                url.map_or(Action::None, |url| Action::Open(url.to_owned()))
+            }
+        }
+    }
+
+    /// Any input cancels a start that waits for its second press.
+    fn disarm(&mut self) -> Option<String> {
+        let armed = self.armed.take();
+        if armed.is_some() {
+            self.notice = None;
+        }
+        armed
+    }
+
+    /// `None` leaves the key to the board's common keys.
+    pub(super) fn on_phone_key(&mut self, code: KeyCode) -> Option<Action> {
+        let armed = self.disarm();
+        let buttons = self.buttons();
+        let last = buttons.len().saturating_sub(1);
+        self.focus = self.focus.min(last);
+        match code {
+            // These never press a button: a held arrow key repeats.
+            KeyCode::Left => self.focus = self.focus.saturating_sub(1),
+            KeyCode::Right => self.focus = (self.focus + 1).min(last),
+            KeyCode::Enter => {
+                let (_, button) = buttons.get(self.focus)?;
+                return Some(self.press(*button, armed));
+            }
+            KeyCode::Char('s') => return Some(self.press(Button::Start, armed)),
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('a') => {
+                self.focus = 0;
+                return None;
+            }
+            _ => return None,
+        }
+        Some(Action::None)
+    }
+
+    pub(super) fn on_mouse(&mut self, event: MouseEvent, hits: &Hits) -> Action {
+        let step = match event.kind {
+            MouseEventKind::ScrollUp => KeyCode::Up,
+            MouseEventKind::ScrollDown => KeyCode::Down,
+            MouseEventKind::Down(MouseButton::Left) => {
+                let armed = self.disarm();
+                let at = (event.column, event.row).into();
+                match hits.iter().find(|(area, _)| area.contains(at)) {
+                    Some((_, Target::Card(key))) => {
+                        self.selected = Some(key.clone());
+                        self.focus = 0;
+                    }
+                    Some((_, Target::Button(n))) => {
+                        self.focus = *n;
+                        if let Some(&(_, button)) = self.buttons().get(*n) {
+                            return self.press(button, armed);
+                        }
+                    }
+                    None => {}
+                }
+                return Action::None;
+            }
+            _ => return Action::None,
+        };
+        self.disarm();
+        self.focus = 0;
+        self.move_selection(step);
+        Action::None
+    }
+
+    pub(super) fn draw_phone(&self, frame: &mut Frame) -> Hits {
+        let area = frame.area();
+        let width = usize::from(area.width);
+        let message = self.error.as_ref().or(self.notice.as_ref());
+        let message = message.map_or_else(Vec::new, |m| pack(&m.replace('\n', " "), " ", width));
+        // Leave the list its room whatever a command had to say.
+        let header = 1 + message.len().clamp(1, 4) as u16;
+        let tall = area.height >= 40;
+        let chips = match self.selected_row() {
+            Some(row) if tall => chips(row, width, 2),
+            _ => vec![],
+        };
+        let button = if area.height >= 20 { 3 } else { 1 };
+        // A rule, the facts, and an empty row under each row of chips.
+        let facts = if tall { 2 + 2 * chips.len() as u16 } else { 3 };
+        let bar = facts + button;
+        let [header, list, bar] = Layout::vertical([
+            Constraint::Length(header),
+            Constraint::Min(0),
+            Constraint::Length(bar),
+        ])
+        .areas(area);
+
+        let mut lines = vec![self.counts()];
+        if message.is_empty() {
+            lines.push(Line::from(self.sync_state()).dim());
+        }
+        let color = if self.error.is_some() {
+            Color::Red
+        } else {
+            Color::Reset
+        };
+        lines.extend(message.into_iter().map(|l| Line::from(l).bold().fg(color)));
+        frame.render_widget(Paragraph::new(lines), header);
+
+        let mut hits = self.draw_groups(frame, list);
+        let Some(row) = self.selected_row() else {
+            return hits;
+        };
+        let title = format!("─ {} {} ", row.issue.key, row.issue.local_status);
+        let rule = "─".repeat(width.saturating_sub(title.chars().count()));
+        let mut lines = vec![Line::from(title + &rule).dim()];
+        let git = match &row.git {
+            Some(_) => git_cell(&row.git),
+            None => "no worktree".to_owned(),
+        };
+        if tall {
+            lines.push(git.into());
+            for chips in chips {
+                lines.extend([chips, Line::default()]);
+            }
+        } else {
+            let mut line = Line::from(git + "  ");
+            let left = width.saturating_sub(line.width());
+            line.spans.extend(self::chips(row, left, 1).remove(0).spans);
+            lines.push(line);
+        }
+        frame.render_widget(Paragraph::new(lines), bar);
+
+        let row = Rect {
+            y: bar.bottom().saturating_sub(button),
+            height: button.min(bar.height),
+            ..bar
+        };
+        let buttons = self.buttons();
+        // The same width whatever is beside it, so the link always covers the same cells.
+        let widths = buttons.iter().map(|(_, button)| match button {
+            Button::Issue if buttons.len() > 1 => Constraint::Length(15),
+            _ => Constraint::Fill(1),
+        });
+        let cells = Layout::horizontal(widths).split(row);
+        for (n, (label, _)) in buttons.iter().enumerate() {
+            let mut style = Style::new();
+            if n == self.focus.min(buttons.len() - 1) {
+                style = style.bold().reversed();
+            }
+            let mut text = Paragraph::new(label.as_str()).centered().style(style);
+            if button == 3 {
+                text = text.block(Block::bordered().border_type(BorderType::Rounded));
+            }
+            frame.render_widget(text, cells[n]);
+            hits.push((cells[n], Target::Button(n)));
+        }
+        hits
+    }
+
+    fn counts(&self) -> Line<'static> {
+        let columns = self.columns();
+        let count = |name| {
+            let group = columns.iter().find(|(n, _)| *n == name);
+            group.map_or(0, |(_, rows)| rows.len())
+        };
+        let needs_you = format!("{} need you", count(NEEDS_YOU));
+        let rest = if self.first.is_empty() {
+            format!("   {} issue(s)", self.rows.len())
+        } else {
+            let (busy, ready) = (count(IN_PROGRESS), count(READY));
+            format!("   {busy} in progress   {ready} ready")
+        };
+        let needs_you = match count(NEEDS_YOU) {
+            0 => needs_you.into(),
+            _ => needs_you.bold().fg(Color::Red),
+        };
+        vec![needs_you, rest.into()].into()
+    }
+
+    /// The whole list, with the issue each line belongs to, and the selected lines.
+    /// `short` gives issues that can wait one line each, without a gap.
+    fn group_lines(&self, width: usize, short: bool) -> (CardLines<'_>, Range<usize>) {
+        let mut lines: CardLines = vec![];
+        let mut selected = 0..0;
+        for (name, rows) in self.columns() {
+            let color = match name {
+                NEEDS_YOU => Color::Red,
+                IN_PROGRESS => Color::Blue,
+                READY => Color::Green,
+                _ => Color::Reset,
+            };
+            let brief = short && name == LATER;
+            let rule = "─".repeat(width.saturating_sub(name.chars().count() + 1));
+            let heading = vec![name.to_owned().bold().fg(color), format!(" {rule}").dim()];
+            lines.push((heading.into(), None));
+            for row in rows.into_iter().map(|i| &self.rows[i]) {
+                let key = row.issue.key.as_str();
+                let current = self.selected.as_deref() == Some(key);
+                let edge = || Span::from(if current { "▌ " } else { "  " }).fg(color);
+                let from = lines.len();
+                let mut first = vec![edge(), key.bold()];
+                if brief {
+                    let left = width.saturating_sub(key.chars().count() + 3);
+                    first.push(format!(" {}", clip(&row.issue.summary, left)).into());
+                } else {
+                    let agent = self.agent_state(row);
+                    let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
+                    // Only this group mixes statuses that nothing else tells apart.
+                    let status = Some(row.issue.local_status.as_str()).filter(|_| name == LATER);
+                    let notes = status.into_iter().chain(agent).chain(self.warnings(row));
+                    let notes: Vec<&str> = notes.collect();
+                    let notes = format!("  {}", notes.join(", "));
+                    first.push(if name == NEEDS_YOU {
+                        notes.fg(color)
+                    } else {
+                        notes.dim()
+                    });
+                }
+                lines.push((first.into(), Some(key)));
+                if !brief {
+                    for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
+                        lines.push((vec![edge(), text.into()].into(), Some(key)));
+                    }
+                }
+                if current {
+                    selected = from..lines.len();
+                    for (line, _) in &mut lines[from..] {
+                        line.style = line.style.bold();
+                    }
+                }
+                if !brief {
+                    lines.push((Line::default(), None));
+                }
+            }
+        }
+        (lines, selected)
+    }
+
+    fn draw_groups(&self, frame: &mut Frame, area: Rect) -> Hits {
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
+        let (mut lines, mut selected) = self.group_lines(width, false);
+        if lines.len() > height {
+            (lines, selected) = self.group_lines(width, true);
+        }
+        // Keep the start of the next issue in view while scrolling.
+        let top = (selected.end + 2)
+            .min(lines.len())
+            .saturating_sub(height)
+            .min(selected.start);
+        let mut hits = vec![];
+        for (y, (line, key)) in (area.top()..).zip(lines.into_iter().skip(top).take(height)) {
+            let row = Rect {
+                y,
+                height: 1,
+                ..area
+            };
+            frame.render_widget(line, row);
+            hits.extend(key.map(|key| (row, Target::Card(key.to_owned()))));
+        }
+        hits
+    }
+
+    /// The Issue button's place on screen and the page it leads to.
+    pub(super) fn issue_link(&self, hits: &Hits) -> Option<(Rect, &str)> {
+        let buttons = self.buttons();
+        let n = buttons.iter().position(|(_, b)| *b == Button::Issue)?;
+        let (area, _) = hits.iter().find(|(_, t)| *t == Target::Button(n))?;
+        Some((*area, web_page(self.selected_row()?)?))
+    }
+}
+
+/// The issue's page. It ends up in an escape sequence, so nothing but a plain web
+/// address may pass.
+fn web_page(row: &OverviewRow) -> Option<&str> {
+    let url = row.issue.url.as_deref()?;
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    (web && url.chars().all(|c| c.is_ascii_graphic())).then_some(url)
+}
+
+/// Write the cells of `area` again as a native terminal link (OSC 8), which Ratatui
+/// does not support. A phone opens it itself, in the app that handles the address.
+pub(super) fn write_link(
+    out: &mut impl Write,
+    buffer: &Buffer,
+    area: Rect,
+    url: &str,
+) -> io::Result<()> {
+    write!(out, "\x1b7")?;
+    for y in area.top()..area.bottom() {
+        let focused = buffer[(area.x, y)].modifier.contains(Modifier::REVERSED);
+        let style = if focused { "0;1;7" } else { "0" };
+        let cells = (area.left()..area.right()).map(|x| buffer[(x, y)].symbol());
+        let text: String = cells.collect();
+        let (row, column) = (y + 1, area.x + 1);
+        write!(out, "\x1b[{row};{column}H\x1b[{style}m")?;
+        write!(out, "\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\\x1b[0m")?;
+    }
+    write!(out, "\x1b8")?;
+    out.flush()
+}
+
+fn clip(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{}…", start.trim_end())
+}
+
+/// Labels as colored chips on at most `rows` lines, then a count of those left out.
+fn chips(row: &OverviewRow, width: usize, rows: usize) -> Vec<Line<'static>> {
+    let labels = &row.issue.labels;
+    let mut lines = vec![Line::default()];
+    for (n, name) in labels.iter().enumerate() {
+        let left = labels.len() - n;
+        let text = clip(name, 30);
+        let needed = text.chars().count() + 2;
+        // The last line keeps room for the count, unless this label is the last.
+        let room = |last_line: bool| {
+            let count = if last_line && left > 1 { 5 } else { 0 };
+            width.saturating_sub(count)
+        };
+        let line = lines.last().map_or(0, Line::width);
+        if line + needed > room(lines.len() == rows) {
+            if lines.len() == rows || needed > room(lines.len() + 1 == rows) {
+                lines[..].last_mut().into_iter().for_each(|l| {
+                    l.push_span(format!("+{left}").dim());
+                });
+                break;
+            }
+            lines.push(Line::default());
+        }
+        let hex = row.issue.label_colors.get(name);
+        let hex = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        let [_, r, g, b] = hex.unwrap_or(0xed_ed_ed).to_be_bytes();
+        let color = Color::Rgb(r, g, b);
+        // GitHub's threshold for black or white text on a label.
+        let light = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        let ink = if light > 0.453 * 255.0 { 0 } else { 255 };
+        let text = Span::styled(text, Style::new().bg(color).fg(Color::Rgb(ink, ink, ink)));
+        let spans = ["\u{e0b6}".fg(color), text, "\u{e0b4}".fg(color), " ".into()];
+        if let Some(line) = lines.last_mut() {
+            line.spans.extend(spans);
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests;

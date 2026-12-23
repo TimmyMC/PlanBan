@@ -63,6 +63,24 @@ fn github_fetch_reports_only_open_blockers_without_changing_status() {
 }
 
 #[test]
+fn label_colors_are_passed_on() {
+    let tmp = project();
+    let mut row = issue(5, &["status:refined"]);
+    row["labels"]["nodes"][0]["color"] = json!("0e8a16");
+    tmp.child("pages.json")
+        .write_str(&json!([page(vec![row], false)]).to_string())
+        .unwrap();
+    let label = r#""labels":[{"name":"status:refined","color":"0e8a16"}]"#;
+    Command::new("node")
+        .current_dir(tmp.path())
+        .args(["fetch.mjs", "--pages", "pages.json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(label));
+    cli(&tmp).arg("sync").assert().success();
+}
+
+#[test]
 fn an_admin_rocket_shows_a_refined_issue_as_ready() {
     let tmp = project();
     let mut row = issue(5, &["status:refined"]);

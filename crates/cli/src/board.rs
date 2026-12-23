@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
@@ -21,7 +21,11 @@ use clabby_core::model::SessionStatus;
 use clabby_core::overview::{self, OverviewRow};
 use clabby_core::sync;
 use ratatui::backend::Backend;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Text};
@@ -34,6 +38,8 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
 use crate::workspace;
+
+mod phone;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
@@ -58,9 +64,29 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
             }
         }
     });
-    let result = event_loop(&mut terminal, input, config, db).await;
+    let result = event_loop(
+        &mut terminal,
+        input,
+        config,
+        db,
+        io::stdout(),
+        capture_mouse,
+    )
+    .await;
+    // Fails if it was never on, which is fine.
+    let _ = capture_mouse(false);
     ratatui::restore();
     result
+}
+
+/// Ask the terminal for taps and swipes. It then stops selecting text with the mouse,
+/// so only the phone layout does this.
+fn capture_mouse(on: bool) -> io::Result<()> {
+    if on {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), DisableMouseCapture)
+    }
 }
 
 async fn event_loop<B>(
@@ -68,6 +94,8 @@ async fn event_loop<B>(
     mut input: mpsc::UnboundedReceiver<Event>,
     config: &Config,
     db: &Db,
+    mut out: impl Write,
+    capture_mouse: fn(bool) -> io::Result<()>,
 ) -> Result<()>
 where
     B: Backend,
@@ -100,6 +128,7 @@ where
     let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut linked = None;
     loop {
         // Save as it changes: closing the pane kills the process without a quit.
         saved.selected.clone_from(&board.selected);
@@ -110,13 +139,33 @@ where
             }
             stored = Some(saved.clone());
         }
-        board.narrow = terminal.size()?.width < 2 * COLUMN_WIDTH;
-        terminal.draw(|frame| board.draw(frame))?;
+        let narrow = terminal.size()?.width < phone::BELOW_WIDTH;
+        if narrow != board.narrow {
+            capture_mouse(narrow)?;
+            board.set_narrow(narrow);
+        }
+        let mut hits = vec![];
+        let mut drawn = terminal.draw(|frame| hits = board.draw(frame))?;
+        let link = board.issue_link(&hits);
+        let area = link.map(|(area, _)| area);
+        if linked.is_some() && linked != area {
+            // Ratatui skips unchanged cells, which would stay part of the old link.
+            terminal.clear()?;
+            drawn = terminal.draw(|frame| hits = board.draw(frame))?;
+        }
+        if let Some((area, url)) = link {
+            phone::write_link(&mut out, drawn.buffer, area, url)?;
+        }
+        linked = area;
         tokio::select! {
             event = input.recv() => {
                 let Some(event) = event else { return Ok(()) };
-                let Event::Key(key) = event else { continue }; // a resize just redraws
-                match board.on_key(key) {
+                let action = match event {
+                    Event::Key(key) => board.on_key(key),
+                    Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &hits),
+                    _ => continue, // a resize just redraws
+                };
+                match action {
                     Action::Quit => return Ok(()),
                     Action::Refresh if job.is_none() => {
                         job = Some(Box::pin(sync_job(config, db)));
@@ -134,6 +183,9 @@ where
                         focusing = Some(Box::pin(async move {
                             workspace::focus_agent(db, &key).await
                         }));
+                    }
+                    Action::Open(url) => {
+                        focusing = Some(Box::pin(async move { rex::open(&url).await }));
                     }
                     Action::Refresh | Action::None => {}
                 }
@@ -286,6 +338,8 @@ enum Action {
     Refresh,
     Start(String),
     Focus(String),
+    /// Open a web page.
+    Open(String),
     Quit,
 }
 
@@ -301,9 +355,13 @@ struct Board {
     selected: Option<String>,
     /// Scroll offset of the open details view.
     details: Option<u16>,
-    /// Too narrow for columns side by side, such as a phone: one list of every status.
+    /// Too narrow for columns side by side: the phone layout.
     narrow: bool,
-    /// Statuses the single list opens with: work under way, then work to start.
+    /// The focused button of the phone layout.
+    focus: usize,
+    /// The issue whose Start button waits for a second press.
+    armed: Option<String>,
+    /// The statuses of work under way and of work to start, if starts are configured.
     first: Vec<String>,
     syncing: bool,
     /// Whether the most recent sync succeeded; otherwise the rows are cached.
@@ -328,6 +386,8 @@ impl Board {
             selected: None,
             details: None,
             narrow: false,
+            focus: 0,
+            armed: None,
             first: Vec::new(),
             syncing: false,
             fresh: false,
@@ -338,8 +398,15 @@ impl Board {
         }
     }
 
+    fn set_narrow(&mut self, narrow: bool) {
+        self.narrow = narrow;
+        self.armed = None;
+        // The phone layout has no details view; the issue's page has it all.
+        self.details = None;
+    }
+
     /// Row indexes per column: configured states in order, then any other status.
-    /// The single list moves the `first` statuses to the top.
+    /// The phone layout has groups instead.
     fn columns(&self) -> Vec<(&str, Vec<usize>)> {
         let mut columns: Vec<(&str, Vec<usize>)> =
             self.states.iter().map(|s| (s.as_str(), vec![])).collect();
@@ -351,8 +418,7 @@ impl Board {
             }
         }
         if self.narrow {
-            let rank = |status: &str| self.first.iter().position(|s| s == status);
-            columns.sort_by_key(|(status, _)| rank(status).unwrap_or(self.first.len()));
+            return self.phone_groups(columns);
         }
         columns
     }
@@ -447,6 +513,11 @@ impl Board {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
+        if self.narrow {
+            if let Some(action) = self.on_phone_key(key.code) {
+                return action;
+            }
+        }
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Action::Quit;
@@ -466,7 +537,7 @@ impl Board {
                 };
             }
             KeyCode::Esc => self.details = None,
-            KeyCode::Enter if self.details.is_none() && self.selected.is_some() => {
+            KeyCode::Enter if self.details.is_none() && self.selected.is_some() && !self.narrow => {
                 self.details = Some(0);
             }
             code => match self.details {
@@ -477,15 +548,19 @@ impl Board {
         Action::None
     }
 
-    /// Use the next agent for new starts, wrapping around.
-    fn toggle_starter(&mut self) {
+    fn next_starter(&self) -> Option<&String> {
         let current = self
             .starters
             .iter()
             .position(|a| Some(a) == self.starter.as_ref());
         let next = current.map_or(0, |i| (i + 1) % self.starters.len());
-        match self.starters.get(next) {
-            Some(agent) => self.starter = Some(agent.clone()),
+        self.starters.get(next)
+    }
+
+    /// Use the next agent for new starts, wrapping around.
+    fn toggle_starter(&mut self) {
+        match self.next_starter().cloned() {
+            Some(agent) => self.starter = Some(agent),
             None => self.notice = Some("no agents are configured to start".to_owned()),
         }
     }
@@ -511,13 +586,11 @@ impl Board {
         let above = (0..col).rfind(filled);
         let below = (col + 1..columns.len()).find(filled);
         let target = match code {
-            // The single list runs on into the next status, and sideways skips to one.
+            // The phone layout's list runs on into the next group.
             KeyCode::Up if self.narrow && pos == 0 => above.map(|c| (c, usize::MAX)),
             KeyCode::Down if self.narrow && pos + 1 == columns[col].1.len() => {
                 below.map(|c| (c, 0))
             }
-            KeyCode::Left if self.narrow => above.map(|c| (c, 0)),
-            KeyCode::Right if self.narrow => below.map(|c| (c, 0)),
             KeyCode::Up => pos.checked_sub(1).map(|p| (col, p)),
             KeyCode::Down => Some((col, pos + 1)),
             KeyCode::Left => above.map(|c| (c, pos)),
@@ -530,12 +603,14 @@ impl Board {
         self.selected = Some(key);
     }
 
-    fn draw(&self, frame: &mut Frame) {
+    /// Returns what can be tapped, which only the phone layout has.
+    fn draw(&self, frame: &mut Frame) -> phone::Hits {
+        if self.narrow && !self.rows.is_empty() {
+            return self.draw_phone(frame);
+        }
         let showing = self.details.zip(self.selected_row());
         let help = if showing.is_some() {
             "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit"
-        } else if self.narrow {
-            "↑↓ move  ←→ status  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
         } else {
             "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
         };
@@ -556,12 +631,12 @@ impl Board {
                     .scroll((scroll, 0));
                 frame.render_widget(details, body);
             }
-            None if self.narrow && !self.rows.is_empty() => self.draw_list(frame, body),
             None => self.draw_columns(frame, body),
         }
+        vec![]
     }
 
-    fn header(&self) -> Vec<Line<'_>> {
+    fn sync_state(&self) -> String {
         let last = self.rows.iter().filter_map(|r| r.issue.last_synced).max();
         let last = last.map_or_else(
             || "never synced".to_owned(),
@@ -585,6 +660,11 @@ impl Board {
         if self.syncing {
             state.push_str(", syncing…");
         }
+        state
+    }
+
+    fn header(&self) -> Vec<Line<'_>> {
+        let mut state = self.sync_state();
         if let Some(agent) = &self.starter {
             state.push_str(&format!(" | agent: {agent}"));
         }
@@ -601,13 +681,7 @@ impl Board {
             (None, None) => Line::from(format!("{} issue(s), {attention}", self.rows.len())),
         };
         vec![
-            // A phone has no room for the project name.
-            Line::from(if self.narrow {
-                state
-            } else {
-                format!("{state} | {}", self.project)
-            })
-            .bold(),
+            Line::from(format!("{state} | {}", self.project)).bold(),
             second,
         ]
     }
@@ -642,65 +716,6 @@ impl Board {
             let mut state = ListState::default().with_selected((index == col).then_some(pos));
             frame.render_stateful_widget(list, *area, &mut state);
         }
-    }
-
-    /// Every status in one list, with whole titles.
-    fn draw_list(&self, frame: &mut Frame, area: Rect) {
-        let mut items = Vec::new();
-        let mut selected = None;
-        for (name, rows) in self.columns() {
-            if rows.is_empty() {
-                continue;
-            }
-            let heading = Line::from(format!("{name} ({})", rows.len()));
-            let mut lines = vec![heading.bold().fg(Color::Cyan)];
-            if !items.is_empty() {
-                lines.insert(0, Line::default());
-            }
-            items.push(ListItem::new(Text::from(lines)));
-            for row in rows.iter().map(|&i| &self.rows[i]) {
-                if Some(&row.issue.key) == self.selected.as_ref() {
-                    selected = Some(items.len());
-                }
-                let attention = self.needs_attention(row);
-                let mark = if attention { "! " } else { "" };
-                let key = format!("{mark}{}", row.issue.key);
-                let title = format!("{key} {}", row.issue.summary);
-                // Leave room for the selection mark and the indent of later lines.
-                let title = pack(&title, " ", usize::from(area.width.saturating_sub(4)));
-                let mut lines: Vec<Line> = title
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, text)| match text.strip_prefix(&key) {
-                        Some(rest) if i == 0 => {
-                            Line::from(vec![key.clone().bold(), rest.to_owned().into()])
-                        }
-                        _ if i == 0 => Line::from(text).bold(),
-                        _ => Line::from(format!("  {text}")),
-                    })
-                    .collect();
-                if attention {
-                    lines = lines.into_iter().map(|l| l.fg(Color::Yellow)).collect();
-                }
-                let mut notes = self.warnings(row);
-                let agent = self.agent_state(row);
-                if agent != NO_AGENT {
-                    notes.insert(0, &agent);
-                }
-                if !notes.is_empty() {
-                    lines.push(Line::from(format!("  {}", notes.join(", "))).dim());
-                }
-                items.push(ListItem::new(Text::from(lines)));
-            }
-        }
-        let list = List::new(items)
-            .highlight_symbol("> ")
-            .highlight_spacing(HighlightSpacing::Always)
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-            // Keep the next issues in view while scrolling.
-            .scroll_padding(2);
-        let mut state = ListState::default().with_selected(selected);
-        frame.render_stateful_widget(list, area, &mut state);
     }
 
     fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
@@ -805,7 +820,7 @@ mod tests {
     use std::convert::Infallible;
     use std::sync::{Arc, Mutex};
 
-    fn row(key: &str, status: &str) -> OverviewRow {
+    pub(super) fn row(key: &str, status: &str) -> OverviewRow {
         let mut issue = Issue::new(key, format!("Summary of {key}"), status);
         issue.last_synced = Some(Utc::now());
         OverviewRow {
@@ -816,7 +831,7 @@ mod tests {
         }
     }
 
-    fn with_session(mut row: OverviewRow, status: SessionStatus) -> OverviewRow {
+    pub(super) fn with_session(mut row: OverviewRow, status: SessionStatus) -> OverviewRow {
         row.sessions.push(Session {
             id: 7,
             issue_key: row.issue.key.clone(),
@@ -835,7 +850,7 @@ mod tests {
     }
 
     /// To do: A-1, A-2 | Empty | Done: A-3 | (unconfigured) Odd: A-4
-    fn board() -> Board {
+    pub(super) fn board() -> Board {
         let states = ["To do", "Empty", "Done"].map(String::from).to_vec();
         let mut board = Board::new("Demo", states);
         board.set_rows(vec![
@@ -847,13 +862,17 @@ mod tests {
         board
     }
 
-    fn press(board: &mut Board, code: KeyCode) -> Action {
+    pub(super) fn press(board: &mut Board, code: KeyCode) -> Action {
         board.on_key(KeyEvent::from(code))
     }
 
-    fn screen(board: &Board, width: u16, height: u16) -> String {
+    pub(super) fn screen(board: &Board, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| board.draw(f)).unwrap();
+        terminal
+            .draw(|f| {
+                board.draw(f);
+            })
+            .unwrap();
         terminal.backend().to_string()
     }
 
@@ -1056,55 +1075,6 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_board_is_one_list_that_runs_through_every_status() {
-        let mut b = board();
-        b.narrow = true;
-        b.set_agents(Ok([("A-3".to_owned(), Activity::NeedsPermission)].into()));
-        let s = screen(&b, 48, 16);
-        for text in [
-            "To do (2)",
-            "> A-1 Summary of A-1",
-            "Done (1)",
-            "! A-3 Summary",
-            "agent needs permission",
-            "Odd (1)",
-            "A-4",
-            "q quit",
-        ] {
-            assert!(s.contains(text), "missing {text}:\n{s}");
-        }
-        assert!(!s.contains("Empty") && !s.contains("no agent"), "{s}");
-
-        let mut visit = |code, expected: &[&str]| {
-            for key in expected {
-                press(&mut b, code);
-                assert_eq!(b.selected.as_deref(), Some(*key), "{code:?}");
-            }
-        };
-        visit(KeyCode::Down, &["A-2", "A-3", "A-4", "A-4"]);
-        visit(KeyCode::Up, &["A-3", "A-2", "A-1", "A-1"]);
-        visit(KeyCode::Right, &["A-3", "A-4", "A-4"]);
-        visit(KeyCode::Left, &["A-3", "A-1", "A-1"]);
-        for height in 0..12 {
-            screen(&b, 10, height); // must not panic
-        }
-
-        // Work under way and work to start come first, also when moving.
-        b.first = vec!["Odd".into(), "Done".into()];
-        let s = screen(&b, 48, 16);
-        let at = |text| s.find(text).unwrap();
-        assert!(at("Odd (1)") < at("Done (1)") && at("Done (1)") < at("To do (2)"));
-        b.selected = Some("A-4".into());
-        for expected in ["A-3", "A-1"] {
-            press(&mut b, KeyCode::Down);
-            assert_eq!(b.selected.as_deref(), Some(expected));
-        }
-
-        b.rows[0].issue.summary = "A title too long for one line keeps its ending".into();
-        assert!(screen(&b, 30, 20).contains("ending"));
-    }
-
-    #[test]
     fn t_switches_the_agent_that_s_starts() {
         let mut b = board();
         assert!(!screen(&b, 130, 20).contains("agent:"));
@@ -1201,7 +1171,9 @@ mod tests {
             for &code in keys {
                 tx.send(Event::Key(KeyEvent::from(code))).unwrap();
             }
-            event_loop(&mut terminal, rx, &config, &db).await.unwrap();
+            event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()))
+                .await
+                .unwrap();
             terminal.backend().to_string()
         };
         let quit = KeyCode::Char('q');
@@ -1365,7 +1337,7 @@ mod tests {
             screen.shows(5, &["> ! PROJ-12"]).await;
             send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db);
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
         let both = async { tokio::join!(run, script).0 };
         tokio::time::timeout(Duration::from_secs(60), both)
             .await
@@ -1400,7 +1372,7 @@ mod tests {
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                 .unwrap();
         };
-        let run = event_loop(&mut terminal, rx, &config, &db);
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
         let both = async { tokio::join!(run, quit_after_sync).0 };
         tokio::time::timeout(std::time::Duration::from_secs(30), both)
             .await

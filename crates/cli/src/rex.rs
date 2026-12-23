@@ -127,6 +127,16 @@ pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> 
     })
 }
 
+/// Open a web page on the device that shows this pane.
+pub async fn open(url: &str) -> Result<()> {
+    let out = rex(&["open", url]).await?;
+    if !out.status.success() {
+        let error = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", error.trim().trim_start_matches("Error: "));
+    }
+    Ok(())
+}
+
 /// What an agent is doing, as its harness reports it to Rex. None of these say
 /// whether the work succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
