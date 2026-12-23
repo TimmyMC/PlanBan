@@ -3,7 +3,8 @@ name: Mutation testing
 # Weekly mutation testing of the engine (`clabby-core`) with cargo-mutants (issue #23).
 # Mutation testing validates that the suite *catches* bugs, not just that lines execute —
 # it's the complement to the line-coverage floor. It's far too slow for per-PR CI, so it
-# runs on a weekly schedule and is report-only: results are surfaced as a job summary plus
+# runs on a weekly schedule, only if something was merged since the last successful run.
+# It is report-only: results are surfaced as a job summary plus
 # an uploaded `mutants.out` artifact. (Auto-filing a tracking issue is a planned follow-up.)
 #
 # Runs on windows-latest to match the only platform the suite is validated on (the rest of
@@ -19,6 +20,7 @@ on:
 # Report-only: needs nothing beyond reading the repo.
 permissions:
   contents: read
+  actions: read # find the last successful run
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,7 +30,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Skip the weekly run when nothing was merged since the last successful one. Comparing
+  # commits instead of dates keeps a late scheduled run from missing a merge.
+  changes:
+    name: Check for merges since the last run
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          last=$(gh run list --workflow mutants.yml --branch trunk --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$last" = "$GITHUB_SHA" ]; then run=false; fi
+          echo "Last successful run: ${last:-none}. This commit: $GITHUB_SHA. Run: $run" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   mutants:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: cargo-mutants (core, part ${{ matrix.shard }} of 0-3)
     runs-on: windows-latest
     # Each part tests a quarter of the mutants and writes its own summary and artifact.
