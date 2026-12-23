@@ -13,10 +13,10 @@ name: Auto-merge
 # Either way the merge step re-verifies: not draft, no `do-not-merge`, CI complete
 # is green, and the author/approval rule below is satisfied.
 #
-# Cascade: after queuing a merge, this workflow dispatches auto-update-prs.yml via
-# workflow_dispatch so remaining behind PRs get swept. The normal `push` trigger on
-# auto-update never fires — GitHub's recursion guard blocks push events from
-# GITHUB_TOKEN merges — but workflow_dispatch is exempt from that guard.
+# After a merge this dispatches CI on trunk: GitHub's recursion guard blocks `push`
+# events from GITHUB_TOKEN merges, but not workflow_dispatch. While that CI is red, only
+# a PR that already contains the current trunk may merge, which is how a fix lands.
+# trunk-health.yml dispatches the PRs that waited once trunk is green again.
 #
 # Author/approval rule:
 #   * owner PR, or Dependabot bump with 100% compatibility score → CI green is enough.
@@ -36,6 +36,12 @@ on:
     types: [completed]
   pull_request_review:
     types: [submitted]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to merge if eligible"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -53,6 +59,7 @@ jobs:
     # what flips it green, and automerge must fire on it. review: an approval landing
     # after CI already finished. The merge step re-verifies everything either way.
     if: >
+      github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        (github.event.workflow_run.event == 'pull_request' ||
@@ -70,7 +77,7 @@ jobs:
           REVIEWER_LOGINS: ${{ vars.REVIEWER_LOGINS }}
           EVENT: ${{ github.event_name }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-          REVIEW_PR: ${{ github.event.pull_request.number }}
+          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
         run: |
           set -euo pipefail
 
@@ -139,17 +146,21 @@ jobs:
             echo "PR #$pr not yet eligible (needs a reviewer or owner approval)."; exit 0
           fi
 
+          # 5) Trunk must be green, unless this PR was tested on top of it.
+          trunk=$(gh run list --workflow ci-complete.yml --branch trunk --status completed --limit 50 \
+            --json event,conclusion --jq '[.[] | select(.event != "pull_request"
+              and (.conclusion == "success" or .conclusion == "failure"))][0].conclusion // "none"')
+          if [ "$trunk" = "failure" ]; then
+            behind=$(gh api "repos/$GH_REPO/compare/trunk...$head" --jq .behind_by)
+            if [ "$behind" != 0 ]; then
+              echo "Trunk is red and PR #$pr is $behind commits behind it — wait."; exit 0
+            fi
+          fi
+
           echo "PR #$pr eligible (CI green, approval/author OK) — squash-merging."
           # --auto lets GitHub queue the merge through the branch-protection ruleset
           # rather than attempting an immediate merge that the ruleset may reject.
           gh pr merge "$pr" --match-head-commit "$head" --squash --delete-branch --auto
-
-          # Kick off the auto-update sweep for remaining open PRs. The normal push
-          # trigger on auto-update-prs.yml never fires because GitHub's recursion
-          # guard blocks push events when GITHUB_TOKEN does the squash merge.
-          # workflow_dispatch is exempt from that guard and does fire.
-          gh workflow run auto-update-prs.yml --repo "$GH_REPO" --ref trunk \
-            || echo "::warning::cascade dispatch failed — sweep must be triggered manually"
 
           # Merges made with GITHUB_TOKEN have left linked issues open, which keeps the
           # issues they block from starting. --auto may also merge a little later.
@@ -161,6 +172,7 @@ jobs:
           if [ "$state" != "MERGED" ]; then
             echo "::warning::PR #$pr has not merged yet — close its linked issues by hand"; exit 0
           fi
+          gh workflow run ci-complete.yml --ref trunk || echo "::warning::could not start CI on trunk"
           gh pr view "$pr" --json closingIssuesReferences --jq '
               .closingIssuesReferences[]
               | select("\(.repository.owner.login)/\(.repository.name)" == env.GH_REPO) | .number' |
