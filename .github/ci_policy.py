@@ -27,12 +27,14 @@ def wants_review(pr):
             and pr["reviewDecision"] != "APPROVED" and (own or labeled))
 
 
-def next_unreviewed(prs):
-    """The oldest PR that wants a review and has none from Claude on its last commit."""
+def next_unreviewed(prs, tried=()):
+    """The oldest green PR that wants a review and has none from Claude on its last commit.
+    Commits in `tried` are left out, so a review that keeps failing isn't requested in a loop."""
     def reviewed(pr):
         return any(r["author"]["login"] == "claude" and r["commit"]["oid"] == pr["headRefOid"]
                    for r in pr["reviews"])
-    return min((pr["number"] for pr in prs if wants_review(pr) and not reviewed(pr)), default=None)
+    return min((pr["number"] for pr in prs if wants_review(pr) and not reviewed(pr)
+                and pr["headRefOid"] not in tried and review_ready(pr, pr["headRefOid"], advisory=True)), default=None)
 
 
 def review_ready(pr, head, advisory=False):
@@ -75,7 +77,10 @@ def gh(*args):
 def review(command, number, head, mode):
     pr = gh("pr", "view", number, "--json", "headRefOid,statusCheckRollup")
     if pr["headRefOid"] != head:
-        sys.exit("PR head changed during review")
+        if command == "prepare":
+            sys.exit("PR head changed before the review")
+        # Claude may have reviewed a commit pushed meanwhile. Only the newest one counts.
+        head = pr["headRefOid"]
     pages = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/" + number + "/reviews")
     result = verdict([r for page in pages for r in page], head, mode == "true")
     if command == "prepare":
@@ -94,9 +99,13 @@ def review(command, number, head, mode):
 if __name__ == "__main__":
     if sys.argv[1:] == ["wanted"]:
         sys.exit(not wants_review(json.load(sys.stdin)))
-    elif sys.argv[1:] == ["next"]:
-        fields = "number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,reviews"
-        print(next_unreviewed(gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)) or "")
+    elif sys.argv[1:2] == ["next"]:
+        fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
+                  "reviews,statusCheckRollup")
+        prs = {pr["number"]: pr for pr in gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)}
+        number = next_unreviewed(prs.values(), " ".join(sys.argv[2:]).split())
+        if number:
+            print(number, prs[number]["headRefOid"])
     elif len(sys.argv) > 1:
         review(*sys.argv[1:])
     elif not jobs_pass(json.load(sys.stdin)):

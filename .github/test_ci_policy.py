@@ -1,6 +1,9 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 
-from ci_policy import jobs_pass, next_unreviewed, review_ready, verdict, wants_review
+from ci_policy import jobs_pass, next_unreviewed, review, review_ready, verdict, wants_review
 
 
 class RequiredJobs(unittest.TestCase):
@@ -24,8 +27,11 @@ class RequiredJobs(unittest.TestCase):
 
 
 class Reviewer(unittest.TestCase):
+    GREEN = [dict(name=name, workflowName=workflow, conclusion="SUCCESS", status="COMPLETED")
+             for name, workflow in (("CI complete", "CI complete"), ("Analyze (rust)", "CodeQL"))]
     PR = dict(number=5, state="OPEN", baseRefName="trunk", isDraft=False, reviewDecision="REVIEW_REQUIRED",
-              headRefOid="abc", labels=[], author={"login": "Zlyzart"}, isCrossRepository=False, reviews=[])
+              headRefOid="abc", labels=[], author={"login": "Zlyzart"}, isCrossRepository=False, reviews=[],
+              statusCheckRollup=GREEN)
 
     def test_only_forks_and_dependabot_need_the_label(self):
         self.assertTrue(wants_review(self.PR))
@@ -45,6 +51,34 @@ class Reviewer(unittest.TestCase):
         for reviews in (by("claude", "old"), by("someone", "abc")):
             self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=reviews)]), 5)
         self.assertIsNone(next_unreviewed([]))
+
+    def test_each_waiting_pr_is_requested_once(self):
+        prs = [dict(self.PR, number=n, headRefOid=f"head{n}") for n in (3, 1, 2)]
+        tried, order = [], []
+        while (number := next_unreviewed(prs, tried)) is not None:
+            order.append(number)
+            tried.append(f"head{number}")
+        self.assertEqual(order, [1, 2, 3])
+        # A new commit is worth another try.
+        self.assertEqual(next_unreviewed([*prs, dict(self.PR, number=1, headRefOid="new")], tried), 1)
+
+    def test_a_pr_that_is_not_green_does_not_hold_up_the_next(self):
+        newer = dict(self.PR, number=9)
+        for checks in ([], self.GREEN[:1], [dict(c, conclusion="FAILURE") for c in self.GREEN],
+                       [dict(c, status="IN_PROGRESS") for c in self.GREEN]):
+            self.assertEqual(next_unreviewed([dict(self.PR, statusCheckRollup=checks), newer]), 9)
+
+    def test_a_commit_pushed_during_the_review_counts_if_claude_reviewed_it(self):
+        def run(command, reviewed):
+            answers = [dict(headRefOid="new", statusCheckRollup=self.GREEN),
+                       [[dict(user={"login": "claude[bot]"}, commit_id=reviewed, state="APPROVED")]]]
+            with patch("ci_policy.gh", side_effect=answers), redirect_stdout(StringIO()) as out:
+                review(command, "5", "old", "false")
+            return out.getvalue().strip()
+        self.assertEqual(run("verify", "new"), "APPROVED")
+        for command, reviewed in (("verify", "old"), ("prepare", "new")):
+            with self.subTest(command=command), self.assertRaises(SystemExit):
+                run(command, reviewed)
 
     def test_wait_for_ci_and_codeql_on_the_selected_head(self):
         ci = dict(name="CI complete", workflowName="CI complete", conclusion="SUCCESS", status="COMPLETED")

@@ -12,6 +12,10 @@ on:
         description: "PR number to review"
         required: true
         type: string
+      tried:
+        description: "Leave empty. Set by agent-next.yml"
+        required: false
+        type: string
 
 permissions:
   checks: read
@@ -27,13 +31,18 @@ concurrency:
   # more than one reviewer runs concurrently (the main usage-limit / token lever).
   # Redundant triggers don't waste tokens: the resolve step skips already-reviewed or
   # already-approved PRs before the model step runs.
-  group: agents-global
+  # A run that will be skipped stays out of the queue, where it would cancel a waiting one.
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request' ||
+    github.event.workflow_run.event == 'dynamic') && 'agents-global' || format('agents-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   review:
     name: Review agent PR
     runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.pick.outputs.head }}
     if: >
       vars.AGENTS_ENABLED == 'true' &&
       github.ref == 'refs/heads/trunk' &&
@@ -152,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$ADVISORY")
-          echo "Verified Claude review for $HEAD_SHA: $result"
+          echo "Verified Claude review: $result"
           case "$result" in
             APPROVED) add=review:passed; remove=review:changes-requested ;;
             CHANGES_REQUESTED) add=review:changes-requested; remove=review:passed ;;
@@ -163,10 +172,24 @@ jobs:
                 --jq '.[] | select(.user.login == "claude[bot]" and .state == "CHANGES_REQUESTED") | .id' |
                 while read -r id; do
                   gh api -X PUT "repos/$GH_REPO/pulls/$PR/reviews/$id/dismissals" --silent \
-                    -f event=DISMISS -f message="Claude found no defect in $HEAD_SHA."
+                    -f event=DISMISS -f message="Claude found no defect in its latest review."
                 done
               gh pr edit "$PR" --remove-label review:changes-requested
               echo "Human approval still required."; exit 0 ;;
             *) exit 1 ;;
           esac
           gh pr edit "$PR" --add-label "$add" --remove-label "$remove"
+
+  next:
+    name: Next review
+    needs: review
+    if: ${{ !cancelled() && needs.review.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/agent-next.yml
+    with:
+      tried: ${{ github.event.inputs.tried }} ${{ needs.review.outputs.head }}

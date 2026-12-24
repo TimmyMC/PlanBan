@@ -30,9 +30,12 @@ permissions:
 
 # Serialize ALL agent workflows through one repo-wide queue so we never run more
 # than one model session at a time — the main lever that keeps us inside the
-# Claude usage limit. cancel-in-progress:false so a queued run isn't dropped.
+# Claude usage limit. GitHub cancels a waiting run when another joins, so a label event
+# that will be skipped stays out of the queue.
 concurrency:
-  group: agents-global
+  group: >-
+    ${{ (github.event_name != 'issues' || github.event.label.name == 'status:unrefined') &&
+    'agents-global' || format('agents-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -123,3 +126,15 @@ jobs:
 
             Use `gh issue edit --add-label/--remove-label` and `gh issue comment`. Make the
             labels and exactly one comment; then stop.
+
+  next:
+    name: Next review
+    needs: refine
+    if: ${{ !cancelled() && needs.refine.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/agent-next.yml
