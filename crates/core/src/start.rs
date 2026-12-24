@@ -207,7 +207,14 @@ async fn new_run(
             "agent '{agent}' is not in [start.launch]"
         )));
     }
-    let branch = template::render(&start.branch, &json!({ "key": key }))?;
+    let name = template::render(&start.branch, &json!({ "key": key }))?;
+    // An earlier start of this issue keeps its branch, so take the next free name.
+    let mut branch = name.clone();
+    let mut attempt = 1;
+    while git::branch_exists(&config.repo_dir(), &branch).await? {
+        attempt += 1;
+        branch = format!("{name}-{attempt}");
+    }
     // Absolute, because the terminal does not share this process's directory.
     let path = std::path::absolute(config.worktrees_dir().join(key))?;
     db.insert_run(key, agent, &branch, &path.display().to_string())

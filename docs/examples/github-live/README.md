@@ -123,6 +123,7 @@ interrupted removal is finished later. Links in it are removed, never followed.
 
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
 leaves the issue `in-progress`, because only a person can make it ready again.
+Starting it again uses a fresh branch, such as `clabby/GH-1-2`. The old one is kept.
 
 ## Cache behavior
 
