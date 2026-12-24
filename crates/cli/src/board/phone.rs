@@ -224,6 +224,7 @@ impl Board {
         };
         let git = self.selected_row().filter(|row| row.git.is_some());
         let git = git.map(|row| git_cell(&row.git));
+        let git = git.filter(|git| git != "clean");
         let button = if area.height >= 20 { 3 } else { 1 };
         // A rule and the facts. Tall buttons start half a row down, which is their margin.
         let facts = chips

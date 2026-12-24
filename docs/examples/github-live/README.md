@@ -35,7 +35,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 | Key | Command | Effect |
 | --- | --- | --- |
-| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a new Rex window |
+| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
 | `g` | `focus KEY` | Goes to that agent's pane |
 | `a` | | Selects the next issue needing attention |

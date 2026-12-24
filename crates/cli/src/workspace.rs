@@ -29,7 +29,7 @@ async fn open_pane(run: &Run) -> Result<Option<Pane>> {
 pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> Result<String> {
     let here = rex::here().await?;
     let here =
-        here.context("run this inside a Rex session, so the agent has a window to open in")?;
+        here.context("run this inside a Rex session, so the agent has a pane to open beside")?;
     let _lock = start::lock(config)?;
     let (mut run, argv) = match start::prepare(db, config, &EventBus::new(), key, agent).await? {
         Prepared::Launch { run, argv } => (run, argv),
@@ -51,11 +51,13 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
         None => {
             let intent = Pane {
                 block: None,
-                ..here
+                ..here.clone()
             };
             start::launching(db, &mut run, serde_json::to_string(&intent)?).await?;
             let cwd = Path::new(&run.worktree_path);
-            rex::launch(&intent.session, &run.label(), cwd, &argv).await?
+            let runs = db.open_runs().await?;
+            let agents: Vec<_> = runs.iter().filter_map(|r| pane(r).ok()?).collect();
+            rex::launch(&here, &agents, &run.label(), cwd, &argv).await?
         }
     };
     start::launched(db, &mut run, serde_json::to_string(&pane)?).await?;
