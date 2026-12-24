@@ -25,7 +25,8 @@ async fn open_pane(run: &Run) -> Result<Option<Pane>> {
     }
 }
 
-/// Start an agent on an issue, or continue an interrupted start.
+/// Start an agent on an issue, continue an interrupted start, or reopen an agent whose
+/// pane is closed.
 pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> Result<String> {
     let here = rex::here().await?;
     let here =
@@ -34,16 +35,18 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
     let (mut run, argv) = match start::prepare(db, config, &EventBus::new(), key, agent).await? {
         Prepared::Launch { run, argv } => (run, argv),
         Prepared::Running(run) => {
-            return Ok(match open_pane(&run).await? {
-                Some(_) => format!("{key} is already running {}", run.agent),
-                None => format!(
-                    "{key} was already started, but its pane is closed. Its work is in {}",
-                    run.worktree_path
-                ),
-            });
+            if open_pane(&run).await?.is_some() {
+                return Ok(format!("{key} is already running {}", run.agent));
+            }
+            let argv = start::reopen(db, config, &run).await?;
+            (run, argv)
         }
     };
 
+    let done = match run.session_id {
+        Some(_) => "Reopened",
+        None => "Started",
+    };
     // An interrupted launch may have opened a pane without recording it.
     let adopted = open_pane(&run).await?;
     let pane = match adopted {
@@ -62,7 +65,7 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
     };
     start::launched(db, &mut run, serde_json::to_string(&pane)?).await?;
     Ok(format!(
-        "Started {} on {key} in {}",
+        "{done} {} on {key} in {}",
         run.agent, run.worktree_path
     ))
 }

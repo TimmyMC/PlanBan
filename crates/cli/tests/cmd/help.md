@@ -16,7 +16,7 @@ Commands:
   sync      Pull issues from the tracker and reconcile them locally
   status    Show the overview dashboard
   board     Browse and start issues on a keyboard-driven board
-  start     Start an agent on an issue in its own worktree and Rex window
+  start     Start an agent on an issue in its own worktree and Rex pane, or reopen it there
   focus     Focus an issue's agent in Rex, or the board when no issue is given
   release   Remove an issue's workspace if nothing would be lost. Without an issue, releases every workspace whose work has been delivered
   issue     Issue operations

@@ -190,6 +190,10 @@ fn the_work_profile_only_adds_managed_starts() {
     assert_eq!(work.db_file(), read_only.db_file());
     let start = work.start.unwrap();
     assert!(start.launch.contains_key(&start.agent));
+    for (agent, argv) in &start.launch {
+        let resumes = argv[1].contains("An earlier agent may have been interrupted here");
+        assert!(resumes, "{agent}");
+    }
     assert_eq!(start.review.unwrap(), "node review.mjs {{ branch }}");
 }
 

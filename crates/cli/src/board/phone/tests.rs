@@ -460,3 +460,20 @@ fn blocked_cleanup_is_shown_in_full_and_moves_the_issue() {
         assert!(s.contains(text), "missing {text}:\n{s}");
     }
 }
+
+#[test]
+fn a_disconnected_agent_is_reopened_with_two_presses() {
+    let mut b = phone();
+    b.set_agents(Ok([("W-1".to_owned(), Activity::Disconnected)].into()));
+    b.selected = Some("W-1".to_owned());
+    b.starter = Some("claude".into());
+    // The issue keeps its own agent, whatever `t` chose.
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Reopen codex"));
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Tap to confirm"));
+    let start = Action::Start("W-1".to_owned());
+    assert_eq!(press(&mut b, KeyCode::Enter), start);
+
+    b.starter = None;
+    assert!(!screen(&b, CLOSED.0, CLOSED.1).contains("Reopen"));
+}
