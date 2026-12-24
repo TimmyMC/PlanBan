@@ -296,7 +296,13 @@ fn review_reports_the_first_state_that_applies() {
         }
         let printed = review(json!([pull(231, fields.clone())]), behind);
         let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
-        let expected = json!({"text": format!("#231 {text}"), "attention": attention});
+        let color = match text {
+            "merged" => "a371f7",
+            "closed without merging" => "f85149",
+            _ => "3fb950",
+        };
+        let text = format!("#231 {text}");
+        let expected = json!({"text": text, "attention": attention, "color": color});
         assert_eq!(printed, expected);
     }
 }
@@ -319,9 +325,10 @@ fn a_merge_that_lacks_local_commits_needs_attention() {
         let fixture = json!({"pulls": [merged], "behind": 0, "local": local});
         serde_json::from_str::<serde_json::Value>(&review_fixture(&fixture)).unwrap()
     };
-    let differ = json!({"text": "#231 merged, but local commits differ", "attention": true});
+    let differ = json!({"text": "#231 merged, but local commits differ", "attention": true,
+        "color": "a371f7"});
     assert_eq!(printed(json!("bbb")), differ);
-    let merged = json!({"text": "#231 merged", "attention": false});
+    let merged = json!({"text": "#231 merged", "attention": false, "color": "a371f7"});
     assert_eq!(printed(json!("aaa")), merged);
     assert_eq!(printed(json!(null)), merged, "there is no local branch");
 }

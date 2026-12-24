@@ -513,3 +513,27 @@ fn a_disconnected_agent_is_reopened_with_two_presses() {
     b.starter = None;
     assert!(!screen(&b, CLOSED.0, CLOSED.1).contains("Reopen"));
 }
+
+#[test]
+fn the_pr_dot_is_colored_and_only_on_the_first_line() {
+    let mut b = phone();
+    let mut failed = review("#7 failed: Lint & test, Coverage, Desktop app, Docs", true);
+    failed.color = Some("3fb950".to_owned());
+    b.set_reviews(Ok([("W-1".to_owned(), failed)].into()));
+    // The text alone would fit in 51 columns after the edge, but not with the dot.
+    let mut terminal = Terminal::new(TestBackend::new(53, 53)).unwrap();
+    terminal.draw(|f| drop(b.draw(f))).unwrap();
+    let s = terminal.backend().to_string();
+    assert!(s.contains("● #7 failed:") && !s.contains("Desktop app, Docs"));
+    assert_eq!(s.matches('●').count(), 1, "{s}");
+    let cells = terminal.backend().buffer().content();
+    let dot = cells.iter().find(|c| c.symbol() == "●").unwrap();
+    assert_eq!(dot.fg, Color::Rgb(0x3f, 0xb9, 0x50));
+
+    // An issue shortened to one line has no PR text, so no dot either.
+    let mut open = review("#8 waiting for review", false);
+    open.color = Some("3fb950".to_owned());
+    b.set_reviews(Ok([("L-1".to_owned(), open)].into()));
+    assert!(screen(&b, 57, 53).contains('●'));
+    assert!(!screen(&b, 57, 18).contains('●'));
+}

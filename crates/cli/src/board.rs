@@ -29,7 +29,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Text};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use serde::{Deserialize, Serialize};
@@ -847,7 +847,10 @@ impl Board {
             Line::from(self.agent_state(row)).dim(),
         ];
         let review = self.reviews.get(&row.issue.key);
-        lines.extend(review.map(|r| Line::from(r.text.as_str()).dim()));
+        lines.extend(review.map(|r| {
+            let dot = dot(r).map(|color| format!("{DOT} ").fg(color));
+            Line::from_iter(dot.into_iter().chain([r.text.as_str().dim()]))
+        }));
         lines.extend(self.cleanup_blocked(&row.issue.key).map(Line::from));
         lines.extend(self.warnings(row).into_iter().map(Line::from));
         ListItem::new(Text::from(lines))
@@ -904,7 +907,12 @@ impl Board {
         }
         lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
         if let Some(review) = self.reviews.get(&issue.key) {
-            lines.push(Line::from(format!("PR:       {}", review.text)));
+            let dot = dot(review).map(|color| format!("{DOT} ").fg(color));
+            let text = Span::from(review.text.clone());
+            let label = Span::from("PR:       ");
+            lines.push(Line::from_iter(
+                [label].into_iter().chain(dot).chain([text]),
+            ));
         }
         if let Some(blocked) = self.cleanup_blocked(&issue.key) {
             lines.push(Line::from(format!("Warning:  {blocked}")).fg(Color::Yellow));
@@ -915,6 +923,18 @@ impl Board {
         }
         lines
     }
+}
+
+/// Marks the review of an issue in the color its command chose.
+const DOT: &str = "●";
+
+/// The color of a review's dot. Anything but six hex digits means no dot.
+fn dot(review: &Review) -> Option<Color> {
+    let hex = review.color.as_deref()?;
+    let valid = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| valid)?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Some(Color::Rgb(r, g, b))
 }
 
 /// Break text into lines of at most `width`, only at separators.
@@ -1175,7 +1195,11 @@ mod tests {
 
     pub(super) fn review(text: &str, attention: bool) -> Review {
         let text = text.to_owned();
-        Review { text, attention }
+        Review {
+            text,
+            attention,
+            color: None,
+        }
     }
 
     #[test]
@@ -1206,6 +1230,34 @@ mod tests {
         let s = screen(&b, 130, 20);
         assert_eq!(s.matches("PR state unknown").count(), 2, "{s}");
         assert!(s.contains("0 need attention"), "{s}");
+    }
+
+    #[test]
+    fn a_review_color_shows_a_dot_and_anything_else_changes_nothing() {
+        let mut b = board();
+        press(&mut b, KeyCode::Down);
+        let mut show = |color: Option<&str>| {
+            let mut merged = review("#7 merged", false);
+            merged.color = color.map(str::to_owned);
+            b.set_reviews(Ok([("A-2".to_owned(), merged)].into()));
+            b.details = None;
+            let card = screen(&b, 130, 20);
+            b.details = Some(0);
+            (card, screen(&b, 80, 20))
+        };
+        let (card, details) = show(Some("a371f7"));
+        assert!(card.contains("● #7 merged"), "{card}");
+        assert!(details.contains("PR:       ● #7 merged"), "{details}");
+        let plain = show(None);
+        assert!(plain.0.contains("#7 merged") && !plain.0.contains('●'));
+        for bad in ["", "a371f", "a371f70", "+371f7", "purple", "é71f7"] {
+            assert_eq!(show(Some(bad)), plain, "{bad}");
+        }
+
+        let mut colored = review("", false);
+        colored.color = Some("A371f7".to_owned());
+        assert_eq!(dot(&colored), Some(Color::Rgb(0xa3, 0x71, 0xf7)));
+        assert!(workspace::unknown_review().color.is_none());
     }
 
     pub(super) fn synced(board: &Board, blocked: &[(&str, &str)]) -> Synced {

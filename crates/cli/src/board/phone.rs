@@ -18,7 +18,7 @@ mod chips;
 use chips::Chips;
 pub(super) use chips::{remove_picture, Picture};
 
-use super::{pack, Action, Activity, Board, OverviewRow, NO_AGENT};
+use super::{dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
 use crate::render::git_cell;
 
 /// Narrower screens get this layout. A phone in portrait is 57 columns.
@@ -389,14 +389,26 @@ impl Board {
                 }
                 lines.push((first.into(), Some(key)));
                 if let Some(review) = self.reviews.get(key).filter(|_| !brief) {
-                    for text in pack(&review.text, " ", width.saturating_sub(2)) {
+                    let mut dot = dot(review);
+                    let text = match dot {
+                        Some(_) => format!("{DOT} {}", review.text),
+                        None => review.text.clone(),
+                    };
+                    for text in pack(&text, " ", width.saturating_sub(2)) {
+                        // Only the first line starts with the dot.
+                        let dot = dot.take().map(|color| DOT.fg(color));
+                        let text = match dot {
+                            Some(_) => text.trim_start_matches(DOT).to_owned(),
+                            None => text,
+                        };
                         let text = Span::from(text);
                         let text = if review.attention {
                             text.fg(color)
                         } else {
                             text.dim()
                         };
-                        lines.push((vec![edge(), text].into(), Some(key)));
+                        let line = [edge()].into_iter().chain(dot).chain([text]);
+                        lines.push((Line::from_iter(line), Some(key)));
                     }
                 }
                 if let Some(blocked) = self.cleanup_blocked(key).filter(|_| !brief) {
