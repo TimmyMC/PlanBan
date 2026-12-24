@@ -53,7 +53,9 @@ alternatives just to have something to say; only raise one if it is genuinely be
 
 Use the plugin's `grilling` skill when available. For design decisions consult
 the shared glossary. With or without the plugin, read the
-code first and ask only about unresolved decisions. Cover these questions:
+code first and ask only about unresolved decisions. When the operator shows a clear new like or
+dislike, ask whether to add it to [their taste](../../../docs/taste.md), and save it with the PR
+for that work. Cover these questions:
 
 - What exact behavior changes? (inputs → outputs, or acceptance criteria)
 - Which files / modules are in scope?
