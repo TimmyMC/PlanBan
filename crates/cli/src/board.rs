@@ -44,6 +44,7 @@ mod phone;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
+const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
 const SYNC: Duration = Duration::from_secs(5 * 60);
 const REVIEW: Duration = Duration::from_secs(60);
@@ -647,6 +648,13 @@ impl Board {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
                 };
+                let outside = self.selected_row().is_some_and(|r| self.started_outside(r));
+                if c == 'g' && outside {
+                    self.notice = Some(format!(
+                        "{key} was {OUTSIDE}, so its agent cannot be opened"
+                    ));
+                    return Action::None;
+                }
                 return if c == 's' {
                     Action::Start(key)
                 } else {
@@ -856,11 +864,19 @@ impl Board {
         ListItem::new(Text::from(lines))
     }
 
+    /// Claimed, but not by a start of ours: there is no agent we know of.
+    fn started_outside(&self, row: &OverviewRow) -> bool {
+        self.first.first() == Some(&row.issue.local_status)
+            && row.sessions.is_empty()
+            && !self.agents.contains_key(&row.issue.key)
+    }
+
     fn agent_state(&self, row: &OverviewRow) -> String {
         let name = row.sessions.last().and_then(|s| s.agent.as_deref());
         let name = name.unwrap_or("agent");
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
+            None if self.started_outside(row) => OUTSIDE.to_owned(),
             None if row.sessions.is_empty() => NO_AGENT.to_owned(),
             None => format!("{name} {}", session_cell(&row.sessions)),
         }
@@ -1336,6 +1352,35 @@ mod tests {
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
         assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
         assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[test]
+    fn a_claimed_issue_without_an_agent_was_started_outside() {
+        let outside = "started outside Clabby";
+        let mut b = board();
+        b.selected = Some("A-3".into());
+        let focus = || Action::Focus("A-3".into());
+        assert!(!screen(&b, 130, 20).contains(outside), "no [start]");
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
+
+        b.first = vec!["Done".into(), "To do".into()];
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches(outside).count(), 1, "{s}");
+        assert_eq!(s.matches("no agent").count(), 3, "{s}");
+        assert_eq!(press(&mut b, KeyCode::Char('g')), Action::None);
+        let s = screen(&b, 130, 20);
+        assert!(s.contains("A-3 was started outside Clabby"), "{s}");
+        press(&mut b, KeyCode::Enter);
+        let s = screen(&b, 130, 20);
+        assert!(s.contains("Agent:    started outside Clabby"), "{s}");
+
+        // An agent we started, whether or not its session is recorded yet.
+        b.set_agents(Ok([("A-3".to_owned(), Activity::Unknown)].into()));
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
+        b.set_agents(Ok(HashMap::new()));
+        let row = b.rows.iter_mut().find(|r| r.issue.key == "A-3").unwrap();
+        *row = with_session(row.clone(), SessionStatus::Running);
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
     }
 
     #[test]

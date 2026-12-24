@@ -515,6 +515,25 @@ fn a_disconnected_agent_is_reopened_with_two_presses() {
 }
 
 #[test]
+fn an_agent_started_outside_clabby_is_explained_instead_of_offered() {
+    let mut b = phone();
+    let mut claimed = row("W-3", "doing");
+    claimed.issue.url = Some("https://example.com/W-3".into());
+    b.rows.push(claimed);
+    select(&mut b, "W-3");
+    for (width, height) in [CLOSED, KEYBOARD] {
+        let s = screen(&b, width, height);
+        assert!(s.contains("▌ W-3  started outside Clabby"), "{s}");
+        assert_eq!(s.matches("outside").count(), 1, "{s}");
+    }
+    let buttons: Vec<_> = b.buttons().into_iter().map(|(_, b)| b).collect();
+    assert_eq!(buttons, [Button::Issue]);
+    assert_eq!(press(&mut b, KeyCode::Char('g')), Action::None);
+    let s = screen(&b, CLOSED.0, CLOSED.1);
+    assert!(s.contains("W-3 was started outside Clabby"), "{s}");
+}
+
+#[test]
 fn the_pr_dot_is_colored_and_only_on_the_first_line() {
     let mut b = phone();
     let mut failed = review("#7 failed: Lint & test, Coverage, Desktop app, Docs", true);
