@@ -21,6 +21,9 @@ whether or not anyone does.
 | **Frontend UX e2e tests** *(priority)* | real user flows in a browser | `ui/tests/*.spec.ts` | Playwright |
 | **Fitness functions** | architectural invariants + use-case coverage | `crates/core/tests/architecture.rs`, the coverage gates | std test / Vitest |
 
+Put a new test beside the tests of the same behavior. Tests added at the end of a file conflict
+with every other open PR that does the same.
+
 Two deliberate emphases, both from the Constitution:
 
 - **Black-box first (§9).** A user-facing CLI use case is proven by driving the *compiled
