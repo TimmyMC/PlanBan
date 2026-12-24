@@ -326,3 +326,36 @@ fn chips_have_a_clear_gap_and_black_text_on_a_readable_color() {
     use base64::prelude::{Engine, BASE64_STANDARD};
     assert_eq!(BASE64_STANDARD.decode(sent).unwrap(), canvas.png().unwrap());
 }
+
+/// Windows can put a new window title between two writes. Inside a picture's data, that
+/// makes the terminal print the rest as text.
+#[test]
+fn each_piece_of_a_picture_is_one_console_write() {
+    struct Writes(Vec<Vec<u8>>);
+    impl std::io::Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let board = board();
+    let picture = Chips::new(&board.rows[0], 57, 2)
+        .picture(0, 0, CELL, false)
+        .unwrap();
+    let mut writes = Writes(vec![]);
+    picture.write(&mut writes).unwrap();
+    let pieces: Vec<_> = writes
+        .0
+        .iter()
+        .filter(|w| w.windows(3).any(|w| w == b"\x1b_G"))
+        .collect();
+    assert!(pieces.len() > 1, "the picture needs several pieces");
+    for piece in pieces {
+        assert!(piece.ends_with(b"\x1b\\"), "a piece was split");
+        // Rust splits longer writes to a Windows console.
+        assert!(piece.len() <= 4096, "{} bytes", piece.len());
+    }
+}
