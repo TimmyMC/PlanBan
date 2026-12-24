@@ -191,14 +191,17 @@ impl Picture {
             height,
         } = self.area;
         write!(out, "\x1b7\x1b[{};{}H", y + 1, x + 1)?;
-        let mut parts = data.as_bytes().chunks(4096).peekable();
         let mut first = format!("a=T,f=100,i=1,p=1,C=1,z=-1,c={width},r={height},");
-        while let Some(part) = parts.next() {
-            let more = u8::from(parts.peek().is_some());
-            write!(out, "\x1b_G{first}q=2,m={more};")?;
-            out.write_all(part)?;
-            write!(out, "\x1b\\")?;
+        let mut rest = data.as_str();
+        while !rest.is_empty() {
+            // Each piece must reach the console in one write. Windows can put the title of
+            // a command that starts between two writes, and the rest then shows as text.
+            // Rust splits console writes over 4096 bytes, so leave room for the header.
+            let (part, after) = rest.split_at(rest.len().min(3072));
+            let more = u8::from(!after.is_empty());
+            out.write_all(format!("\x1b_G{first}q=2,m={more};{part}\x1b\\").as_bytes())?;
             first.clear();
+            rest = after;
         }
         write!(out, "\x1b8")?;
         out.flush()
