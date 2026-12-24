@@ -24,6 +24,10 @@ They want what is useful now to be in view, and the rest to be as close as its u
 That is a spectrum, and how simple the screen is matters too. Similarly, a good default usually
 serves them better than a choice, until someone really needs the choice.
 
+They often see agents settle on the first approach that works, then keep improving it until it is
+too complex, or solves the wrong problem. They would rather you step back, question the problem
+and start over than defend work because it is already done.
+
 In code they think the same way. Whether to share, repeat or bring in a library depends on how
 often it is needed and how hard the problem is, not on a principle.
 
