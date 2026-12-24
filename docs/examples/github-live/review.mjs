@@ -23,6 +23,16 @@ function commitsBehind(pull) {
   return Number(gh("api", `repos/{owner}/{repo}/compare/${pull.baseRefName}...${pull.headRefOid}`, "--jq", ".behind_by"));
 }
 
+// The local branch's commit, or nothing if there is no such branch.
+function localCommit() {
+  if (fixture) return fixture.local;
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { encoding: "utf8" }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 // GitHub also returns results that a later run of the same check has replaced.
 function latestChecks(pull) {
   // A queued run has no start time yet, so it is the newest.
@@ -41,7 +51,11 @@ function latestChecks(pull) {
 }
 
 function progress(pull) {
-  if (pull.state === "MERGED") return ["merged", false];
+  if (pull.state === "MERGED") {
+    const local = localCommit();
+    // Clabby keeps such a workspace, because the merge may lack some of its work.
+    return local && local !== pull.headRefOid ? ["merged, but local commits differ", true] : ["merged", false];
+  }
   if (pull.state === "CLOSED") return ["closed without merging", true];
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
   if (pull.mergeable === "CONFLICTING") return ["has conflicts", true];

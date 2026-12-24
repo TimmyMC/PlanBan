@@ -394,6 +394,11 @@ impl Board {
                         lines.push((vec![edge(), text].into(), Some(key)));
                     }
                 }
+                if let Some(blocked) = self.cleanup_blocked(key).filter(|_| !brief) {
+                    for text in pack(&blocked, " ", width.saturating_sub(2)) {
+                        lines.push((vec![edge(), text.fg(color)].into(), Some(key)));
+                    }
+                }
                 if !brief {
                     for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
                         lines.push((vec![edge(), text.into()].into(), Some(key)));

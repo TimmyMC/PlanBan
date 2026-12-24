@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{Event, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
-use super::super::tests::{board, press, review, row, screen, with_session};
+use super::super::tests::{board, press, review, row, screen, synced, with_session};
 use super::super::{event_loop, refresh};
 use super::*;
 
@@ -438,4 +438,25 @@ fn pr_progress_follows_the_agent_state_and_moves_issues_that_need_help() {
     show(&mut b, review("#7 failed: Lint & test", true));
     let s = below_agent(&b, "#7 failed: Lint & test");
     assert!(s.contains("2 need you   0 in progress"), "{s}");
+}
+
+#[test]
+fn blocked_cleanup_is_shown_in_full_and_moves_the_issue() {
+    let mut b = phone();
+    let blocked = synced(
+        &b,
+        &[(
+            "W-1",
+            "3 file(s) would be lost, including notes/a-long-name.txt",
+        )],
+    );
+    b.finish_sync(Ok(blocked));
+    let s = screen(&b, CLOSED.0, CLOSED.1);
+    for text in [
+        "2 need you",
+        "cleanup blocked: 3 file(s)",
+        "a-long-name.txt",
+    ] {
+        assert!(s.contains(text), "missing {text}:\n{s}");
+    }
 }

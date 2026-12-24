@@ -5,7 +5,7 @@
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ use tokio::time::{interval, MissedTickBehavior};
 
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
-use crate::workspace;
+use crate::workspace::{self, Released};
 
 mod phone;
 
@@ -306,8 +306,7 @@ struct Synced {
     synced_from: Option<DateTime<Utc>>,
     skipped: usize,
     rows: Vec<OverviewRow>,
-    /// Outcomes of releasing delivered workspaces.
-    released: Vec<String>,
+    released: Released,
 }
 
 async fn sync_job(config: &Config, db: &Db) -> Done {
@@ -413,6 +412,8 @@ struct Board {
     agents: HashMap<String, Activity>,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
+    /// Why the last sync could not clean up a workspace, by issue key; never saved.
+    blocked: BTreeMap<String, String>,
     /// Agents that can be started, and the one `s` uses.
     starters: Vec<String>,
     starter: Option<String>,
@@ -448,6 +449,7 @@ impl Board {
             rows: Vec::new(),
             agents: HashMap::new(),
             reviews: HashMap::new(),
+            blocked: BTreeMap::new(),
             starters: Vec::new(),
             starter: None,
             selected: None,
@@ -547,6 +549,7 @@ impl Board {
         needs_attention(row)
             || agent.is_some_and(|a| a.needs_operator())
             || review.is_some_and(|r| r.attention)
+            || self.blocked.contains_key(&row.issue.key)
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -582,8 +585,9 @@ impl Board {
                 self.synced_from = synced.synced_from;
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
-                if !synced.released.is_empty() {
-                    self.notice = Some(synced.released.join("; "));
+                self.blocked = synced.released.blocked;
+                if !synced.released.messages.is_empty() {
+                    self.notice = Some(synced.released.messages.join("; "));
                 }
             }
             Err(e) => self.error = Some(format!("sync failed: {e}")),
@@ -813,6 +817,7 @@ impl Board {
         ];
         let review = self.reviews.get(&row.issue.key);
         lines.extend(review.map(|r| Line::from(r.text.as_str()).dim()));
+        lines.extend(self.cleanup_blocked(&row.issue.key).map(Line::from));
         lines.extend(self.warnings(row).into_iter().map(Line::from));
         ListItem::new(Text::from(lines))
     }
@@ -825,6 +830,11 @@ impl Board {
             None if row.sessions.is_empty() => NO_AGENT.to_owned(),
             None => format!("{name} {}", session_cell(&row.sessions)),
         }
+    }
+
+    fn cleanup_blocked(&self, key: &str) -> Option<String> {
+        let reason = self.blocked.get(key)?;
+        Some(format!("cleanup blocked: {reason}"))
     }
 
     fn warnings(&self, row: &OverviewRow) -> Vec<&'static str> {
@@ -864,6 +874,9 @@ impl Board {
         lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
         if let Some(review) = self.reviews.get(&issue.key) {
             lines.push(Line::from(format!("PR:       {}", review.text)));
+        }
+        if let Some(blocked) = self.cleanup_blocked(&issue.key) {
+            lines.push(Line::from(format!("Warning:  {blocked}")).fg(Color::Yellow));
         }
         for s in row.sessions.iter().rev() {
             let agent = s.agent.as_deref().unwrap_or("external");
@@ -1164,6 +1177,52 @@ mod tests {
         assert!(s.contains("0 need attention"), "{s}");
     }
 
+    pub(super) fn synced(board: &Board, blocked: &[(&str, &str)]) -> Synced {
+        let blocked = blocked.iter().map(|(k, r)| ((*k).into(), (*r).into()));
+        Synced {
+            synced_from: None,
+            skipped: 0,
+            rows: board.rows.clone(),
+            released: Released {
+                messages: vec![],
+                blocked: blocked.collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn blocked_cleanup_stays_on_the_issue_until_a_sync_no_longer_finds_it() {
+        let mut b = board();
+        let blocked = synced(&b, &[("A-3", "its agent pane is still open")]);
+        b.finish_sync(Ok(blocked));
+        let s = screen(&b, 200, 20);
+        for text in [
+            "1 need attention",
+            "! A-3",
+            "cleanup blocked: its agent pane",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-3"));
+        press(&mut b, KeyCode::Enter);
+        let s = screen(&b, 80, 20);
+        assert!(
+            s.contains("cleanup blocked: its agent pane is still open"),
+            "{s}"
+        );
+
+        b.finish_sync(Err(anyhow::anyhow!("offline")));
+        assert!(screen(&b, 80, 20).contains("cleanup blocked"));
+        let clean = synced(&b, &[]);
+        b.finish_sync(Ok(clean));
+        let s = screen(&b, 80, 20);
+        assert!(
+            !s.contains("cleanup blocked") && s.contains("0 need"),
+            "{s}"
+        );
+    }
+
     #[test]
     fn failed_sync_keeps_cached_rows_and_success_marks_missing_issues() {
         let mut b = board();
@@ -1188,7 +1247,7 @@ mod tests {
             synced_from: Some(started),
             skipped: 0,
             rows: vec![gone, seen],
-            released: vec![],
+            released: Released::default(),
         }));
         let s = screen(&b, 130, 20);
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");

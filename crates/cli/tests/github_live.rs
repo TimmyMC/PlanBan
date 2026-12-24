@@ -195,11 +195,13 @@ fn the_work_profile_only_adds_managed_starts() {
 
 /// What `review.mjs` prints for the branch, given these pull requests.
 fn review(pulls: serde_json::Value, behind: u32) -> String {
+    review_fixture(&json!({"pulls": pulls, "behind": behind}))
+}
+
+fn review_fixture(data: &serde_json::Value) -> String {
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("fixture.json");
-    fixture
-        .write_str(&json!({"pulls": pulls, "behind": behind}).to_string())
-        .unwrap();
+    fixture.write_str(&data.to_string()).unwrap();
     let output = Command::new("node")
         .arg("../../docs/examples/github-live/review.mjs")
         .args(["clabby/GH-1", "--fixture"])
@@ -302,6 +304,20 @@ fn review_uses_the_newest_pull_request_of_this_repository() {
     assert_eq!(review(json!([fork]), 0), "");
     let printed = review(json!([old, fork, new]), 0);
     assert!(printed.contains("#9 waiting for review"), "{printed}");
+}
+
+#[test]
+fn a_merge_that_lacks_local_commits_needs_attention() {
+    let printed = |local: serde_json::Value| {
+        let merged = pull(231, json!({"state": "MERGED", "headRefOid": "aaa"}));
+        let fixture = json!({"pulls": [merged], "behind": 0, "local": local});
+        serde_json::from_str::<serde_json::Value>(&review_fixture(&fixture)).unwrap()
+    };
+    let differ = json!({"text": "#231 merged, but local commits differ", "attention": true});
+    assert_eq!(printed(json!("bbb")), differ);
+    let merged = json!({"text": "#231 merged", "attention": false});
+    assert_eq!(printed(json!("aaa")), merged);
+    assert_eq!(printed(json!(null)), merged, "there is no local branch");
 }
 
 #[test]

@@ -142,6 +142,12 @@ pub async fn prepare(
     };
     // Resolve the agent before any effect; a resumed run keeps its original one.
     let argv = argv(start, &run)?;
+    if run.state == RunState::Launching && !Path::new(&run.worktree_path).exists() {
+        return Err(Error::other(format!(
+            "the workspace {} is missing; run `clabby release {key}` to discard this start",
+            run.worktree_path
+        )));
+    }
 
     if run.state == RunState::Claiming {
         sync::push_status(db, config, key, &start.claim).await?;
@@ -299,36 +305,49 @@ pub async fn review(config: &Config, run: &Run) -> Result<Option<Review>> {
     Ok(Some(review))
 }
 
+/// What a sync can do about the workspace of an active run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    /// Its work is not known to be delivered.
+    NotYet,
+    /// Its work was delivered, or an earlier release was interrupted.
+    Due,
+    /// Its folder is gone, but not because Clabby removed it.
+    Missing,
+}
+
+pub async fn cleanup(config: &Config, run: &Run) -> Result<Cleanup> {
+    let path = Path::new(&run.worktree_path);
+    if path.exists() {
+        let delivered = is_delivered(config, run).await?;
+        return Ok(if delivered {
+            Cleanup::Due
+        } else {
+            Cleanup::NotYet
+        });
+    }
+    if set_aside(path).exists() || !git::is_listed(&config.repo_dir(), path).await? {
+        return Ok(Cleanup::Due);
+    }
+    Ok(Cleanup::Missing)
+}
+
+/// Where a workspace waits to be deleted. Keys cannot contain `~`, so this is never
+/// the workspace of another issue.
+fn set_aside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push("~releasing");
+    name.into()
+}
+
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
-/// change nothing and say why. The local branch is kept. Call with [`lock`] held,
-/// after confirming the agent's terminal is gone.
+/// delete nothing and say why. A repeated call finishes an interrupted one. The local
+/// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
 pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
     let start = settings(config)?;
-    let repo = config.repo_dir();
-    let path = Path::new(&run.worktree_path);
     // An unconfirmed claim never got as far as creating a workspace.
-    let created = run.state != RunState::Claiming;
-    if created && path.exists() {
-        if !is_our_worktree(&repo, path, None).await? {
-            return Err(Error::other(format!(
-                "{} is not a worktree of this repository",
-                path.display()
-            )));
-        }
-        let files = git::files_at_risk(path, &start.disposable).await?;
-        if !files.is_empty() {
-            let shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-            return Err(Error::other(format!(
-                "{} file(s) would be lost, including {shown}",
-                files.len()
-            )));
-        }
-        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
-            return Err(Error::other("its latest commit is not on the remote"));
-        }
-        git::remove_worktree(&repo, path).await?;
-    }
-    if created {
+    if run.state != RunState::Claiming {
+        remove_workspace(config, start, run).await?;
         db.delete_worktree(&run.worktree_path).await?;
     }
     disconnected(db, run).await?;
@@ -341,6 +360,63 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
         Some(&run.worktree_path),
     )
     .await
+}
+
+async fn remove_workspace(config: &Config, start: &StartConfig, run: &Run) -> Result<()> {
+    let repo = config.repo_dir();
+    let path = Path::new(&run.worktree_path);
+    let aside = set_aside(path);
+    if path.exists() {
+        if aside.exists() {
+            return Err(Error::other(format!(
+                "both {} and {} exist; check them and remove one",
+                path.display(),
+                aside.display()
+            )));
+        }
+        if !is_our_worktree(&repo, path, None).await? {
+            return Err(Error::other(format!(
+                "{} is not a worktree of this repository",
+                path.display()
+            )));
+        }
+        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
+            return Err(Error::other("its latest commit is not on the remote"));
+        }
+        // Last, because the checks above can take seconds.
+        let files = git::files_at_risk(path, &start.disposable).await?;
+        if !files.is_empty() {
+            let shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            return Err(Error::other(format!(
+                "{} file(s) would be lost, including {shown}",
+                files.len()
+            )));
+        }
+        // All or nothing, unlike deleting: this fails while a program uses the folder.
+        if let Err(e) = git::move_worktree(&repo, path, &aside).await {
+            let e = e.to_string();
+            let hint = if e.contains("failed to move") {
+                "a program may be using its folder: "
+            } else {
+                ""
+            };
+            return Err(Error::other(format!("{hint}{e}")));
+        }
+    }
+    if aside.exists() {
+        // An interrupted move leaves git listing the old path. Clear that first: without
+        // the folder, it would look as if someone else had deleted the workspace.
+        if git::is_listed(&repo, path).await? {
+            git::forget_worktree(&repo, path).await?;
+        }
+        // Unlike git, this never follows a link out of the folder.
+        let deleted = tokio::fs::remove_dir_all(&aside).await;
+        deleted.map_err(|e| Error::other(format!("could not delete {}: {e}", aside.display())))?;
+    }
+    if git::is_listed(&repo, &aside).await? {
+        git::forget_worktree(&repo, &aside).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

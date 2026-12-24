@@ -1,6 +1,6 @@
 //! Managed workspaces: joins the engine's start and release steps to Rex.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -8,7 +8,7 @@ use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
-use clabby_core::start::{self, Prepared, Review};
+use clabby_core::start::{self, Cleanup, Prepared, Review};
 
 use crate::rex::{self, Activity, Pane};
 
@@ -118,43 +118,72 @@ pub async fn focus_agent(db: &Db, key: &str) -> Result<()> {
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
+    try_release(config, db, key)
+        .await
+        .with_context(|| format!("{key} was not released"))
+}
+
+async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
     let _lock = start::lock(config)?;
     let run = db.open_run(key).await?;
-    let mut run = run.with_context(|| format!("{key} has no workspace to release"))?;
+    let mut run = run.context("it has no workspace to release")?;
     if open_pane(&run).await?.is_some() {
-        bail!("{key} was not released: its agent pane is still open");
+        bail!("its agent pane is still open");
     }
-    start::release(db, config, &mut run)
-        .await
-        .with_context(|| format!("{key} was not released"))?;
+    start::release(db, config, &mut run).await?;
     Ok(format!("Released {key}. Branch {} is kept", run.branch))
 }
 
-/// Release every run whose work was delivered, and note agents that have gone.
-/// One unsafe workspace does not stop the others; each outcome is reported.
-pub async fn release_delivered(config: &Config, db: &Db) -> Result<Vec<String>> {
-    let mut messages = Vec::new();
+/// The outcome of [`release_delivered`].
+#[derive(Default)]
+pub struct Released {
+    /// Workspaces that were released, and runs that could not be checked.
+    pub messages: Vec<String>,
+    /// Why a workspace that should be gone is still there, by issue key.
+    pub blocked: BTreeMap<String, String>,
+}
+
+/// Release every run whose work was delivered, finish interrupted releases, and note
+/// agents that have gone. One unsafe workspace does not stop the others.
+pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
+    let mut outcome = Released::default();
     if config.start.is_none() {
-        return Ok(messages); // a read-only profile may share this database
+        return Ok(outcome); // a read-only profile may share this database
     }
     for run in db.open_runs().await? {
         if run.state != RunState::Active {
             continue;
         }
         let key = &run.issue_key;
-        let outcome = async {
+        let noted = async {
             if open_pane(&run).await?.is_none() {
                 start::disconnected(db, &run).await?;
             }
-            if start::is_delivered(config, &run).await? {
-                return release(config, db, key).await.map(Some);
-            }
-            Ok(None)
+            anyhow::Ok(())
         };
-        match outcome.await {
-            Ok(message) => messages.extend(message),
-            Err(e) => messages.push(format!("{e:#}")),
-        }
+        let noted = noted.await;
+        let blocked = match start::cleanup(config, &run).await {
+            Ok(Cleanup::NotYet) => {
+                let failed = noted.err().map(|e| format!("{key}: {e:#}"));
+                outcome.messages.extend(failed);
+                continue;
+            }
+            Ok(Cleanup::Due) => match try_release(config, db, key).await {
+                Ok(message) => {
+                    outcome.messages.push(message);
+                    continue;
+                }
+                Err(e) => format!("{e:#}"),
+            },
+            Ok(Cleanup::Missing) => format!(
+                "its folder is missing, but git still lists it; `clabby release {key}` closes it"
+            ),
+            Err(e) => {
+                outcome.messages.push(format!("{key}: {e:#}"));
+                continue;
+            }
+        };
+        outcome.blocked.insert(key.clone(), blocked);
     }
-    Ok(messages)
+    Ok(outcome)
 }

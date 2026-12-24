@@ -77,6 +77,7 @@ looks when it opens, after each sync and every minute. It only reads from GitHub
 | Text | Meaning | `!` |
 | --- | --- | --- |
 | `#231 merged` | | |
+| `#231 merged, but local commits differ` | The merge may lack work from this machine, so the workspace is kept | yes |
 | `#231 closed without merging` | | yes |
 | `#231 changes requested` | A reviewer wants changes | yes |
 | `#231 has conflicts` | It conflicts with trunk | yes |
@@ -111,6 +112,11 @@ or unexpected ignored files, and its latest commit is on GitHub. `disposable`
 lists ignored directories that may go with it. The local branch is kept. After
 each sync the board does this by itself for commits GitHub reports as merged.
 Closing an agent's pane never means its work succeeded.
+
+If a merged issue's workspace cannot be removed yet, the board marks the issue with `!`
+and shows `cleanup blocked:` with the reason, such as an open agent pane. Each sync tries
+again. A workspace is first renamed to `<name>~releasing` and then deleted, so an
+interrupted removal is finished later. Links in it are removed, never followed.
 
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
 leaves the issue `in-progress`, because only a person can make it ready again.
