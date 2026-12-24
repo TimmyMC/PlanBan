@@ -35,7 +35,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 | Key | Command | Effect |
 | --- | --- | --- |
-| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent |
+| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
 | `g` | `focus KEY` | Goes to that agent's pane |
 | `a` | | Selects the next issue needing attention |
@@ -53,6 +53,9 @@ A start also needs a trusted author and no open blockers. The only change it mak
 replacing that status with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
 
+A reopened agent starts a new conversation and first checks what is already done. Nothing
+reopens by itself.
+
 While the board is open, it reads every two seconds what each agent's harness
 reports to Rex. This changes nothing in the tracker or in the agent's pane.
 
@@ -63,7 +66,7 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 | `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
 | `turn finished` | The agent stopped after a turn. It may be done or asking you something |
 | `idle` | The agent is waiting for input |
-| `disconnected` | The pane is no longer open |
+| `disconnected` | The pane is no longer open. Press `s` to reopen the agent |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
 `turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the

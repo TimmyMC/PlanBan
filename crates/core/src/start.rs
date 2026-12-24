@@ -116,9 +116,7 @@ pub async fn prepare(
             )));
         }
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
-            return Err(Error::other(format!(
-                "{key} moved to '{status}' in the tracker after Clabby claimed it"
-            )));
+            return Err(moved(key, status));
         }
         existing => {
             if existing
@@ -142,11 +140,8 @@ pub async fn prepare(
     };
     // Resolve the agent before any effect; a resumed run keeps its original one.
     let argv = argv(start, &run)?;
-    if run.state == RunState::Launching && !Path::new(&run.worktree_path).exists() {
-        return Err(Error::other(format!(
-            "the workspace {} is missing; run `clabby release {key}` to discard this start",
-            run.worktree_path
-        )));
+    if run.state == RunState::Launching {
+        check_workspace(config, &run).await?;
     }
 
     if run.state == RunState::Claiming {
@@ -158,6 +153,45 @@ pub async fn prepare(
         create_workspace(db, config, start, &run).await?;
     }
     Ok(Prepared::Launch { run, argv })
+}
+
+/// Check that a run whose terminal is gone can continue where it stopped, and return
+/// the command to launch in its workspace. Call after [`prepare`], with [`lock`] held.
+pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> {
+    let start = settings(config)?;
+    let key = &run.issue_key;
+    let issue = db.get_issue(key).await?;
+    let status = issue.map(|i| i.tracker_status).unwrap_or_default();
+    if status != start.claim {
+        return Err(moved(key, &status));
+    }
+    check_workspace(config, run).await?;
+    let argv = argv(start, run)?;
+    disconnected(db, run).await?;
+    Ok(argv)
+}
+
+fn moved(key: &str, status: &str) -> Error {
+    Error::other(format!(
+        "{key} moved to '{status}' in the tracker after Clabby claimed it"
+    ))
+}
+
+/// An agent must never run in a folder that is not the run's workspace.
+async fn check_workspace(config: &Config, run: &Run) -> Result<()> {
+    let path = Path::new(&run.worktree_path);
+    let problem = if !path.exists() {
+        "is missing"
+    } else if !is_our_worktree(&config.repo_dir(), path, None).await? {
+        "is not a worktree of this repository"
+    } else {
+        return Ok(());
+    };
+    Err(Error::other(format!(
+        "the workspace {} {problem}; `clabby release {}` discards this start",
+        path.display(),
+        run.issue_key
+    )))
 }
 
 async fn new_run(
@@ -218,6 +252,10 @@ async fn create_workspace(db: &Db, config: &Config, start: &StartConfig, run: &R
 }
 
 async fn is_our_worktree(repo: &Path, path: &Path, branch: Option<&str>) -> Result<bool> {
+    // Git still lists a worktree after another folder took its place.
+    if !path.join(".git").exists() {
+        return Ok(false);
+    }
     let Ok(path) = path.canonicalize() else {
         return Ok(false);
     };

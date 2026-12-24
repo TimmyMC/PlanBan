@@ -731,13 +731,93 @@ two = ["agent-two"]
             .success()
             .stdout(contains("already running"));
         p.set_rex("blocks", json!([]));
+        p.run(&["release"]).success();
+        assert!(p.panes().is_empty(), "nothing reopens by itself");
         p.run(&["start", "PROJ-1"])
             .success()
-            .stdout(contains("pane is closed"));
-        assert!(
-            p.panes().is_empty(),
-            "a closed pane is never silently replaced"
+            .stdout(contains("Reopened one on PROJ-1"));
+        assert_eq!(p.panes().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_agent_is_reopened_in_its_workspace() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let first = p.panes()[0].clone();
+        p.commit("wt/PROJ-1", "half done");
+        p.write("wt/PROJ-1/notes.txt", "draft");
+        let head = p.git("wt/PROJ-1", &["rev-parse", "HEAD"]);
+        // A pane of another program, so the new pane gets another ID.
+        p.set_rex("blocks", json!([{"block_id": "block:7", "label": "other"}]));
+        // Neither the eligibility check nor the base is needed again.
+        p.write("check.mjs", "process.exit(1)");
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+
+        p.run(&["start", "PROJ-1", "--agent", "two"])
+            .success()
+            .stdout(contains("Reopened one on PROJ-1"));
+        let pane = p.panes()[1].clone();
+        assert_eq!(
+            [&pane["argv"], &pane["cwd"]],
+            [&first["argv"], &first["cwd"]]
         );
+        p.run(&["focus", "PROJ-1"]).success();
+        assert_eq!(p.json("rex.json")["focused"], pane["block_id"]);
+        assert_eq!(p.git("wt/PROJ-1", &["rev-parse", "HEAD"]), head);
+        assert!(p.path("wt/PROJ-1/notes.txt").exists());
+        assert_eq!(p.status(0), "In Progress");
+        p.run(&["session", "list"]).success().stdout(
+            contains("exited")
+                .count(1)
+                .and(contains("running").count(1)),
+        );
+    }
+
+    #[test]
+    fn an_interrupted_reopen_is_continued_with_one_agent() {
+        for (fail, opened) in [("before-run", 0), ("after-run", 1)] {
+            let p = Project::new();
+            p.run(&["start", "PROJ-1"]).success();
+            p.rex(json!({"blocks": [], "fail": fail}));
+            p.run(&["start", "PROJ-1"]).failure();
+            assert_eq!(p.panes().len(), opened);
+            p.set_rex("fail", Value::Null);
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| p.command(&["start", "PROJ-1"]).output().unwrap());
+                }
+            });
+            assert_eq!(p.panes().len(), 1, "{fail}");
+            p.run(&["focus", "PROJ-1"]).success();
+        }
+    }
+
+    #[test]
+    fn an_agent_is_not_reopened_without_its_workspace_or_claim() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        let refused = |reason: &str| {
+            p.run(&["start", "PROJ-1"])
+                .failure()
+                .stderr(contains(reason));
+            assert!(p.panes().is_empty());
+        };
+        p.set_status(0, "Done");
+        refused("moved to 'Done'");
+        p.set_status(0, "In Progress");
+        let issues = std::fs::read_to_string(p.path("issues.json")).unwrap();
+        p.write("issues.json", "offline");
+        refused("");
+        p.write("issues.json", &issues);
+
+        std::fs::rename(p.path("wt/PROJ-1"), p.path("moved")).unwrap();
+        refused("PROJ-1 is missing");
+        p.write("wt/PROJ-1/file", "not a worktree");
+        refused("PROJ-1 is not a worktree of this repository");
+        std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
+        std::fs::rename(p.path("moved"), p.path("wt/PROJ-1")).unwrap();
+        p.run(&["start", "PROJ-1"]).success();
     }
 
     #[test]

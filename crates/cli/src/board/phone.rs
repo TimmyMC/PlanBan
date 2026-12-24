@@ -97,19 +97,24 @@ impl Board {
         };
         let mut buttons = vec![];
         let key = &row.issue.key;
-        match (self.agents.get(key), &self.starter) {
-            (Some(Activity::Disconnected), _) => {}
-            (Some(_), _) => {
-                let agent = row.sessions.last().and_then(|s| s.agent.as_deref());
-                buttons.push((format!("Go to {}", agent.unwrap_or("agent")), Button::Go));
+        let started = row.sessions.last().and_then(|s| s.agent.as_deref());
+        let started = started.unwrap_or("agent");
+        let or_confirm = |label: String| {
+            if self.armed.as_ref() == Some(key) {
+                "Tap to confirm".to_owned()
+            } else {
+                label
             }
-            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
-                let label = if self.armed.as_ref() == Some(key) {
-                    "Tap to confirm".to_owned()
-                } else {
-                    format!("Start {agent}")
-                };
+        };
+        match (self.agents.get(key), &self.starter) {
+            (Some(Activity::Disconnected), None) => {}
+            (Some(Activity::Disconnected), Some(_)) => {
+                let label = or_confirm(format!("Reopen {started}"));
                 buttons.push((label, Button::Start));
+            }
+            (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
+            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
+                buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
                 if let Some(other) = self.next_starter().filter(|other| *other != agent) {
                     buttons.push((format!("Use {other}"), Button::SwitchAgent));
                 }
