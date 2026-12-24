@@ -70,6 +70,20 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
     ))
 }
 
+/// The issue to start without asking, if any. One at a time: not while a started issue
+/// has undelivered work. Those in `blocked` only wait for their workspace to be removed.
+pub async fn next(
+    config: &Config,
+    db: &Db,
+    blocked: &BTreeMap<String, String>,
+) -> Result<Option<String>> {
+    let runs = db.open_runs().await?;
+    if runs.iter().any(|r| !blocked.contains_key(&r.issue_key)) {
+        return Ok(None);
+    }
+    Ok(start::next(config).await?)
+}
+
 /// What the agent of every open run is doing right now, by issue key. Read-only.
 pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
     let mut reads = tokio::task::JoinSet::new();

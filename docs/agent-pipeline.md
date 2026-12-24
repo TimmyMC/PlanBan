@@ -7,7 +7,7 @@ and the owner approves protected changes.
 ## Execution
 
 1. **Select.** Use the trusted selector. Recheck the live author, human approval
-   (`status:ready` or an admin's 🚀), native dependencies and text blockers before
+   (`status:ready` or an admin's 👍 or 🚀), native dependencies and text blockers before
    claiming the issue. Resolve conflicting claims before creating resources.
 2. **Build.** Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
    comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
@@ -199,7 +199,7 @@ Lifecycle: `status:unrefined → status:refined → (human) status:ready → sta
 as off-ramps. The refiner only ever reaches `status:refined`; a human applies `status:ready`,
 which is the gate between refinement and implementation. That is one click: add the label, also to
 several issues at once from the issue list, and the guard removes the earlier status. An admin can
-instead react to a `status:refined` issue with 🚀. The board and the selector then treat it as ready,
+instead react to a `status:refined` issue with 👍, or with 🚀 to also have an open board start it. The board and the selector then treat it as ready,
 unless it was edited or refined again after the reaction
 ([the rule](examples/github-live/approved.mjs)). Routing:
 `agent-review`, `review:{passed,changes-requested}`. Holds:

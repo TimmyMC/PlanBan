@@ -265,9 +265,22 @@ where
                 job = None;
                 match done {
                     Done::Sync(result) => {
+                        let synced = result.is_ok();
                         syncs.reset(); // so the next one is a full wait away
                         reviews.reset_immediately(); // waits for a round under way
                         board.finish_sync(result);
+                        if synced && config.start.as_ref().is_some_and(|s| s.next.is_some()) {
+                            job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
+                        }
+                    }
+                    Done::Next(Ok(None)) => {}
+                    Done::Next(Ok(Some(key))) => {
+                        board.notice = Some(format!("starting {key}…"));
+                        let agent = board.starter.clone();
+                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
+                    }
+                    Done::Next(Err(e)) => {
+                        board.notice = Some(format!("could not look for an issue to start: {e:#}"));
                     }
                     Done::Start(message, rows) => {
                         board.notice = Some(message);
@@ -300,6 +313,8 @@ async fn finished<T>(task: &mut Option<Task<'_, T>>) -> T {
 
 enum Done {
     Sync(Result<Synced>),
+    /// The issue to start without asking, if any.
+    Next(Result<Option<String>>),
     Start(String, clabby_core::Result<Vec<OverviewRow>>),
 }
 
@@ -314,6 +329,10 @@ async fn sync_job(config: &Config, db: &Db) -> Done {
     Done::Sync(refresh(config, db).await)
 }
 
+async fn next_job(config: &Config, db: &Db, blocked: BTreeMap<String, String>) -> Done {
+    Done::Next(workspace::next(config, db, &blocked).await)
+}
+
 async fn start_job(
     config: &Config,
     db: &Db,
@@ -322,7 +341,7 @@ async fn start_job(
     synced_from: Option<DateTime<Utc>>,
 ) -> Done {
     let result = workspace::start(config, db, &key, agent.as_deref()).await;
-    let message = result.unwrap_or_else(|e| format!("{e:#}"));
+    let message = result.unwrap_or_else(|e| format!("{key} was not started: {e:#}"));
     Done::Start(message, current_rows(db, synced_from).await)
 }
 
@@ -1579,6 +1598,67 @@ mod tests {
         let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
         assert_eq!(after, tracker, "reading states never changes the tracker");
         assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+    }
+
+    /// The real loop: a sync looks for approved work and tries to start it.
+    #[tokio::test]
+    async fn an_open_board_starts_the_next_issue_only_when_no_other_is_under_way() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        // Refused by every check, so no test can launch an agent.
+        text.push_str(
+            r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+next = "node next.mjs"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        let next = |script: &str| std::fs::write(tmp.path().join("next.mjs"), script).unwrap();
+        next("console.log('PROJ-12')");
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(30, &["PROJ-12 was not started"]).await;
+            next("console.error('no network'); process.exit(1)");
+            let key = |c| tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+            key('r').unwrap();
+            let failed = ["could not look for an issue to start", "no network"];
+            screen.shows(30, &failed).await;
+            key('q').unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("the outcome should reach the screen")
+            .unwrap();
+
+        let none = BTreeMap::new();
+        next("");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        next("console.log('../evil')");
+        assert!(workspace::next(&config, &db, &none).await.is_err());
+        next("console.log('PROJ-12')");
+        let found = Some("PROJ-12".to_owned());
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        db.insert_run("PROJ-31", "one", "b", "w").await.unwrap();
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        let delivered = [("PROJ-31".to_owned(), "pane is open".to_owned())].into();
+        let after = workspace::next(&config, &db, &delivered).await.unwrap();
+        assert_eq!(after, found);
     }
 
     /// The real loop with a review command that fails, prints nonsense and hangs.

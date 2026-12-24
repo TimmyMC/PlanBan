@@ -1,15 +1,17 @@
 // Select the next trusted, ready and unblocked issue. Ready means status:ready, or
-// status:refined with an admin's rocket reaction.
+// status:refined with an admin's thumbs up or rocket reaction.
 //
-// Usage: node scripts/pick-ready-issue.mjs [NUMBER]
+// Usage: node scripts/pick-ready-issue.mjs [NUMBER | --auto]
 // Prints "<number>", or nothing when no issue is eligible.
 // With a number, checks only that issue and exits 1 with the reason if it fails.
+// With --auto, considers only issues with an admin's rocket and prints "GH-<number>", the
+// key Clabby uses.
 //
 // Convenience, NOT a security gate: see docs/agent-pipeline.md for what contains an
 // agent. Trusted authors are write collaborators, read live from GitHub.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { APPROVAL_FIELDS, approved } from "../docs/examples/github-live/approved.mjs";
+import { APPROVAL_FIELDS, approved, autoStart } from "../docs/examples/github-live/approved.mjs";
 
 const FIELDS = `number state body createdAt author { login }
   labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
@@ -20,6 +22,9 @@ const PRIORITIES = ["priority:critical", "priority:high", "priority:medium", "pr
 const args = process.argv.slice(2);
 const at = args.indexOf("--fixture"); // offline tests replace every GitHub read
 const fixture = at < 0 ? null : JSON.parse(readFileSync(args.splice(at, 2)[1], "utf8"));
+
+const autoAt = args.indexOf("--auto");
+const auto = autoAt >= 0 && Boolean(args.splice(autoAt, 1));
 
 const gh = (...a) => execFileSync("gh", a, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const github = () => {
@@ -107,7 +112,8 @@ function rejection(source, trusted, admins, issue) {
   if (!trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
   if (!labels.includes("status:ready") && !approved(issue, admins))
-    return "not status:ready, and no admin rocket since it was last refined or edited.";
+    return "not status:ready, and no admin thumbs up or rocket since it was last refined or edited.";
+  if (auto && !autoStart(issue, admins)) return "no admin rocket.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);
   return blockers.length ? `blocked by ${blockers.join(", ")}.` : null;
@@ -126,7 +132,7 @@ try {
     if (!issue) throw new Error(`cannot read #${target}`);
     const reason = rejection(source, trusted, admins, issue);
     if (!reason) {
-      console.log(issue.number);
+      console.log(auto ? `GH-${issue.number}` : issue.number);
       break;
     }
     console.error(`${target ? "REJECTED" : "skipped"} #${issue.number}: ${reason}`);

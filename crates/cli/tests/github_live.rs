@@ -82,23 +82,25 @@ fn label_colors_are_passed_on() {
 }
 
 #[test]
-fn an_admin_rocket_shows_a_refined_issue_as_ready() {
+fn an_admin_reaction_shows_a_refined_issue_as_ready() {
     let tmp = project();
-    let mut row = issue(5, &["status:refined"]);
-    row["labeled"] = json!({"nodes":[
+    for reaction in ["thumbs", "rockets"] {
+        let mut row = issue(5, &["status:refined"]);
+        row["labeled"] = json!({"nodes":[
         {"createdAt":"2026-01-01T00:00:00Z","label":{"name":"status:refined"}}]});
-    row["reactions"] = json!({"nodes":[
+        row[reaction] = json!({"nodes":[
         {"createdAt":"2026-01-02T00:00:00Z","user":{"login":"Boss"}}]});
-    tmp.child("pages.json")
-        .write_str(&json!([page(vec![row], false)]).to_string())
-        .unwrap();
-    for (admin, status) in [("boss", "ready"), ("other", "refined")] {
-        Command::new("node")
-            .current_dir(tmp.path())
-            .args(["fetch.mjs", "--pages", "pages.json", admin])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains(format!(r#""status":"{status}""#)));
+        tmp.child("pages.json")
+            .write_str(&json!([page(vec![row], false)]).to_string())
+            .unwrap();
+        for (admin, status) in [("boss", "ready"), ("other", "refined")] {
+            Command::new("node")
+                .current_dir(tmp.path())
+                .args(["fetch.mjs", "--pages", "pages.json", admin])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains(format!(r#""status":"{status}""#)));
+        }
     }
 }
 

@@ -64,7 +64,7 @@ fn rocketed(number: u32, login: &str, at: &str) -> Value {
     let mut issue = issue(number, &["status:refined"]);
     issue["labeled"] = json!({"nodes": [
         {"createdAt": "2026-01-02T00:00:00Z", "label": {"name": "status:refined"}}]});
-    issue["reactions"] = json!({"nodes": [{"createdAt": at, "user": {"login": login}}]});
+    issue["rockets"] = json!({"nodes": [{"createdAt": at, "user": {"login": login}}]});
     issue
 }
 
@@ -93,7 +93,7 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
     let mut unrefined = good.clone();
     unrefined["labels"]["nodes"] = json!([{"name": "status:unrefined"}]);
     let mut deleted_user = good.clone();
-    deleted_user["reactions"]["nodes"][0]["user"] = json!(null);
+    deleted_user["rockets"]["nodes"][0]["user"] = json!(null);
     for bad in [
         edited,
         renamed,
@@ -117,6 +117,33 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
     select(&[blocked], &["1"])
         .code(1)
         .stderr(predicate::str::contains("blocked by"));
+}
+
+#[test]
+fn thumbs_up_approves_and_only_a_rocket_starts_by_itself() {
+    let at = "2026-01-03T00:00:00Z";
+    let mut thumbs = rocketed(1, "boss", at);
+    thumbs["thumbs"] = thumbs["rockets"].take();
+    let one = std::slice::from_ref(&thumbs);
+    select(one, &[]).success().stdout("1\n");
+    select(one, &["--auto"]).success().stdout("");
+
+    let rocket = rocketed(2, "boss", at);
+    let mut urgent = rocketed(3, "boss", at);
+    urgent["labels"]["nodes"] = json!([{"name": "status:refined"}, {"name": "priority:high"}]);
+    let labelled = ready(4);
+    let all = [thumbs, rocket, urgent.clone(), labelled];
+    select(&all, &["--auto"]).success().stdout("GH-3\n");
+    select(&all[..2], &["--auto"]).success().stdout("GH-2\n");
+    for bad in [
+        rocketed(5, "dev", at),
+        rocketed(5, "boss", "2026-01-01T00:00:00Z"),
+        ready(5),
+    ] {
+        select(&[bad], &["--auto"]).success().stdout("");
+    }
+    urgent["blockedBy"]["nodes"] = json!([{"state": "OPEN", "number": 7}]);
+    select(&[urgent], &["--auto"]).success().stdout("");
 }
 
 #[test]
