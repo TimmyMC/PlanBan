@@ -21,14 +21,19 @@ breakdown to the operator. This overrides automatic publishing and assignment
 of the upstream `ready-for-agent` role. Unless the operator requested publication,
 stop after presenting the draft. Never post comments or edit labels in draft mode.
 
+To grill an idea or an issue, the operator invokes
+[`refine-issue`](../../.claude/skills/refine-issue/SKILL.md). It records their intent and the
+options they rejected. Their approval of its final text is the request to publish that issue.
+
 ## Publish only on request
 
 Use the approved non-owner identity and explicit target repository. Never
 give an agent owner credentials. If unavailable, hand the drafts to the operator.
 Opening issues can trigger automation. Use `roadmap` without a status for a
 tracking-only parent or a shelved issue. To return a shelved issue, replace
-`roadmap` with `status:unrefined`. Publish approved work items in dependency order, starting with
-`status:unrefined`. Do not send a second refiner if automation has claimed
+`roadmap` with `status:unrefined`. Publish approved work items in dependency order. An issue
+grilled with `refine-issue` is created directly with `status:refined`, so the CI refiner does not
+run on it. Every other issue starts at `status:unrefined`. Do not send a second refiner if automation has claimed
 the issue. Re-read state and labels before editing. Stop on concurrent changes.
 
 Use GitHub sub-issues for membership and native blocking relationships for
