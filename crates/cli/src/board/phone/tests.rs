@@ -462,6 +462,42 @@ fn blocked_cleanup_is_shown_in_full_and_moves_the_issue() {
 }
 
 #[test]
+fn a_refresh_replaces_an_old_message_with_the_sync_status() {
+    let mut b = phone();
+    let show = |b: &Board| screen(b, CLOSED.0, CLOSED.1);
+    assert_eq!(press(&mut b, KeyCode::Char('r')), Action::Refresh);
+
+    b.notice = Some("Released W-9".to_owned());
+    assert!(!show(&b).contains("synced"));
+    assert!(b.refresh(true), "nothing is running, so sync");
+    let s = show(&b);
+    assert!(s.contains("syncing…") && !s.contains("Released"), "{s}");
+
+    // A sync is already running.
+    b.notice = Some("Released W-9".to_owned());
+    assert!(!b.refresh(false));
+    assert!(show(&b).contains("syncing…"));
+    let done = synced(&b, &[]);
+    b.finish_sync(Ok(done));
+    let s = show(&b);
+    assert!(s.contains("synced") && !s.contains("syncing"), "{s}");
+
+    b.finish_sync(Err(anyhow::anyhow!("offline")));
+    assert!(show(&b).contains("sync failed: offline"));
+    assert!(b.refresh(true));
+    let s = show(&b);
+    assert!(s.contains("syncing…") && !s.contains("offline"), "{s}");
+    b.finish_sync(Err(anyhow::anyhow!("still offline")));
+    assert!(show(&b).contains("still offline"));
+
+    // An agent is being started.
+    b.error = None;
+    b.notice = Some("starting W-1…".to_owned());
+    assert!(!b.refresh(false));
+    assert!(show(&b).contains("starting W-1…"));
+}
+
+#[test]
 fn a_disconnected_agent_is_reopened_with_two_presses() {
     let mut b = phone();
     b.set_agents(Ok([("W-1".to_owned(), Activity::Disconnected)].into()));

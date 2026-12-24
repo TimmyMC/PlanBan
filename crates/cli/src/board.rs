@@ -204,9 +204,10 @@ where
                 };
                 match action {
                     Action::Quit => return Ok(()),
-                    Action::Refresh if job.is_none() => {
-                        job = Some(Box::pin(sync_job(config, db)));
-                        board.syncing = true;
+                    Action::Refresh => {
+                        if board.refresh(job.is_none()) {
+                            job = Some(Box::pin(sync_job(config, db)));
+                        }
                     }
                     Action::Start(key) if job.is_none() => {
                         board.notice = Some(format!("starting {key}…"));
@@ -224,7 +225,7 @@ where
                     Action::Open(url) => {
                         focusing = Some(Box::pin(async move { rex::open(&url).await }));
                     }
-                    Action::Refresh | Action::None => {}
+                    Action::None => {}
                 }
             }
             // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
@@ -574,6 +575,17 @@ impl Board {
             }
             None => self.notice = Some("nothing needs attention".to_owned()),
         }
+    }
+
+    /// The operator asked for a sync. An old message would cover its progress on a
+    /// phone, so clear it. During a start nothing changes. Returns whether to sync.
+    fn refresh(&mut self, idle: bool) -> bool {
+        self.syncing |= idle;
+        if self.syncing {
+            self.error = None;
+            self.notice = None;
+        }
+        idle
     }
 
     fn finish_sync(&mut self, result: Result<Synced>) {
