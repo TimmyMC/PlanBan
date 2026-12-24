@@ -4,7 +4,7 @@
 //! process working directory. Used to create per-issue worktrees and to derive
 //! the at-a-glance git state shown in the overview (§3).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
@@ -166,8 +166,38 @@ pub async fn files_at_risk(worktree: &Path, disposable: &[String]) -> Result<Vec
         .collect())
 }
 
-/// Remove a worktree without force, so git still refuses if it finds changes.
-pub async fn remove_worktree(repo_dir: &Path, worktree: &Path) -> Result<()> {
-    let args = format!("worktree remove \"{}\"", worktree.display());
+/// Rename a worktree's folder. Git refuses, and changes nothing, if the worktree is
+/// locked, has submodules or, on Windows, is in use.
+pub async fn move_worktree(repo_dir: &Path, from: &Path, to: &Path) -> Result<()> {
+    let args = format!("worktree move \"{}\" \"{}\"", from.display(), to.display());
+    git_ok(repo_dir, &args).await.map(|_| ())
+}
+
+/// Whether git has a worktree registered at `path`, even if its folder is gone.
+pub async fn is_listed(repo_dir: &Path, path: &Path) -> Result<bool> {
+    // The folder may not exist, so resolve its parent instead.
+    let resolve = |p: &Path| -> Option<PathBuf> {
+        let parent = p.parent()?.canonicalize().ok()?;
+        Some(parent.join(p.file_name()?))
+    };
+    let wanted = resolve(path);
+    let known = list_worktrees(repo_dir).await?;
+    Ok(known.iter().any(|(known, _)| {
+        let known = Path::new(known);
+        match &wanted {
+            Some(wanted) => resolve(known).as_ref() == Some(wanted),
+            // Its drive may be missing. The same name is reason enough to be careful.
+            None => known.file_name() == path.file_name(),
+        }
+    }))
+}
+
+/// Clear the registration of a worktree whose folder is gone. Never deletes files: git
+/// would follow directory junctions out of the worktree.
+pub async fn forget_worktree(repo_dir: &Path, path: &Path) -> Result<()> {
+    if path.exists() {
+        return Err(Error::other(format!("{} still exists", path.display())));
+    }
+    let args = format!("worktree remove \"{}\"", path.display());
     git_ok(repo_dir, &args).await.map(|_| ())
 }
