@@ -139,6 +139,7 @@ pub struct StartConfig {
     pub delivered: Option<String>,
     /// Reports how far the review of the issue's work has come: prints one JSON
     /// object, `{"text": "...", "attention": false}`, or nothing if there is none.
+    /// An optional `"color": "RRGGBB"` puts a dot in that color before the text.
     #[serde(default)]
     pub review: Option<String>,
     /// Ignored directories or files that may be deleted with a workspace.

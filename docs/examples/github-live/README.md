@@ -98,6 +98,9 @@ looks when it opens, after each sync and every minute. It only reads from GitHub
 | `#231 approved` | Approved and up to date | |
 | `PR state unknown` | `review.mjs` failed or took longer than 30 seconds | |
 
+A dot before the text shows the state in GitHub's colors: green for open, purple for merged
+and red for closed without merging.
+
 The first line that applies is shown. Pull requests from forks are ignored. An issue without a
 pull request has no such line.
 
