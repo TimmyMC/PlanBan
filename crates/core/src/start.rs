@@ -34,8 +34,8 @@ pub struct Review {
     pub attention: bool,
 }
 
-/// How long the review command may take.
-const REVIEW_LIMIT: Duration = Duration::from_secs(30);
+/// How long the review and next commands may take.
+const READ_LIMIT: Duration = Duration::from_secs(30);
 
 /// Serialize starts and releases across processes. Held until the file is dropped;
 /// the operating system frees it if the process dies.
@@ -84,6 +84,24 @@ async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Re
     }
     let detail = [out.stderr.trim(), out.stdout.trim()].join(" ");
     Err(Error::command(format!("{what}: {}", detail.trim())))
+}
+
+/// The issue the configured command wants started without asking, if any.
+pub async fn next(config: &Config) -> Result<Option<String>> {
+    let Some(next) = config.start.as_ref().and_then(|s| s.next.as_ref()) else {
+        return Ok(None);
+    };
+    let line = template::render(next, &json!({}))?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
+    if !out.success() {
+        return Err(Error::command(out.stderr.trim()));
+    }
+    let key = out.stdout.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    check_key(key)?;
+    Ok(Some(key.to_owned()))
 }
 
 /// Claim the issue and create its workspace, continuing any interrupted attempt.
@@ -329,7 +347,7 @@ pub async fn review(config: &Config, run: &Run) -> Result<Option<Review>> {
         return Ok(None);
     };
     let line = template::render(review, &context(run))?;
-    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), REVIEW_LIMIT).await?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
     if !out.success() {
         return Err(Error::command(out.stderr.trim()));
     }

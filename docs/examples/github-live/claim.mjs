@@ -1,4 +1,4 @@
-// Claim a ready issue: swap status:ready, or status:refined with an admin's rocket, for
+// Claim a ready issue: swap status:ready, or status:refined with an admin's reaction, for
 // status:in-progress. It refuses every other change, so Clabby can never authorize work
 // or alter an unclaimed issue.
 import { execFileSync } from "node:child_process";
@@ -17,7 +17,7 @@ const statuses = () =>
 try {
   if (!number || status !== "in-progress") throw new Error(`refusing to set ${key} to ${status}`);
   const before = statuses();
-  // The picker exits with its reason unless the rocket approval holds right now.
+  // The picker exits with its reason unless the approval holds right now.
   if (before === "status:refined") execFileSync(process.execPath, [picker, number], { stdio: ["ignore", "ignore", "inherit"] });
   else if (before !== "status:ready") throw new Error(`${key} is ${before || "unclassified"}, not status:ready`);
   gh("issue", "edit", number, "--remove-label", before, "--add-label", "status:in-progress");

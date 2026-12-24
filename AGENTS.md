@@ -27,7 +27,8 @@ worktree cleanup, follow [the execution procedure](docs/agent-pipeline.md#execut
 
 Use [Clabby's role mapping](docs/agents/triage-labels.md). A complete brief can reach
 `status:refined` only after validation. Only a human authorizes new work, with `status:ready`
-or an admin's 🚀 on a refined issue. Never add either yourself.
+or an admin's 👍 or 🚀 on a refined issue. Never add any of them yourself. With 🚀, an open board
+starts the issue by itself.
 
 ### Domain docs
 

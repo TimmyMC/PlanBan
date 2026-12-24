@@ -120,6 +120,9 @@ pub struct StartConfig {
     pub claim: String,
     /// Eligibility check. Any non-zero exit refuses the start.
     pub check: String,
+    /// Prints the key of an issue the board should start by itself, or nothing.
+    #[serde(default)]
+    pub next: Option<String>,
     /// Commit or ref new branches start from.
     pub base: String,
     /// Optional command that updates `base` first.

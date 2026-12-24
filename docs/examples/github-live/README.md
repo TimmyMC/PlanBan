@@ -44,8 +44,8 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 An admin must approve the issue first, in either way:
 
-- React to a `status:refined` issue with 🚀. The board shows it as `ready` after the next sync.
-  GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
+- React to a `status:refined` issue with 👍. The board shows it as `ready` after the next sync.
+  With 🚀 instead, an open board also [starts it by itself](#automatic-starts). GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
   again cancels the approval, so remove the reaction and add it again.
 - Apply `status:ready`.
 
@@ -71,6 +71,13 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 
 `turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
+
+### Automatic starts
+
+After each sync, a board open in Rex starts the most urgent issue that an admin gave a 🚀, with
+the agent shown in its header. It must pass the same checks as with `s`. The board starts one at
+a time: the next follows once no started issue has undelivered work, so usually after the pull
+request merges. Work you started yourself counts too. Nothing starts while the board is closed.
 
 ### Pull requests
 

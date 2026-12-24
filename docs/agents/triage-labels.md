@@ -19,7 +19,7 @@ body, labels and dependencies before proposing `status:refined`. If metadata
 is missing or conflicting, stop and report it. Never overwrite another
 actor's status change or touch an already authorized or claimed ticket.
 
-Only a human can authorize new work, with `status:ready` or an admin's 🚀 reaction on a
+Only a human can authorize new work, with `status:ready` or an admin's 👍 or 🚀 reaction on a
 `status:refined` issue. Neither a completed
 brief nor zero blockers grants authorization. Keep deferred, blocked and
 in-progress transitions in the [existing pipeline](../agent-pipeline.md).
