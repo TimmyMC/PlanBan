@@ -34,6 +34,10 @@ starts the issue by itself.
 
 Use the [single glossary](GLOSSARY.md) and [domain guidance](docs/agents/domain.md).
 
+### Taste
+
+Before you design, build or review anything, read [the operator's taste](docs/taste.md).
+
 ## Commands (run from the repo root)
 
 ```sh
