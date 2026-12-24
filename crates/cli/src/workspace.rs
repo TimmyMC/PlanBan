@@ -122,6 +122,7 @@ pub fn unknown_review() -> Review {
     Review {
         text: "PR state unknown".to_owned(),
         attention: false,
+        color: None,
     }
 }
 

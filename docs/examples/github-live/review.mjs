@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const FIELDS = "number,state,isCrossRepository,mergeable,reviewDecision,statusCheckRollup,baseRefName,headRefOid";
+// GitHub's own colors for each state of a pull request.
+const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
 const PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 
 const [branch, flag, file] = process.argv.slice(2);
@@ -76,7 +78,7 @@ try {
   const newest = own.sort((a, b) => b.number - a.number)[0];
   if (newest) {
     const [text, attention] = progress(newest);
-    console.log(JSON.stringify({ text: `#${newest.number} ${text}`, attention }));
+    console.log(JSON.stringify({ text: `#${newest.number} ${text}`, attention, color: COLORS[newest.state] }));
   }
 } catch (error) {
   console.error(error.message);

@@ -32,6 +32,9 @@ pub struct Review {
     pub text: String,
     /// Whether the operator has to act on it.
     pub attention: bool,
+    /// `RRGGBB` to mark it with. The engine gives it no meaning and does not check it.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// How long the review and next commands may take.
