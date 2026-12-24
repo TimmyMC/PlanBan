@@ -1,5 +1,5 @@
 // A stand-in for the Rex CLI. State lives in rex.json beside this script:
-// { blocks: [{ block_id, label, cwd, argv, records }], focused, fail }
+// { blocks: [{ block_id, window_id, label, cwd, argv, split, beside, records }], focused, fail }
 // `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
 // Every call is appended to rex-calls.log. Only `run` and `focus` change the state.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -24,11 +24,13 @@ if (args[0] === "whoami") {
   if (state.fail === "before-run") stop(1, "launch refused");
   const block_id = `block:${state.blocks.length + 100}`;
   const argv = args.slice(args.indexOf("--") + 1);
-  state.blocks.push({ block_id, label: option("--label"), cwd: option("-c"), argv });
+  const split = args.find((a) => a.startsWith("--split="))?.slice(8);
+  const placed = { block_id, window_id: "window:1", split, beside: option("-b") };
+  state.blocks.push({ ...placed, label: option("--label"), cwd: option("-c"), argv });
   if (state.fail === "after-run") stop(1, "connection lost");
   print({ window_id: "window:1", block_ids: [block_id] });
 } else if (args[0] === "block" && args[1] === "ls") {
-  print({ blocks: state.blocks });
+  print({ blocks: [{ block_id: "block:board", window_id: "window:1" }, ...state.blocks] });
 } else if (args[0] === "block" && args[1] === "call" && args.includes("program_status")) {
   const block = state.blocks.find((b) => b.block_id === option("-b"));
   if (!block) stop(3, "not found");

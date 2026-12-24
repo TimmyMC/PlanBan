@@ -112,7 +112,7 @@ fn issues_are_grouped_by_what_needs_the_operator() {
 }
 
 #[test]
-fn the_git_status_is_only_shown_for_a_worktree() {
+fn the_git_status_is_only_shown_when_there_is_something_to_do() {
     let mut b = phone();
     b.cell = Some((20, 36));
     let selected = b.selected.clone().unwrap();
@@ -129,7 +129,7 @@ fn the_git_status_is_only_shown_for_a_worktree() {
             .unwrap();
         (
             picture.unwrap().area.y - rule as u16,
-            lines.contains("clean"),
+            lines.contains("dirty"),
         )
     };
     assert_eq!(chips_below_rule(&b, CLOSED), (1, false));
@@ -137,6 +137,10 @@ fn the_git_status_is_only_shown_for_a_worktree() {
     b.rows
         .iter_mut()
         .for_each(|r| r.git = Some(Default::default()));
+    assert_eq!(chips_below_rule(&b, CLOSED), (1, false), "clean");
+    for row in &mut b.rows {
+        row.git.as_mut().unwrap().dirty = true;
+    }
     assert_eq!(chips_below_rule(&b, CLOSED), (2, true));
     assert_eq!(chips_below_rule(&b, KEYBOARD), (1, true));
 }

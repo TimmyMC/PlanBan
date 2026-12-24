@@ -640,6 +640,28 @@ two = ["agent-two"]
     }
 
     #[test]
+    fn agents_open_beside_the_board_and_then_below_each_other() {
+        let placed = |p: &Project, n: usize| {
+            let pane = &p.panes()[n];
+            [&pane["split"], &pane["beside"]].map(|v| v.as_str().unwrap().to_owned())
+        };
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(placed(&p, 0), ["right", "block:board"]);
+        p.run(&["start", "PROJ-2"]).success();
+        assert_eq!(placed(&p, 1), ["below", "block:100"]);
+
+        // An agent in another window is out of sight of the board.
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let mut panes = p.panes();
+        panes[0]["window_id"] = json!("window:2");
+        p.set_rex("blocks", json!(panes));
+        p.run(&["start", "PROJ-2"]).success();
+        assert_eq!(placed(&p, 1), ["right", "block:board"]);
+    }
+
+    #[test]
     fn start_can_use_another_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1", "--agent", "nope"])

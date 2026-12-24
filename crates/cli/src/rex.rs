@@ -103,13 +103,32 @@ pub async fn find(pane: &Pane, label: &str) -> Result<Option<Pane>> {
     }
 }
 
-/// Run `argv` in a new window without taking focus.
-pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> Result<Pane> {
+/// Run `argv` in a split pane without taking focus: right of `here`, or below the last
+/// of `agents` in the same window, so `here` is only halved once.
+pub async fn launch(
+    here: &Pane,
+    agents: &[Pane],
+    label: &str,
+    cwd: &Path,
+    argv: &[String],
+) -> Result<Pane> {
     let cwd = cwd.to_str().context("workspace path is not valid text")?;
+    let block = here.block.as_deref().context("the pane has no block")?;
+    let open = blocks(&here.session).await?;
+    let window = |id: &str| open.iter().find(|b| b["block_id"] == id)?["window_id"].as_str();
+    let mut others = agents.iter().rev().filter_map(|p| p.block.as_deref());
+    let last = others.find(|b| window(b).is_some() && window(b) == window(block));
+    let (anchor, split) = match last {
+        Some(agent) => (agent, "--split=below"),
+        None => (block, "--split=right"),
+    };
     let mut args = vec![
         "run",
         "-s",
-        session,
+        &here.session,
+        "-b",
+        anchor,
+        split,
         "--focus=false",
         "--label",
         label,
@@ -122,7 +141,7 @@ pub async fn launch(session: &str, label: &str, cwd: &Path, argv: &[String]) -> 
     args.extend(argv.iter().map(String::as_str));
     let created = query(&args).await?;
     Ok(Pane {
-        session: session.to_owned(),
+        session: here.session.clone(),
         block: Some(id(&created["block_ids"][0], "block:")?),
     })
 }
