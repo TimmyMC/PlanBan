@@ -60,6 +60,20 @@ its earlier request for changes is dismissed. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
 
+## Finding runs that went wrong
+
+`node scripts/unusual-runs.mjs` lists the implementer's runs of the last 7 days that need a closer
+look, why, and which session to read. Use `--days 30` for another period, an issue or PR number
+for one run, and `--json` for agents. It only reads: GitHub, Clabby's database and the Claude logs
+on this machine. A long wait for approval is shown, but is not a reason by itself.
+
+- **Unusual** means far outside the previous 50 runs. With fewer than 10, it says so and uses the
+  other signs.
+- **Unknown** means that the log is missing, damaged or from another agent, or that the session
+  never recorded the PR's branch. The signs from GitHub still count.
+- In a session that made several PRs, only work done while the PR's branch was checked out counts.
+- A failed command hidden by a pipe, such as `cargo test | tail`, is not seen.
+
 ## Healing trunk
 
 If CI fails on `trunk`, `heal-trunk.yml` re-runs the failed jobs once. If they fail again, Claude
