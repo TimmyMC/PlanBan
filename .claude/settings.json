@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/list-skills.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/list-skills.sh\""
           }
         ]
       }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/deny-pr-write.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/deny-pr-write.sh\""
           }
         ]
       }

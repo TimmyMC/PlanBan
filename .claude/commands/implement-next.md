@@ -54,7 +54,7 @@ permission. Safety comes from 1–2 above. Still, follow the hygiene rules:
 > user). Zlyzart bounds the *GitHub* authority; it does not bound the *machine*, and a
 > prompt-injected local run could reach whatever your shell can.
 
-## 1. Select & claim
+## 1. Select & start
 
 Use the selector below to pick the issue (it is convenience, not a security gate — see the
 security model above). If `$ARGUMENTS` names an issue number it checks *that* issue
@@ -67,9 +67,12 @@ node scripts/pick-ready-issue.mjs $ARGUMENTS
 ```
 
 If empty, report "nothing trusted + ready to implement" and stop. Otherwise note the
-number `<N>`, then claim it:
+number `<N>`.
 
-The selector skips blocked issues. Follow [the execution procedure](../../docs/agent-pipeline.md#execution).
+The selector skips blocked issues. Start it through Clabby, as step 2 of
+[the execution procedure](../../docs/agent-pipeline.md#execution) describes, then report the
+issue and stop: the agent Clabby started does the rest. Only without Rex, claim it here and
+continue below:
 
 ```bash
 node docs/examples/github-live/claim.mjs GH-<N> in-progress

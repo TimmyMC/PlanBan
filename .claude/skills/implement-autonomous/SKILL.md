@@ -97,9 +97,12 @@ It prints `<N>` (or nothing). The caller can't see its stdout, so
 trusted + ready to implement" and stop. (Pass an issue number as `$1` to target a specific one;
 it hard-verifies every rule and aborts on any failure.)
 
-## 3. Claim it
+## 3. Start it
 
-The selector skips blocked issues. Follow [the execution procedure](../../../docs/agent-pipeline.md#execution).
+The selector skips blocked issues. Start it through Clabby, as step 2 of
+[the execution procedure](../../../docs/agent-pipeline.md#execution) describes, then report the
+issue and stop: the agent Clabby started does the rest. Only without Rex, as in a scheduled
+run, claim it here and continue below:
 
 ```bash
 node docs/examples/github-live/claim.mjs GH-<N> in-progress
