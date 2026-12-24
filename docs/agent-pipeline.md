@@ -136,10 +136,11 @@ rides on top of these gates and can never relax them.
 
 Triggers are **hooks** (issue/PR events), serialized through one repo-wide `agents-global`
 concurrency group so **at most one model session runs at a time** — the main lever against
-bursting the usage limit. If a run can't finish (usage limit or transient), the implement
+bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
+finished run requests a review for the oldest green PR without one (`agent-next.yml`). If a run can't finish (usage limit or transient), the implement
 workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
 green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
-`status:in-progress`, and nudges the oldest unrefined issue and un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
+`status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
 
 ## Setup (owner, one-time)
 
