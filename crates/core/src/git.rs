@@ -166,6 +166,20 @@ pub async fn files_at_risk(worktree: &Path, disposable: &[String]) -> Result<Vec
         .collect())
 }
 
+/// Whether a local branch with exactly this name exists.
+pub async fn branch_exists(repo_dir: &Path, name: &str) -> Result<bool> {
+    let args = format!("show-ref --verify --quiet \"refs/heads/{name}\"");
+    let out = git(repo_dir, &args).await?;
+    match out.status {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Error::command(format!(
+            "git show-ref: {}",
+            out.stderr.trim()
+        ))),
+    }
+}
+
 /// Rename a worktree's folder. Git refuses, and changes nothing, if the worktree is
 /// locked, has submodules or, on Windows, is in use.
 pub async fn move_worktree(repo_dir: &Path, from: &Path, to: &Path) -> Result<()> {

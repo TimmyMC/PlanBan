@@ -924,6 +924,37 @@ two = ["agent-two"]
         p
     }
 
+    #[test]
+    fn a_released_issue_can_be_started_again_on_a_fresh_branch() {
+        let p = Project::new();
+        let restart = || {
+            p.rex(json!({"blocks": []}));
+            p.run(&["release", "PROJ-1"]).success();
+            p.set_status(0, "Ready");
+        };
+        p.run(&["start", "PROJ-1"]).success();
+        p.commit("wt/PROJ-1", "first attempt");
+        p.git("wt/PROJ-1", &["push", "-q", "origin", "work/PROJ-1"]);
+        restart();
+
+        // The new name is saved, so an interrupted start keeps it.
+        p.set_rex("fail", json!("before-run"));
+        p.run(&["start", "PROJ-1"]).failure();
+        p.set_rex("fail", Value::Null);
+        p.run(&["start", "PROJ-1"]).success();
+        let current = || p.git("wt/PROJ-1", &["branch", "--show-current"]);
+        assert_eq!(current(), "work/PROJ-1-2");
+        let prompt = p.panes()[0]["argv"][1].clone();
+        assert!(prompt.as_str().unwrap().contains("on work/PROJ-1-2,"));
+        let subject = |rev: &str| p.git("repo", &["log", "-1", "--pretty=%s", rev]);
+        assert_eq!(subject("work/PROJ-1-2"), "seed");
+        assert_eq!(subject("work/PROJ-1"), "first attempt");
+
+        restart();
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(current(), "work/PROJ-1-3");
+    }
+
     const ASIDE: &str = "wt/PROJ-1~releasing";
 
     impl Project {
