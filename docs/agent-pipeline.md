@@ -165,6 +165,8 @@ green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferre
 
 ## Setup (owner, one-time)
 
+Do these steps in the GitHub web UI unless a step says otherwise.
+
 The pipeline is **inert until enabled** — merging it changes nothing until you set the secrets
 and variables. This repo runs the **local implementer mode** (below) by default; the all-CI
 two-bot setup is the opt-in fallback.
