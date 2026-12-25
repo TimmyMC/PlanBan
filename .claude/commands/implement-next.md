@@ -86,6 +86,8 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart)."
   access; never read those another way. Follow `AGENTS.md` and
   `docs/CONSTITUTION.md` exactly.
 - Branch off trunk: `git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
+- Check that the issue still fits the code, as step 3 of
+  [the execution procedure](../../docs/agent-pipeline.md#execution) describes.
 - Plan, then implement. Add/extend tests per the test taxonomy in `AGENTS.md`.
 - Run the local gate and fix anything red before opening the PR:
   - `cargo fmt --all`
