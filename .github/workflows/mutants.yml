@@ -63,9 +63,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Pinned to match rust-toolchain.toml — bump both together.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.96.0
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

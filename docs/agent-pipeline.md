@@ -23,7 +23,8 @@ and the owner approves protected changes.
 4. **Publish.** Check for an existing PR by repository and branch first. Push
    as Zlyzart and open one ready-for-review PR into `trunk`.
    Include evidence and use `Closes #N` only
-   when all acceptance criteria are met. Share the link and continue.
+   when all acceptance criteria are met. Otherwise link the issue and say what is left. A small
+   fix asked for in chat needs no issue: quote the operator's exact words. A new feature does. Share the link and continue.
 5. **Follow through.** Act only on feedback from write collaborators, `claude[bot]`
    and CI. Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
@@ -47,18 +48,33 @@ On resumption, re-read GitHub and local state before repeating an operation.
 ## Review routing
 
 Claude reviews every ready PR from a branch in this repository, without a label. Only
-collaborators can push one. A PR from a fork, or a Dependabot PR, needs `agent-review`;
-triage adds it to Dependabot PRs that need a review.
+collaborators and Dependabot can push one. A PR from a fork needs `agent-review`.
 
 Claude waits for passing CI and CodeQL on the selected commit. When only
-the owner gate is red, Claude can still give advisory feedback. The App uses
-Sonnet for PRs labeled `dependencies` and Opus for other reviews. A valid
+the owner gate is red, Claude can still give advisory feedback. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. For protected paths, the App can
 comment or request changes and a human must approve. Once it only comments on a newer commit,
 its earlier request for changes is dismissed. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
+
+### What it checks
+
+Dependabot PRs get one light review by Sonnet. Every other PR gets three checks by Opus. Both are
+the newest that the Claude action knows, and `@v1` always runs its newest release. Each check is an
+agent that sees neither the others nor the builder's session. They end in one GitHub review. The exact rules are the prompt in
+[`agent-review.yml`](../.github/workflows/agent-review.yml).
+
+- **Correctness:** defects and regressions.
+- **Intent:** whether this solves the right problem and meets every criterion, with evidence in the
+  diff or tests. It reads the issue and notes the approach it expects before it opens the diff.
+- **Bloat:** whether each addition was asked for, whether simpler code would do, and whether a
+  performance change is measured and worth it.
+
+An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
+be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
+points never do.
 
 ## Finding runs that went wrong
 
@@ -73,6 +89,13 @@ on this machine. A long wait for approval is shown, but is not a reason by itsel
   never recorded the PR's branch. The signs from GitHub still count.
 - In a session that made several PRs, only work done while the PR's branch was checked out counts.
 - A failed command hidden by a pipe, such as `cargo test | tail`, is not seen.
+
+## Expiring tokens
+
+Every day `token-health.yml` tests the tokens that the workflows use. If one stopped working, or a
+GitHub token expires within 14 days, it opens an issue for the owner, and closes it once all work.
+Claude logins have no expiry date to read, so those are only reported once they stop working. A
+test fails when a workflow uses a token that isn't checked.
 
 ## Healing trunk
 

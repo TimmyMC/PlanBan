@@ -23,7 +23,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ planned
 - ✅ **Pinned toolchain** — `rust-toolchain.toml` (channel + components) so local and CI
   build the same compiler and clippy upgrades are deliberate PRs, not surprise breakage.
 - ✅ **Dependency updates** — `.github/dependabot.yml` covers `cargo` (workspace +
-  `src-tauri`), `npm` (`ui`), and `github-actions`.
+  `src-tauri`), `npm` (`ui`), `github-actions` and `rust-toolchain`.
 - ❌ **Supply-chain gate (`cargo-deny`)** — *removed as overkill for this project.* The
   RUSTSEC-advisory/license/ban gate added too much friction for the value at this scale;
   Dependabot covers dependency hygiene. Revisit if compliance ever requires a hard gate.

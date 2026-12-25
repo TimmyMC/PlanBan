@@ -188,11 +188,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Pinned to match rust-toolchain.toml — bump both together.
-      - name: Install Rust (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: rustfmt, clippy
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -231,10 +228,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust (+ llvm-tools)
-        uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: llvm-tools-preview
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -363,10 +358,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust (clippy)
-        uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: clippy
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

@@ -1,8 +1,12 @@
+import re
 import unittest
-from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
+from check_tokens import problems
 from ci_policy import jobs_pass, next_unreviewed, review, review_ready, verdict, wants_review
 
 
@@ -33,11 +37,12 @@ class Reviewer(unittest.TestCase):
               headRefOid="abc", labels=[], author={"login": "Zlyzart"}, isCrossRepository=False, reviews=[],
               statusCheckRollup=GREEN)
 
-    def test_only_forks_and_dependabot_need_the_label(self):
+    def test_only_forks_need_the_label(self):
         self.assertTrue(wants_review(self.PR))
-        for other in (dict(isCrossRepository=True), dict(author={"login": "app/dependabot"})):
-            self.assertFalse(wants_review({**self.PR, **other}))
-            self.assertTrue(wants_review({**self.PR, **other, "labels": [{"name": "agent-review"}]}))
+        self.assertTrue(wants_review({**self.PR, "author": {"login": "app/dependabot"}}))
+        fork = dict(self.PR, isCrossRepository=True)
+        self.assertFalse(wants_review(fork))
+        self.assertTrue(wants_review({**fork, "labels": [{"name": "agent-review"}]}))
         for no in (dict(isDraft=True), dict(state="MERGED"), dict(baseRefName="other"),
                    dict(reviewDecision="APPROVED"), dict(author={"login": "app/claude"})):
             self.assertFalse(wants_review({**self.PR, **no, "labels": [{"name": "agent-review"}]}))
@@ -112,3 +117,42 @@ class Reviewer(unittest.TestCase):
             self.assertIsNone(verdict(reviews, "abc", False))
         self.assertIsNone(verdict([review], "abc", True))
         self.assertEqual(verdict([dict(review, state="COMMENTED")], "abc", True), "COMMENTED")
+
+
+class Tokens(unittest.TestCase):
+    NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(self, secrets, github=(200, None), claude=(200, None)):
+        with redirect_stderr(StringIO()) as log:
+            found = list(problems(secrets, self.NOW, lambda _: github, lambda _: claude))
+        for value in secrets.values():
+            self.assertNotIn(value, "".join(found) + log.getvalue())
+        return found, log.getvalue()
+
+    def test_each_kind_of_token_is_reported_when_it_stops_working(self):
+        for value in ("ghp_x", "github_pat_x", "gho_x"):
+            self.assertEqual(self.report({"A": value}, github=(401, None))[0], ["- **A** no longer works."])
+            self.assertEqual(self.report({"A": value}, claude=(401, None))[0], [])
+        self.assertEqual(self.report({"C": "sk-ant-oat01-x"}, claude=(401, None))[0], ["- **C** no longer works."])
+
+    def test_an_expiry_date_is_reported_two_weeks_ahead(self):
+        for days, expected in ((13, ["- **A** expires on 2026-01-14."]), (15, [])):
+            self.assertEqual(self.report({"A": "ghp_x"}, github=(200, self.NOW + timedelta(days=days)))[0], expected)
+
+    def test_an_outage_or_usage_limit_is_not_an_expired_token(self):
+        for status in (429, 500, 529):
+            self.assertEqual(self.report({"A": "ghp_x", "C": "sk-ant-oat01-x"}, (status, None), (status, None))[0], [])
+
+    def test_a_secret_of_another_kind_is_named_in_the_log_only(self):
+        found, log = self.report({"CODECOV": "zzzz"})
+        self.assertEqual(found, [])
+        self.assertIn("CODECOV", log)
+
+    def test_every_token_that_a_workflow_uses_is_checked(self):
+        # GITHUB_TOKEN is made for each run, and Codecov's upload token has no expiry date.
+        exempt = {"GITHUB_TOKEN", "CODECOV_TOKEN"}
+        files = {path.name: path.read_text(encoding="utf-8")
+                 for path in Path(__file__).parent.glob("workflows/*.yml")}
+        used = set(re.findall(r"\$\{\{[^}]*secrets\.(\w+)", "".join(files.values()))) - exempt
+        command = re.search(r"check_tokens\.py ([A-Z_ ]+) >", files["token-health.yml"])
+        self.assertEqual(used, set(command[1].split()))

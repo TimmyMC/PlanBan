@@ -19,9 +19,9 @@ def jobs_pass(jobs):
 
 def wants_review(pr):
     """Only collaborators can push a branch here, so those PRs need no label.
-    Forks do, and dependabot-triage decides for Dependabot. Claude can't approve its own PR."""
+    Forks do. Claude can't approve its own PR."""
     author = pr["author"]["login"].lower()
-    own = not pr["isCrossRepository"] and "dependabot" not in author
+    own = not pr["isCrossRepository"]
     labeled = any(label["name"] == "agent-review" for label in pr["labels"])
     return (pr["state"] == "OPEN" and pr["baseRefName"] == "trunk" and not pr["isDraft"] and author != "app/claude"
             and pr["reviewDecision"] != "APPROVED" and (own or labeled))

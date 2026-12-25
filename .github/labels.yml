@@ -91,7 +91,7 @@
 # ── Pipeline mechanics (on PRs) ─────────────────────────────────────────────────
 - name: "agent-review"
   color: "0052cc"
-  description: "Requires an approval. Sends a fork or Dependabot PR to the reviewer; others go there anyway."
+  description: "Requires an approval. Sends a PR from a fork to the reviewer; others go there anyway."
 - name: "review:passed"
   color: "2e7d32"
   description: "Agent reviewer approved (mirrors the GitHub review state)."

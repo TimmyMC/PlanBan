@@ -321,7 +321,7 @@ fn chips_have_a_clear_gap_and_black_text_on_a_readable_color() {
     assert!(out.starts_with("\x1b7\x1b[1;1H\x1b_Ga=T,") && out.ends_with("\x1b\\\x1b8"));
     let sent: String = out
         .split("\x1b\\")
-        .filter_map(|part| Some(part.rsplit_once(";")?.1).filter(|_| part.contains("\x1b_G")))
+        .filter_map(|part| part.contains("\x1b_G").then_some(part.rsplit_once(";")?.1))
         .collect();
     use base64::prelude::{Engine, BASE64_STANDARD};
     assert_eq!(BASE64_STANDARD.decode(sent).unwrap(), canvas.png().unwrap());
