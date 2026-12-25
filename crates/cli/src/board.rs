@@ -271,6 +271,11 @@ where
             [agents, refining] = finished(&mut polling) => {
                 polling = None;
                 board.set_agents(agents);
+                if board.unblock_closed() {
+                    // A sync under way cancels this. If it still finds the pane open, the
+                    // next poll asks again.
+                    syncs.reset_immediately();
+                }
                 update(&mut board.refining, refining);
             }
             _ = reviews.tick(), if reviewing.is_none() => {
@@ -573,6 +578,20 @@ impl Board {
 
     fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
         update(&mut self.agents, agents);
+    }
+
+    /// Find cleanups that only waited for a pane that has since closed. Returns whether
+    /// there are any, so a sync can finish them. They stay marked in case it fails.
+    fn unblock_closed(&mut self) -> bool {
+        let mut found = false;
+        for (key, reason) in &mut self.blocked {
+            let closed = self.agents.get(key) == Some(&Activity::Disconnected);
+            if closed && reason == workspace::PANE_OPEN {
+                *reason = "waiting for a sync".to_owned();
+                found = true;
+            }
+        }
+        found
     }
 
     fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
@@ -1624,12 +1643,101 @@ mod tests {
             .unwrap();
     }
 
+    /// Held by tests that choose the Rex for the whole process.
+    static REX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn only_a_closed_pane_unblocks_a_cleanup_that_waited_for_it() {
+        let mut b = board();
+        let reasons = [("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")];
+        let blocked = synced(&b, &reasons);
+        b.finish_sync(Ok(blocked));
+        for activity in [Activity::Idle, Activity::Unknown] {
+            b.set_agents(Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into()));
+            assert!(!b.unblock_closed(), "{activity:?}");
+        }
+        let closed = ["A-2", "A-3"].map(|k| (k.to_owned(), Activity::Disconnected));
+        b.set_agents(Ok(closed.into()));
+        assert!(b.unblock_closed());
+        assert_eq!(b.blocked["A-2"], "waiting for a sync");
+        assert_eq!(b.blocked["A-3"], "3 file(s)");
+        assert!(!b.unblock_closed(), "one sync per closed pane");
+    }
+
+    /// The real loop: the cleanup must not wait for the next regular sync.
+    #[tokio::test]
+    async fn closing_the_pane_finishes_a_blocked_cleanup() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(tmp.path())
+            .status();
+        assert!(git.unwrap().success());
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        // Its folder is already gone, so only the open pane holds the cleanup back.
+        let gone = tmp.path().join("wt").join("PROJ-12");
+        let mut run = db
+            .insert_run("PROJ-12", "one", "b", &gone.to_string_lossy())
+            .await
+            .unwrap();
+        run.state = RunState::Active;
+        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+        db.update_run(&run).await.unwrap();
+        let panes = |blocks: Value| {
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, json!({ "blocks": blocks }).to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        panes(json!([{"block_id": "block:1"}]));
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(20, &["cleanup blocked: its agent pane"]).await;
+            panes(json!([]));
+            screen.shows(20, &["Released PROJ-12"]).await;
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                .unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("the cleanup should finish without a key")
+            .unwrap();
+        assert!(db.open_runs().await.unwrap().is_empty());
+    }
+
     /// The real loop polling a fake Rex, through every way a report can change.
     #[tokio::test]
     async fn agent_states_follow_rex_without_a_sync_or_blocking_input() {
+        let _rex = REX.lock().await;
         let tmp = assert_fs::TempDir::new().unwrap();
         tmp.copy_from("tests/fixtures", &["*"]).unwrap();
-        // Process-wide, but no other unit test depends on which Rex it reaches.
         let fake = tmp.path().join("fake-rex.mjs");
         std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
         let config = Config::load(tmp.path().join("clabby.toml")).unwrap();

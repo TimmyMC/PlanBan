@@ -16,6 +16,9 @@ use crate::rex::{self, Activity, Pane};
 /// record of it: once closed, nothing is left to resume or clean up.
 const REFINE: &str = "Refine ";
 
+/// Why a workspace is kept while its agent may still use it.
+pub const PANE_OPEN: &str = "its agent pane is still open";
+
 fn pane(run: &Run) -> Result<Option<Pane>> {
     let saved = run.terminal.as_deref().map(serde_json::from_str);
     saved.transpose().context("reading the saved Rex pane")
@@ -183,7 +186,7 @@ async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
     let run = db.open_run(key).await?;
     let mut run = run.context("it has no workspace to release")?;
     if open_pane(&run).await?.is_some() {
-        bail!("its agent pane is still open");
+        bail!(PANE_OPEN);
     }
     start::release(db, config, &mut run).await?;
     Ok(format!("Released {key}. Branch {} is kept", run.branch))
