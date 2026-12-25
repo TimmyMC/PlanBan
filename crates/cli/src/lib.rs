@@ -45,6 +45,8 @@ pub enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Refine an issue with an agent in a Rex pane, or go back to that conversation.
+    Refine { key: String },
     /// Focus an issue's agent in Rex, or the board when no issue is given.
     Focus { key: Option<String> },
     /// Remove an issue's workspace if nothing would be lost. Without an issue,

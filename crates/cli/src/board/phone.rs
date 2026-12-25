@@ -53,6 +53,7 @@ enum Button {
     Go,
     Start,
     SwitchAgent,
+    Refine,
     Issue,
 }
 
@@ -78,7 +79,8 @@ impl Board {
                 continue;
             };
             for i in rest {
-                let started = self.agents.contains_key(&self.rows[i].issue.key);
+                let key = &self.rows[i].issue.key;
+                let started = self.agents.contains_key(key) || self.refining.contains_key(key);
                 let group = match status {
                     _ if started || status == claimed => 1,
                     _ if status == ready => 2,
@@ -121,6 +123,12 @@ impl Board {
             }
             _ => {}
         }
+        if self.refining.contains_key(key) {
+            buttons.push(("Go to refining".to_owned(), Button::Refine));
+        } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
+        {
+            buttons.push(("Refine".to_owned(), Button::Refine));
+        }
         if web_page(row).is_some() {
             buttons.push(("Issue ↗".to_owned(), Button::Issue));
         }
@@ -134,6 +142,8 @@ impl Board {
         };
         match button {
             Button::Go => Action::Focus(key),
+            // One tap: it claims nothing, and closing its pane undoes it.
+            Button::Refine => Action::Refine(key),
             Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
             Button::Start => {
                 // One stray tap must not start an agent.

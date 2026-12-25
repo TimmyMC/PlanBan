@@ -35,6 +35,10 @@ pub struct Config {
     #[serde(default)]
     pub start: Option<StartConfig>,
 
+    /// How to open a conversation with the operator that refines an issue. Off when absent.
+    #[serde(default)]
+    pub refine: Option<RefineConfig>,
+
     /// Absolute path of the config file's directory. Filled in by [`Config::load`];
     /// not part of the TOML. Relative paths in config resolve against this.
     #[serde(skip)]
@@ -145,6 +149,20 @@ pub struct StartConfig {
     /// Ignored directories or files that may be deleted with a workspace.
     #[serde(default)]
     pub disposable: Vec<String>,
+}
+
+/// Refining an issue with the operator before work can start. It claims nothing and
+/// needs no workspace; what changes in the tracker is up to the launched program.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefineConfig {
+    /// Statuses an issue can be refined from.
+    pub from: Vec<String>,
+    /// Interactive program as an argument-list template that sees only `key`.
+    pub launch: Vec<String>,
+    /// Directory to run it in, relative to the config file.
+    #[serde(default)]
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

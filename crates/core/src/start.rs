@@ -107,6 +107,31 @@ pub async fn next(config: &Config) -> Result<Option<String>> {
     Ok(Some(key.to_owned()))
 }
 
+/// The command that refines an issue with the operator, and the directory to run it in.
+/// Changes nothing.
+pub async fn refine(db: &Db, config: &Config, key: &str) -> Result<(PathBuf, Vec<String>)> {
+    let missing = || Error::config("[refine] is not configured; cannot refine issues");
+    let refine = config.refine.as_ref().ok_or_else(missing)?;
+    check_key(key)?;
+    let issue = db.get_issue(key).await?;
+    let issue = issue.ok_or_else(|| Error::not_found(format!("unknown issue '{key}'")))?;
+    let status = issue.local_status;
+    if !refine.from.contains(&status) {
+        let from = refine.from.join("', '");
+        return Err(Error::other(format!(
+            "{key} is '{status}'; only '{from}' issues can be refined"
+        )));
+    }
+    if refine.launch.is_empty() {
+        return Err(Error::config("[refine] has no launch command"));
+    }
+    let ctx = json!({ "key": key });
+    let argv = refine.launch.iter().map(|arg| template::render(arg, &ctx));
+    // Absolute, because the terminal does not share this process's directory.
+    let cwd = std::path::absolute(config.root_dir.join(&refine.cwd))?;
+    Ok((cwd, argv.collect::<Result<_>>()?))
+}
+
 /// Claim the issue and create its workspace, continuing any interrupted attempt.
 /// Call with [`lock`] held.
 pub async fn prepare(

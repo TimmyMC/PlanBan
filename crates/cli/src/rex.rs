@@ -103,6 +103,22 @@ pub async fn find(pane: &Pane, label: &str) -> Result<Option<Pane>> {
     }
 }
 
+/// Open panes in a session whose label starts with `prefix`, by the rest of the label.
+pub async fn labelled(session: &str, prefix: &str) -> Result<Vec<(String, Pane)>> {
+    let mut panes = Vec::new();
+    for block in blocks(session).await? {
+        let label = block["label"].as_str().and_then(|l| l.strip_prefix(prefix));
+        if let Some(rest) = label {
+            let pane = Pane {
+                session: session.to_owned(),
+                block: Some(id(&block["block_id"], "block:")?),
+            };
+            panes.push((rest.to_owned(), pane));
+        }
+    }
+    Ok(panes)
+}
+
 /// Run `argv` in a split pane without taking focus: right of `here`, or below the last
 /// of `agents` in the same window, so `here` is only halved once.
 pub async fn launch(

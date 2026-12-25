@@ -41,6 +41,7 @@ fn fail_cmd() -> String {
 fn base_config(root: &Path, transitions: Vec<TransitionConfig>) -> Config {
     Config {
         start: None,
+        refine: None,
         project: ProjectConfig {
             name: "test".to_string(),
             db_path: "clabby.db".to_string(),

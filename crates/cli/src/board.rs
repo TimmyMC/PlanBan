@@ -125,6 +125,9 @@ where
         board.starter = agent.or_else(|| Some(start.agent.clone()));
         board.first = vec![start.claim.clone(), start.from.clone()];
     }
+    if let Some(refine) = &config.refine {
+        board.refinable.clone_from(&refine.from);
+    }
     board.set_rows(overview::build(db).await?);
 
     let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
@@ -132,7 +135,7 @@ where
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
     let mut focusing: Option<Task<Result<()>>> = None;
-    let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
+    let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut syncs = interval(SYNC);
@@ -223,6 +226,16 @@ where
                             workspace::focus_agent(db, &key).await
                         }));
                     }
+                    // Dropping one that is about to open a pane could open a second one.
+                    Action::Refine(_) if focusing.is_some() => {
+                        board.notice = Some("busy; try again in a moment".to_owned());
+                    }
+                    Action::Refine(key) => {
+                        board.notice = Some(format!("opening {key} to refine it…"));
+                        focusing = Some(Box::pin(async move {
+                            workspace::refine(config, db, &key).await
+                        }));
+                    }
                     Action::Open(url) => {
                         focusing = Some(Box::pin(async move { rex::open(&url).await }));
                     }
@@ -245,15 +258,20 @@ where
             }
             _ = ticks.tick(), if polling.is_none() => {
                 measured = false;
-                polling = Some(Box::pin(workspace::activities(db)));
+                let here = saved.pane.clone();
+                polling = Some(Box::pin(async move {
+                    let refining = workspace::refining(config, here);
+                    tokio::join!(workspace::activities(db), refining).into()
+                }));
             }
             _ = syncs.tick(), if job.is_none() => {
                 job = Some(Box::pin(sync_job(config, db)));
                 board.syncing = true;
             }
-            agents = finished(&mut polling) => {
+            [agents, refining] = finished(&mut polling) => {
                 polling = None;
                 board.set_agents(agents);
+                update(&mut board.refining, refining);
             }
             _ = reviews.tick(), if reviewing.is_none() => {
                 reviewing = Some(Box::pin(workspace::reviews(config, db)));
@@ -294,6 +312,9 @@ where
         }
     }
 }
+
+/// Live states by issue key.
+type Activities = HashMap<String, Activity>;
 
 type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -420,6 +441,8 @@ enum Action {
     Refresh,
     Start(String),
     Focus(String),
+    /// Open or return to the conversation that refines an issue.
+    Refine(String),
     /// Open a web page.
     Open(String),
     Quit,
@@ -431,6 +454,10 @@ struct Board {
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
+    /// Live state of each open refining session by issue key; never saved.
+    refining: HashMap<String, Activity>,
+    /// The statuses an issue can be refined from.
+    refinable: Vec<String>,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
     /// Why the last sync could not clean up a workspace, by issue key; never saved.
@@ -469,6 +496,8 @@ impl Board {
             states,
             rows: Vec::new(),
             agents: HashMap::new(),
+            refining: HashMap::new(),
+            refinable: Vec::new(),
             reviews: HashMap::new(),
             blocked: BTreeMap::new(),
             starters: Vec::new(),
@@ -543,14 +572,7 @@ impl Board {
     }
 
     fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
-        match agents {
-            Ok(agents) => self.agents = agents,
-            // An old state must not pass for a current one.
-            Err(_) => self
-                .agents
-                .values_mut()
-                .for_each(|a| *a = Activity::Unknown),
-        }
+        update(&mut self.agents, agents);
     }
 
     fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
@@ -566,9 +588,11 @@ impl Board {
 
     fn needs_attention(&self, row: &OverviewRow) -> bool {
         let agent = self.agents.get(&row.issue.key);
+        let refining = self.refining.get(&row.issue.key);
         let review = self.reviews.get(&row.issue.key);
         needs_attention(row)
             || agent.is_some_and(|a| a.needs_operator())
+            || refining.is_some_and(|a| a.needs_operator())
             || review.is_some_and(|r| r.attention)
             || self.blocked.contains_key(&row.issue.key)
     }
@@ -644,10 +668,17 @@ impl Board {
             KeyCode::Char('r') => return Action::Refresh,
             KeyCode::Char('a') => self.next_attention(),
             KeyCode::Char('t') => self.toggle_starter(),
+            KeyCode::Char('f') => {
+                return self.selected.clone().map_or(Action::None, Action::Refine);
+            }
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
                 };
+                let refining = self.refining.contains_key(&key) && !self.agents.contains_key(&key);
+                if c == 'g' && refining {
+                    return Action::Refine(key);
+                }
                 let outside = self.selected_row().is_some_and(|r| self.started_outside(r));
                 if c == 'g' && outside {
                     self.notice = Some(format!(
@@ -735,9 +766,9 @@ impl Board {
         }
         let showing = self.details.zip(self.selected_row());
         let help = if showing.is_some() {
-            "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit"
+            "Esc back  ↑↓ scroll  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         } else {
-            "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+            "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
@@ -876,6 +907,9 @@ impl Board {
         let name = name.unwrap_or("agent");
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
+            None if self.refining.contains_key(&row.issue.key) => {
+                format!("refining, {}", self.refining[&row.issue.key].as_str())
+            }
             None if self.started_outside(row) => OUTSIDE.to_owned(),
             None if row.sessions.is_empty() => NO_AGENT.to_owned(),
             None => format!("{name} {}", session_cell(&row.sessions)),
@@ -938,6 +972,15 @@ impl Board {
             lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
         }
         lines
+    }
+}
+
+/// Take over new live states. When they cannot be read, an old one must not pass for
+/// a current one.
+fn update(states: &mut Activities, new: Result<Activities>) {
+    match new {
+        Ok(new) => *states = new,
+        Err(_) => states.values_mut().for_each(|a| *a = Activity::Unknown),
     }
 }
 

@@ -23,7 +23,10 @@ and its labels.
 - **An issue number:** fetch that issue.
 - **Nothing:** run `.claude/skills/refine-issue/pick-issue.sh`. If it finds no issue, go to §7.
 
-An existing issue must be open, with `status:unrefined` as its only status. Read all its comments.
+An existing issue must be open. Its only status is `status:unrefined`, `status:needs-decision` or
+`status:refined`, or it has none. Read all its comments. For `status:needs-decision`, start with the
+question it records. For `status:refined`, ask what the operator wants to change, and say that
+saving a change cancels an approval already given.
 The operator can't see the script's output, so **immediately announce which issue was picked**:
 lead with `#<N> — <title>` and a one-clause note on what it is.
 
@@ -134,7 +137,9 @@ EOF
 ```
 
 **An existing issue:** fetch it again first. Stop if its state, body or labels changed during the
-session. Apply only the label differences. **Never put the same label in both `--remove-label` and
+session. `<status>` below is the status it has now, such as `status:unrefined`. Without a status,
+leave out `--remove-label` and check for an empty one. If it is already `status:refined`, leave out
+the last `gh issue edit`. Apply only the label differences. **Never put the same label in both `--remove-label` and
 `--add-label` in one call — they cancel and the label ends up unset.**
 
 ```bash
@@ -145,8 +150,8 @@ session. Apply only the label differences. **Never put the same label in both `-
   gh issue edit <N> --body-file - <<'EOF'
 <final body>
 EOF
-  check_issue <N> status:unrefined
-  gh issue edit <N> --remove-label status:unrefined --add-label status:refined
+  check_issue <N> '<status>'
+  gh issue edit <N> --remove-label '<status>' --add-label status:refined
   check_issue <N> status:refined
 )
 ```
