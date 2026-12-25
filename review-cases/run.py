@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import zipfile
 
 HERE = Path(__file__).resolve().parent
+BASE = "ec1ac16f03cc3b7da523ccf7e4ea992808b020ae"
 
 
 def reviewer():
@@ -34,10 +36,14 @@ def reviewer():
 
 
 def prepare(root, case):
-    shutil.copytree(HERE / "trunk", root, dirs_exist_ok=True)
-    shutil.copyfile(HERE.parent / "docs/agent-pipeline.md", root / "docs/agent-pipeline.md")
+    archive = root / "base.zip"
+    subprocess.run(["git", "archive", "--format=zip", "-o", archive, BASE],
+                   cwd=HERE.parent, check=True)
+    with zipfile.ZipFile(archive) as source:
+        source.extractall(root / "trunk")
+    archive.unlink()
     head = root / "head"
-    shutil.copytree(HERE / "trunk", head)
+    shutil.copytree(root / "trunk", head)
     diff = "\n".join(case["diff"]) + "\n"
     subprocess.run(["git", "apply", "--no-index", "--ignore-space-change", "-"],
                    input=diff, cwd=head, encoding="utf8", check=True)
@@ -70,12 +76,12 @@ def claude(model, prompt, case=None):
 
 def review_prompt(prompt):
     # Replace remote I/O only. Include the local paths in every agent's shared rules.
-    local = """Local replay: use Read, Grep and Glob. The working directory holds trunk.
+    local = """Local replay: use Read, Grep and Glob. Read trunk/AGENTS.md.
+Use trunk/ for all repository searches and paths including docs/agent-pipeline.md.
 For read-issue.mjs read issue.txt, for gh pr diff read pr.diff and for git show
 read head/PATH. The head is already fetched. PR #2 says "Closes #1".
 There are no earlier reviews. Use these files for all Git and GitHub reads."""
-    return prompt.replace("### Shared rules", "### Shared rules\n\n" + local) + f"""
-{local}
+    return prompt.replace("### Shared rules", "### Shared rules\n\n" + local) + """
 Instead of posting, return EVENT alone on line one and BODY below it."""
 
 

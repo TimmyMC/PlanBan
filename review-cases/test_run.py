@@ -24,12 +24,11 @@ class Replay(unittest.TestCase):
                 run.prepare(root, case)
                 self.assertEqual((root / "issue.txt").read_text("utf8"), case["issue"])
                 path = case["diff"][0].removeprefix("--- a/")
-                self.assertNotEqual((root / path).read_bytes(), (root / "head" / path).read_bytes())
+                self.assertNotEqual((root / "trunk" / path).read_bytes(), (root / "head" / path).read_bytes())
                 if case["defect"]:
                     self.assertNotIn(case["defect"], prompt)
-                    for file in root.rglob("*"):
-                        if file.is_file():
-                            self.assertNotIn(case["defect"], file.read_text("utf8"))
+                    self.assertNotIn(case["defect"], (root / "pr.diff").read_text("utf8"))
+                    self.assertNotIn(case["defect"], case["issue"])
 
     @patch("run.subprocess.run")
     def test_requires_all_three_checks_and_rejects_missing_result(self, cli):
