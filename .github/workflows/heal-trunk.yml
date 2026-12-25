@@ -75,12 +75,9 @@ jobs:
           tail -c 300000 target/all.log > target/failed.log
           echo "heal=true" >> "$GITHUB_OUTPUT"
 
-      # Pinned to match rust-toolchain.toml — bump both together.
       - name: Install Rust
         if: steps.failure.outputs.heal
-        uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: rustfmt, clippy
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
 
       - name: Fix trunk with Claude
         if: steps.failure.outputs.heal

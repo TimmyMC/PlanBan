@@ -82,5 +82,5 @@ immediately. The workflow is the gate; let it do the merging.
 
 ## Dependabot
 
-Dependabot PRs merge themselves once green too, facing the exact same CI gates as
+Dependabot PRs merge themselves once green and approved by Claude too, facing the exact same CI gates as
 any other PR.

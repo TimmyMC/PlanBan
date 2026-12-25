@@ -48,8 +48,7 @@ On resumption, re-read GitHub and local state before repeating an operation.
 ## Review routing
 
 Claude reviews every ready PR from a branch in this repository, without a label. Only
-collaborators can push one. A PR from a fork, or a Dependabot PR, needs `agent-review`;
-triage adds it to Dependabot PRs that need a review.
+collaborators and Dependabot can push one. A PR from a fork needs `agent-review`.
 
 Claude waits for passing CI and CodeQL on the selected commit. When only
 the owner gate is red, Claude can still give advisory feedback. A valid
@@ -90,6 +89,13 @@ on this machine. A long wait for approval is shown, but is not a reason by itsel
   never recorded the PR's branch. The signs from GitHub still count.
 - In a session that made several PRs, only work done while the PR's branch was checked out counts.
 - A failed command hidden by a pipe, such as `cargo test | tail`, is not seen.
+
+## Expiring tokens
+
+Every day `token-health.yml` tests the tokens in the repository's Actions secrets, also ones added
+later. If one stopped working, or a GitHub token expires within 14 days, it opens an issue for the
+owner, and closes it once all work. Claude logins have no expiry date to read, so those are only
+reported once they stop working. Kinds it doesn't know are named in its log.
 
 ## Healing trunk
 

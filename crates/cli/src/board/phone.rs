@@ -387,7 +387,7 @@ impl Board {
                     let agent = self.agent_state(row);
                     let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
                     // Only this group mixes statuses that nothing else tells apart.
-                    let status = Some(row.issue.local_status.as_str()).filter(|_| name == LATER);
+                    let status = (name == LATER).then_some(row.issue.local_status.as_str());
                     let notes = status.into_iter().chain(agent).chain(self.warnings(row));
                     let notes: Vec<&str> = notes.collect();
                     let notes = format!("  {}", notes.join(", "));
