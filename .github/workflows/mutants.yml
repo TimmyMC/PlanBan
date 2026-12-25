@@ -77,7 +77,7 @@ jobs:
       # Pinned for week-over-week reproducibility (mutation operators change between
       # releases). Bump deliberately alongside reviewing any resulting churn.
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@v2.91.2
+        uses: taiki-e/install-action@v2.91.3
         with:
           tool: cargo-mutants@27.1.0
 
