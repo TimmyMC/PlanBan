@@ -17,6 +17,7 @@ Commands:
   status    Show the overview dashboard
   board     Browse and start issues on a keyboard-driven board
   start     Start an agent on an issue in its own worktree and Rex pane, or reopen it there
+  refine    Refine an issue with an agent in a Rex pane, or go back to that conversation
   focus     Focus an issue's agent in Rex, or the board when no issue is given
   release   Remove an issue's workspace if nothing would be lost. Without an issue, releases every workspace whose work has been delivered
   issue     Issue operations

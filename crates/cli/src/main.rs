@@ -63,6 +63,10 @@ async fn main() -> Result<()> {
             println!("{message}");
             Ok(())
         }
+        Command::Refine { key } => {
+            let (config, db) = load(&cli.config).await?;
+            workspace::refine(&config, &db, &key).await
+        }
         Command::Focus { key } => {
             let (config, db) = load(&cli.config).await?;
             match key {

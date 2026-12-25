@@ -21,6 +21,7 @@ Enforced by `use_case_coverage.rs` (command/flag completeness + the named test m
 | `board` | `cli_blackbox::board_without_a_terminal_is_a_helpful_error` |
 | `start` | `cli_blackbox::start_claims_creates_a_worktree_and_launches_the_agent` |
 | `start --agent` | `cli_blackbox::start_can_use_another_agent` |
+| `refine` | `cli_blackbox::refine_opens_one_conversation_and_returns_to_it` |
 | `focus` | `cli_blackbox::focus_targets_the_exact_pane_or_reports_it_missing` |
 | `release` | `cli_blackbox::release_keeps_anything_that_could_be_lost` |
 | `issue set-status` | `cli_blackbox::set_status_without_push_is_rejected` |

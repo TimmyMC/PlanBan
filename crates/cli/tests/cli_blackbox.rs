@@ -663,6 +663,56 @@ two = ["agent-two"]
     }
 
     #[test]
+    fn refine_opens_one_conversation_and_returns_to_it() {
+        let p = Project::new();
+        p.run(&["sync"]).success();
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("[refine] is not configured"));
+        let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
+        let refine = r#"
+[refine]
+from = ["Idea"]
+cwd = ".."
+launch = ["agent-one", "/refine {{ key }}"]
+"#;
+        p.write("repo/clabby.toml", &(config + refine));
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("PROJ-1 is 'Ready'; only 'Idea' issues"));
+        p.assert_untouched("Ready");
+
+        for index in [0, 1] {
+            p.set_status(index, "Idea");
+        }
+        p.run(&["sync"]).success();
+        p.command(&["refine", "PROJ-1"])
+            .env_remove("REX_BLOCK")
+            .assert()
+            .failure()
+            .stderr(contains("inside a Rex session"));
+        p.run(&["refine", "PROJ-1"]).success();
+        p.set_rex("focused", json!("elsewhere"));
+        p.run(&["refine", "PROJ-1"]).success();
+        let panes = p.panes();
+        assert_eq!(panes.len(), 1, "the second call returns to the first pane");
+        assert_eq!(p.json("rex.json")["focused"], panes[0]["block_id"]);
+        assert_eq!(panes[0]["argv"], json!(["agent-one", "/refine PROJ-1"]));
+        assert_eq!(panes[0]["split"], "right");
+        let cwd = PathBuf::from(panes[0]["cwd"].as_str().unwrap());
+        assert_eq!(
+            cwd.canonicalize().unwrap(),
+            p.path("").canonicalize().unwrap()
+        );
+
+        p.run(&["refine", "PROJ-2"]).success();
+        assert_eq!(p.panes()[1]["split"], "below");
+        // Refining claims nothing and leaves no workspace.
+        assert_eq!([p.status(0), p.status(1)], ["Idea", "Idea"]);
+        assert!(!p.worktree_exists());
+    }
+
+    #[test]
     fn start_can_use_another_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1", "--agent", "nope"])

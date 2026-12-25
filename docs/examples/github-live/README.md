@@ -37,6 +37,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | --- | --- | --- |
 | `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
+| `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it |
 | `g` | `focus KEY` | Goes to that agent's pane |
 | `a` | | Selects the next issue needing attention |
 | | `focus` | Returns to the board from any pane |
@@ -71,6 +72,17 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 
 `turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
+
+### Refine an issue
+
+Press `f`, or `Refine` on a phone, on an issue that is not ready yet. Claude opens in a pane beside
+the board and runs [`/refine-issue`](../../../.claude/skills/refine-issue/SKILL.md) on it: it asks
+what you want, and saves that in the issue once you approve the text. It never authorizes work, so
+approve the issue afterwards as described above.
+
+While the pane is open, the board shows `refining` with the agent's state, and marks the issue when
+the agent waits for your answer. `f` and `g` both return to it. Closing the pane ends it, and
+nothing you did not approve is saved.
 
 ### Automatic starts
 

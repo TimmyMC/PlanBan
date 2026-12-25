@@ -556,3 +556,30 @@ fn the_pr_dot_is_colored_and_only_on_the_first_line() {
     assert!(screen(&b, 57, 53).contains('●'));
     assert!(!screen(&b, 57, 18).contains('●'));
 }
+
+#[test]
+fn an_issue_is_refined_with_one_tap_and_its_open_conversation_can_be_visited() {
+    let mut b = phone();
+    b.refinable = vec!["idea".into()];
+    for key in ["R-1", "W-1"] {
+        select(&mut b, key);
+        assert!(!b.buttons().iter().any(|(_, b)| *b == Button::Refine));
+    }
+    select(&mut b, "L-1");
+    let refine = || Action::Refine("L-1".into());
+    assert_eq!(tap(&mut b, "Refine"), refine());
+    assert_eq!(press(&mut b, KeyCode::Char('f')), refine());
+
+    b.refining = [("L-1".to_owned(), Activity::Working)].into();
+    let s = screen(&b, CLOSED.0, CLOSED.1);
+    assert!(
+        s.contains("2 in progress") && s.contains("L-1  refining, working"),
+        "{s}"
+    );
+    assert_eq!(tap(&mut b, "Go to refining"), refine());
+
+    // A question ends the agent's turn, so the operator is told.
+    b.refining = [("L-1".to_owned(), Activity::TurnFinished)].into();
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("2 need you"));
+    assert_eq!(press(&mut b, KeyCode::Char('g')), refine());
+}

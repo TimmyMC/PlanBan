@@ -12,6 +12,10 @@ use clabby_core::start::{self, Cleanup, Prepared, Review};
 
 use crate::rex::{self, Activity, Pane};
 
+/// Labels the pane of a refining session, before the issue key. The open pane is the only
+/// record of it: once closed, nothing is left to resume or clean up.
+const REFINE: &str = "Refine ";
+
 fn pane(run: &Run) -> Result<Option<Pane>> {
     let saved = run.terminal.as_deref().map(serde_json::from_str);
     saved.transpose().context("reading the saved Rex pane")
@@ -68,6 +72,41 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
         "{done} {} on {key} in {}",
         run.agent, run.worktree_path
     ))
+}
+
+/// Refine an issue with the operator: go to its open session, or open one and go there.
+pub async fn refine(config: &Config, db: &Db, key: &str) -> Result<()> {
+    let here = rex::here().await?;
+    let here =
+        here.context("run this inside a Rex session, so refining has a pane to open beside")?;
+    // Two presses in a row must not open two sessions.
+    let _lock = start::lock(config)?;
+    let refining = rex::labelled(&here.session, REFINE).await?;
+    let pane = match refining.iter().find(|(open, _)| open == key) {
+        Some((_, pane)) => pane.clone(),
+        None => {
+            let (cwd, argv) = start::refine(db, config, key).await?;
+            let runs = db.open_runs().await?;
+            let agents = runs.iter().filter_map(|r| pane(r).ok()?);
+            let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
+            rex::launch(&here, &beside, &format!("{REFINE}{key}"), &cwd, &argv).await?
+        }
+    };
+    rex::focus(&pane).await
+}
+
+/// What every open refining session in this Rex session is doing, by issue key. Read-only.
+pub async fn refining(config: &Config, here: Option<Pane>) -> Result<HashMap<String, Activity>> {
+    let (Some(_), Some(here)) = (&config.refine, here) else {
+        return Ok(HashMap::new());
+    };
+    let mut reads = tokio::task::JoinSet::new();
+    for (key, pane) in rex::labelled(&here.session, REFINE).await? {
+        reads.spawn(async move { (key, rex::activity(&pane).await) });
+    }
+    let mut refining: HashMap<_, _> = reads.join_all().await.into_iter().collect();
+    refining.retain(|_, activity| *activity != Activity::Disconnected); // closed just now
+    Ok(refining)
 }
 
 /// The issue to start without asking, if any. One at a time: not while a started issue
