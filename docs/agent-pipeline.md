@@ -18,7 +18,24 @@ and the owner approves protected changes.
    operator that the board cannot open the agent.
 3. **Build.** Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
    comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
-   issue, branch and worktree path. Test the behavior, run `just ci` and the
+   issue, branch and worktree path.
+
+   Before you plan, check that the issue still fits the code, because it may have waited a while.
+   Find when it was last refined, or use its creation date if it never was. Then read what changed
+   on `origin/trunk` since, in its `Likely files` and anything else it relies on:
+
+   ```bash
+   gh api --paginate 'repos/{owner}/{repo}/issues/N/timeline' \
+     --jq '.[] | select(.event == "labeled" and .label.name == "status:refined") | .created_at' | tail -1
+   git log --since=DATE origin/trunk -- PATHS
+   ```
+
+   - **Still right:** build it.
+   - **Details changed, same intent and criteria:** adapt, and explain the difference in the PR.
+   - **Already solved, or the intent or a criterion no longer fits:** change nothing. Tell the
+     operator what changed and what you recommend, and wait for their decision.
+
+   Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
    The issue's `Likely files` are a guess for planning parallel starts, not a limit: edit any file
    the best solution needs, without asking or updating the issue.
