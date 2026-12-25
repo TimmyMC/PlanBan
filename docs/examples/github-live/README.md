@@ -139,8 +139,8 @@ each sync the board does this by itself for commits GitHub reports as merged.
 Closing an agent's pane never means its work succeeded.
 
 If a merged issue's workspace cannot be removed yet, the board marks the issue with `!`
-and shows `cleanup blocked:` with the reason, such as an open agent pane. Each sync tries
-again. A workspace is first renamed to `<name>~releasing` and then deleted, so an
+and shows `cleanup blocked:` with the reason, such as an open agent pane. Closing
+that pane starts a sync at once, and each sync tries again. A workspace is first renamed to `<name>~releasing` and then deleted, so an
 interrupted removal is finished later. Links in it are removed, never followed.
 
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
