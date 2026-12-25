@@ -62,9 +62,9 @@ approved, the reviewer skips redundant work.
 
 ### What it checks
 
-Dependabot PRs get one light review by the latest Sonnet. Every other PR gets three checks by the
-latest Opus, which is also the builder's default. Each check is an agent that sees neither the
-others nor the builder's session. They end in one GitHub review. The exact rules are the prompt in
+Dependabot PRs get one light review by Sonnet. Every other PR gets three checks by Opus. Both are
+the newest that the installed version of the action knows, so keep it up to date. Each check is an
+agent that sees neither the others nor the builder's session. They end in one GitHub review. The exact rules are the prompt in
 [`agent-review.yml`](../.github/workflows/agent-review.yml).
 
 - **Correctness:** defects and regressions.
