@@ -87,9 +87,22 @@ nothing you did not approve is saved.
 ### Automatic starts
 
 After each sync, a board open in Rex starts the most urgent issue that an admin gave a 🚀, with
-the agent shown in its header. It must pass the same checks as with `s`. The board starts one at
-a time: the next follows once no started issue has undelivered work, so usually after the pull
-request merges. Work you started yourself counts too. Nothing starts while the board is closed.
+the agent shown in its header. It must pass the same checks as with `s`. Nothing starts while the
+board is closed.
+
+At most two started issues have undelivered work at once, set by `max_parallel` in `work.toml`
+(1 if left out). Work you started yourself counts, but `s` always works. An issue's work is
+usually delivered when its pull request merges.
+
+A second issue starts only if it is unlikely to change the same files. Otherwise it waits, and
+the next one gets its chance:
+
+- Its files are the paths in backticks under `## Likely files`, or `## Files in scope` in older
+  issues. A path ending in `/` covers everything below it. Without paths, an issue runs alone.
+- For a running issue, the files its worktree has really changed count too. Once its pull request
+  is open, only those count. If they can't be read, nothing starts beside it.
+
+The list only decides what starts by itself. An agent may edit any file.
 
 ### Pull requests
 

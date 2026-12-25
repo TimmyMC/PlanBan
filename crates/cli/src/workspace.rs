@@ -109,18 +109,16 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<HashMap<Str
     Ok(refining)
 }
 
-/// The issue to start without asking, if any. One at a time: not while a started issue
-/// has undelivered work. Those in `blocked` only wait for their workspace to be removed.
+/// The issue to start without asking, if any. Runs in `blocked` don't count as under way:
+/// they only wait for their workspace to be removed.
 pub async fn next(
     config: &Config,
     db: &Db,
     blocked: &BTreeMap<String, String>,
 ) -> Result<Option<String>> {
-    let runs = db.open_runs().await?;
-    if runs.iter().any(|r| !blocked.contains_key(&r.issue_key)) {
-        return Ok(None);
-    }
-    Ok(start::next(config).await?)
+    let mut running = db.open_runs().await?;
+    running.retain(|r| !blocked.contains_key(&r.issue_key));
+    Ok(start::next(config, &running).await?)
 }
 
 /// What the agent of every open run is doing right now, by issue key. Read-only.

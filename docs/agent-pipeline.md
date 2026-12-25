@@ -20,6 +20,8 @@ and the owner approves protected changes.
    comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
    issue, branch and worktree path. Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
+   The issue's `Likely files` are a guess for planning parallel starts, not a limit: edit any file
+   the best solution needs, without asking or updating the issue.
 4. **Publish.** Check for an existing PR by repository and branch first. Push
    as Zlyzart and open one ready-for-review PR into `trunk`.
    Include evidence and use `Closes #N` only

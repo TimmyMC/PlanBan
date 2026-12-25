@@ -1,16 +1,18 @@
 // Select the next trusted, ready and unblocked issue. Ready means status:ready, or
 // status:refined with an admin's thumbs up or rocket reaction.
 //
-// Usage: node scripts/pick-ready-issue.mjs [NUMBER | --auto]
+// Usage: node scripts/pick-ready-issue.mjs [NUMBER | --auto [--running KEY BRANCH WORKTREE]...]
 // Prints "<number>", or nothing when no issue is eligible.
 // With a number, checks only that issue and exits 1 with the reason if it fails.
 // With --auto, considers only issues with an admin's rocket and prints "GH-<number>", the
-// key Clabby uses.
+// key Clabby uses. Each --running names an issue under way: one that is likely to change
+// the same files is skipped. This plans what starts, and never limits what an agent edits.
 //
 // Convenience, NOT a security gate: see docs/agent-pipeline.md for what contains an
 // agent. Trusted authors are write collaborators, read live from GitHub.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { APPROVAL_FIELDS, approved, autoStart } from "../docs/examples/github-live/approved.mjs";
 
 const FIELDS = `number state body createdAt author { login }
@@ -25,6 +27,12 @@ const fixture = at < 0 ? null : JSON.parse(readFileSync(args.splice(at, 2)[1], "
 
 const autoAt = args.indexOf("--auto");
 const auto = autoAt >= 0 && Boolean(args.splice(autoAt, 1));
+
+const running = [];
+for (let i; (i = args.indexOf("--running")) >= 0; ) {
+  const [, key, branch, worktree] = args.splice(i, 4);
+  running.push({ key, branch, worktree });
+}
 
 const gh = (...a) => execFileSync("gh", a, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const github = () => {
@@ -55,6 +63,11 @@ const github = () => {
       if (issues.pageInfo.hasNextPage) throw new Error("more than 100 ready or refined issues");
       return issues.nodes;
     },
+    // Anyone can open a pull request from a fork, with any branch name.
+    hasOpenPull: (branch) =>
+      JSON.parse(gh("pr", "list", "--head", branch, "--state", "open", "--json", "isCrossRepository")).some(
+        (pull) => !pull.isCrossRepository,
+      ),
   };
 };
 const offline = () => ({
@@ -67,6 +80,7 @@ const offline = () => ({
     return issue;
   },
   ready: () => fixture.issues.filter((i) => names(i).some((n) => ["status:ready", "status:refined"].includes(n))),
+  hasOpenPull: (branch) => (fixture.openPulls ?? []).includes(branch),
 });
 
 const names = (issue) => issue.labels.nodes.map((l) => l.name);
@@ -119,6 +133,65 @@ function rejection(source, trusted, admins, issue) {
   return blockers.length ? `blocked by ${blockers.join(", ")}.` : null;
 }
 
+/** The paths in backticks under "Likely files", or "Files in scope" in older issues. */
+function likelyFiles(issue) {
+  const files = [];
+  let inside = false;
+  for (const line of (issue.body ?? "").split(/\r?\n/)) {
+    if (/^#{1,2}\s/.test(line)) inside = /^##\s+(likely files|files in scope)\s*$/i.test(line);
+    else if (inside) files.push(...[...line.matchAll(/`([^`\s]+)`/g)].map(([, path]) => path));
+  }
+  return files;
+}
+
+/** Every file that differs from where the branch left trunk, committed or not. */
+function changedFiles(worktree) {
+  // Without its own .git, git would silently answer for a repository around the folder.
+  if (!existsSync(join(worktree, ".git"))) throw new Error("its worktree is missing");
+  const git = (...a) =>
+    execFileSync("git", ["-C", worktree, ...a, "-z"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })
+      .split("\0")
+      .filter(Boolean);
+  return [
+    ...git("diff", "--name-only", "--no-renames", "--merge-base", "origin/trunk"),
+    ...git("ls-files", "--others", "--exclude-standard"),
+  ];
+}
+
+/** The files a running issue occupies, or why another issue can't start beside it. */
+function occupied(source, { key, branch, worktree }) {
+  try {
+    const files = changedFiles(worktree);
+    if (source.hasOpenPull(branch)) return { key, files };
+    const listed = likelyFiles(source.issue(Number(key.replace("GH-", ""))));
+    if (!listed.length) return { key, problem: `running ${key} lists no likely files.` };
+    return { key, files: [...listed, ...files] };
+  } catch (error) {
+    return { key, problem: `cannot read the files of running ${key}: ${error.message.trim()}` };
+  }
+}
+
+/** The path two paths have in common, or undefined. A folder covers everything below it. */
+function shared(a, b) {
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short === long || long.startsWith(short.replace(/\/?$/, "/")) ? long : undefined;
+}
+
+/** Why an eligible issue can't start beside the work under way, or null when it can. */
+function conflict(issue, active) {
+  if (!active.length) return null;
+  const files = likelyFiles(issue);
+  if (!files.length) return `lists no likely files, so it can't start beside running ${active[0].key}.`;
+  for (const { key, files: taken, problem } of active) {
+    if (problem) return problem;
+    for (const file of files) {
+      const path = taken.map((other) => shared(file, other)).find(Boolean);
+      if (path) return `shares ${path} with running ${key}.`;
+    }
+  }
+  return null;
+}
+
 try {
   const [target] = args;
   if (target && !/^[1-9]\d*$/.test(target)) throw new Error(`not an issue number: ${target}`);
@@ -128,9 +201,12 @@ try {
   const candidates = target
     ? [source.issue(Number(target))]
     : source.ready().sort((a, b) => priority(a) - priority(b) || a.createdAt.localeCompare(b.createdAt));
+  let active; // read only once an issue could start
   for (const issue of candidates) {
     if (!issue) throw new Error(`cannot read #${target}`);
-    const reason = rejection(source, trusted, admins, issue);
+    const reason =
+      rejection(source, trusted, admins, issue) ??
+      conflict(issue, (active ??= running.map((run) => occupied(source, run))));
     if (!reason) {
       console.log(auto ? `GH-${issue.number}` : issue.number);
       break;

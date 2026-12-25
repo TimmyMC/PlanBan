@@ -81,7 +81,10 @@ Don't move on until you'd be confident writing an unambiguous PR yourself.
 - **Rejected options:** simpler versions and extras they declined, and why. Write "None" if there
   were none.
 - **Out of scope:** what this issue does not cover.
-- **Files in scope:** concrete paths or modules.
+- **Likely files:** under the exact heading `## Likely files`, list the paths the change will
+  probably touch, in backticks. End a folder with `/`. It is a best guess that decides what may
+  start in parallel, not a boundary. Use a native blocker only when one issue needs the result of
+  another, not because they share files.
 
 Outside **Rejected options** there is one path only, without alternatives or open decisions.
 

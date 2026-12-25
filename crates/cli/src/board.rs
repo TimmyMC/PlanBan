@@ -1761,7 +1761,7 @@ agent = "one"
 launch = { one = ["one"] }
 "#,
         );
-        std::fs::write(&file, text).unwrap();
+        std::fs::write(&file, &text).unwrap();
         let next = |script: &str| std::fs::write(tmp.path().join("next.mjs"), script).unwrap();
         next("console.log('PROJ-12')");
         let config = Config::load(&file).unwrap();
@@ -1799,6 +1799,20 @@ launch = { one = ["one"] }
         let delivered = [("PROJ-31".to_owned(), "pane is open".to_owned())].into();
         let after = workspace::next(&config, &db, &delivered).await.unwrap();
         assert_eq!(after, found);
+
+        // With a higher limit the command decides, knowing the work under way.
+        let two = text.replace(
+            r#"next = "node next.mjs""#,
+            r#"max_parallel = 2
+next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.worktree_path }}{% endfor %}""#,
+        );
+        std::fs::write(&file, two).unwrap();
+        let config = Config::load(&file).unwrap();
+        next("if (process.argv.slice(2).join() === 'PROJ-31,b,w') console.log('PROJ-12')");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        db.insert_run("PROJ-44", "one", "b2", "w2").await.unwrap();
+        next("console.log('PROJ-12')");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
     }
 
     /// The real loop with a review command that fails, prints nonsense and hangs.
