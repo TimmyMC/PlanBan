@@ -1,7 +1,9 @@
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
@@ -142,7 +144,15 @@ class Tokens(unittest.TestCase):
             self.assertEqual(self.report({"A": "ghp_x", "C": "sk-ant-oat01-x"}, (status, None), (status, None))[0], [])
 
     def test_a_secret_of_another_kind_is_named_in_the_log_only(self):
-        found, log = self.report({"CODECOV": "zzzz", "github_token": "ghs_x"})
+        found, log = self.report({"CODECOV": "zzzz"})
         self.assertEqual(found, [])
         self.assertIn("CODECOV", log)
-        self.assertNotIn("github_token", log)
+
+    def test_every_token_that_a_workflow_uses_is_checked(self):
+        # GITHUB_TOKEN is made for each run, and Codecov's upload token has no expiry date.
+        exempt = {"GITHUB_TOKEN", "CODECOV_TOKEN"}
+        files = {path.name: path.read_text(encoding="utf-8")
+                 for path in Path(__file__).parent.glob("workflows/*.yml")}
+        used = set(re.findall(r"\$\{\{[^}]*secrets\.(\w+)", "".join(files.values()))) - exempt
+        command = re.search(r"check_tokens\.py ([A-Z_ ]+) >", files["token-health.yml"])
+        self.assertEqual(used, set(command[1].split()))

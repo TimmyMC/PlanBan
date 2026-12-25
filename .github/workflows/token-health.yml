@@ -36,10 +36,11 @@ jobs:
           curl -fsSL --retry 3 https://claude.ai/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Check every stored token
+      # test_ci_policy.py fails when a workflow uses a token that is missing here.
+      - name: Check every token that a workflow uses
         env:
-          SECRETS: ${{ toJSON(secrets) }}
-        run: python3 .github/check_tokens.py > "$RUNNER_TEMP/problems.md"
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: python3 .github/check_tokens.py CLAUDE_CODE_OAUTH_TOKEN > "$RUNNER_TEMP/problems.md"
 
       - name: Update the report
         env:

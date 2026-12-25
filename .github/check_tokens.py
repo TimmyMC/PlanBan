@@ -1,7 +1,7 @@
 """Lists the tokens stored in this repository that stopped working or soon expire.
 
-Reads every secret from SECRETS as JSON, so a new one needs no change here. Prints one line
-of Markdown for each problem, and never a value. The log names what can't be checked."""
+Usage: check_tokens.py NAME... with each token in the environment variable of that name.
+Prints one line of Markdown for each problem, and never a value."""
 
 import json
 import os
@@ -28,7 +28,7 @@ def github(token):
 
 def claude(token):
     """Claude gives no expiry date, so this only finds a login that already stopped working."""
-    env = {name: value for name, value in os.environ.items() if name != "SECRETS"}
+    env = {name: value for name, value in os.environ.items() if name not in sys.argv[1:]}
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     run = subprocess.run(["claude", "-p", "Reply OK", "--model", "haiku", "--output-format", "json"],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -37,8 +37,6 @@ def claude(token):
 
 def problems(secrets, now, github=github, claude=claude):
     for name, value in sorted(secrets.items()):
-        if name.lower() == "github_token":  # made for each run
-            continue
         check = github if value.startswith(GITHUB) else claude if value.startswith("sk-ant-oat") else None
         if not check:
             print(f"{name}: not a token this can check", file=sys.stderr)
@@ -53,4 +51,4 @@ def problems(secrets, now, github=github, claude=claude):
 
 
 if __name__ == "__main__":
-    print("\n".join(problems(json.loads(os.environ["SECRETS"]), datetime.now(timezone.utc))))
+    print("\n".join(problems({name: os.environ[name] for name in sys.argv[1:]}, datetime.now(timezone.utc))))
