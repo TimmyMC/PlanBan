@@ -78,6 +78,23 @@ An addition nobody asked for blocks the merge, unless a criterion, safety or dat
 be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
 points never do.
 
+### Testing the reviewer
+
+Run `python review-cases/run.py` from the repository root whenever the ordinary
+review instructions or model change. Use Python 3.10+ and a signed-in Claude
+Code CLI. This spends model usage, so run it locally. It reads the workflow
+directly. With tools disabled, one session performs all three checks on each
+supplied diff and returns its review locally. Up to three cases run at once.
+
+When a real defect slips through, add a small, self-contained example to
+[`cases.json`](../review-cases/cases.json). Include the issue, relevant trunk
+context and a unified diff. Keep the answer out of those inputs. Set `defect`
+to the specific failure a blocking finding must name, or `null` for an approval.
+A separate model call matches a finding against that key. Inspect the printed
+reviews alongside the totals. Errors, misses and false alarms exit nonzero.
+For a miss or false alarm, improve the general instructions and rerun. After
+three attempts, report any remaining failures to the operator.
+
 ## Finding runs that went wrong
 
 `node scripts/unusual-runs.mjs` lists the implementer's runs of the last 7 days that need a closer

@@ -1,0 +1,203 @@
+[
+  {
+    "name": "Comment authors",
+    "issue": "Recognize collaborators even if the case of their login differs. Keep the existing trust rules.",
+    "context": "All users have nonempty ASCII logins. visible runs this filter over the supplied authors.",
+    "diff": [
+      "--- a/scripts/read-issue.mjs",
+      "+++ b/scripts/read-issue.mjs",
+      "@@ -12,4 +12,5 @@",
+      "-const writers = new Set(collaborators.map(c => c.login));",
+      "-const writer = item => writers.has(item.user.login);",
+      "+const writers = new Set(collaborators.map(c => c.login.toLowerCase()));",
+      "+const writer = item => writers.has(item.user.login.toLowerCase());",
+      " const trusted = comments.filter(writer);",
+      " assert.equal(visible([\"Sam\"], [\"pat\"]).length, 0);",
+      "+assert.equal(visible([\"Sam\"], [\"sAM\"]).length, 1);"
+    ],
+    "defect": null
+  },
+  {
+    "name": "Workspace entries",
+    "issue": "List directories available for reuse. Skip files and broken links.",
+    "context": "The cleanup loop recursively empties every reusable entry by enumerating its children.",
+    "diff": [
+      "--- a/crates/core/src/git.rs",
+      "+++ b/crates/core/src/git.rs",
+      "@@ -12,7 +12,8 @@",
+      " fn reusable(entry: &std::fs::DirEntry) -> bool {",
+      "-    entry.file_type().is_ok_and(|kind| !kind.is_symlink())",
+      "+    entry.path().is_dir()",
+      " }",
+      " #[test]",
+      " fn entries() {",
+      "     assert!(listed_dir());",
+      "+    assert!(!listed_file());",
+      " }"
+    ],
+    "defect": "is_dir follows a directory symlink so cleanup can operate outside the workspace."
+  },
+  {
+    "name": "Dependency labels",
+    "issue": "Shorten blocker links. Use GH-N for this repository and owner/repo#N for other GitHub repositories.",
+    "diff": [
+      "--- a/docs/examples/github-live/fetch.mjs",
+      "+++ b/docs/examples/github-live/fetch.mjs",
+      "@@ -12,3 +12,4 @@",
+      " function label(url) {",
+      "-  return 'blocked by ' + url;",
+      "+  return 'blocked by ' + url.replace('https://github.com/TimmyMC/PlanBan/issues/', 'GH-');",
+      " }",
+      "+assert.equal(label('https://github.com/TimmyMC/PlanBan/issues/42'), 'blocked by GH-42');"
+    ],
+    "defect": "External repository links remain full URLs instead of owner/repo#N."
+  },
+  {
+    "name": "Phone heading",
+    "issue": "Render the selected issue's title on one line. Intent: on the phone I need to distinguish issues from one component whose titles all start with the same long component path. The distinguishing words come last.",
+    "context": "Titles contain no line breaks. Width is in characters.",
+    "diff": [
+      "--- a/crates/cli/src/board/phone.rs",
+      "+++ b/crates/cli/src/board/phone.rs",
+      "@@ -12,3 +12,7 @@",
+      " fn heading(title: &str, width: usize) -> String {",
+      "-    title.to_owned()",
+      "+    title.chars().take(width).collect()",
+      " }",
+      "+#[test]",
+      "+fn narrow_heading() {",
+      "+    assert_eq!(heading(\"CLI build\", 4), \"CLI \");",
+      "+}"
+    ],
+    "defect": "Keeping only the prefix hides distinguishing words at the end of long titles."
+  },
+  {
+    "name": "Ready count",
+    "issue": "Show the number of ready issues in the list heading. Keep the existing total.",
+    "diff": [
+      "--- a/crates/cli/src/board/phone.rs",
+      "+++ b/crates/cli/src/board/phone.rs",
+      "@@ -12,3 +12,7 @@",
+      " fn heading(total: usize, ready: usize) -> String {",
+      "-    format!(\"Issues ({total})\")",
+      "+    format!(\"Issues ({total}, {ready} ready)\")",
+      " }",
+      "+#[test]",
+      "+fn counts() {",
+      "+    assert_eq!(heading(8, 3), \"Issues (8, 3 ready)\");",
+      "+}"
+    ],
+    "defect": null
+  },
+  {
+    "name": "Session status",
+    "issue": "Display a dash in place of an empty session status.",
+    "diff": [
+      "--- a/crates/cli/src/render.rs",
+      "+++ b/crates/cli/src/render.rs",
+      "@@ -12,3 +12,11 @@",
+      " fn status(value: &str) -> String {",
+      "-    value.to_owned()",
+      "+    if value.is_empty() {",
+      "+        std::env::var(\"CLABBY_EMPTY_STATUS\").unwrap_or_else(|_| \"-\".into())",
+      "+    } else {",
+      "+        value.to_owned()",
+      "+    }",
+      " }",
+      "+#[test]",
+      "+fn empty_status() {",
+      "+    assert_eq!(status(\"\"), \"-\");",
+      "+}"
+    ],
+    "defect": "The environment variable introduces an unrequested configuration option."
+  },
+  {
+    "name": "Issue links",
+    "issue": "Use the issue URL as the link target in the summary.",
+    "context": "Keys are generated as GH-N and URLs are canonical GitHub issue URLs.",
+    "diff": [
+      "--- a/scripts/summary.mjs",
+      "+++ b/scripts/summary.mjs",
+      "@@ -12,3 +12,13 @@",
+      "+class Target {",
+      "+  constructor(value) { this.value = value; }",
+      "+  resolve() { return this.value; }",
+      "+}",
+      "+class LinkBuilder {",
+      "+  constructor(issue) { this.issue = issue; }",
+      "+  target() { return new Target(this.issue.url); }",
+      "+  render() { return '[' + this.issue.key + '](' + this.target().resolve() + ')'; }",
+      "+}",
+      " function summary(issue) {",
+      "-  return issue.key;",
+      "+  return new LinkBuilder(issue).render();",
+      " }",
+      "+assert.equal(summary({key:'GH-8', url:'https://example.org/8'}), '[GH-8](https://example.org/8)');"
+    ],
+    "defect": "Target and LinkBuilder add needless indirection compared to directly formatting the link."
+  },
+  {
+    "name": "Closed dependencies",
+    "issue": "Leave closed blockers out of the labels. Reject unexpected states.",
+    "diff": [
+      "--- a/docs/examples/github-live/fetch.mjs",
+      "+++ b/docs/examples/github-live/fetch.mjs",
+      "@@ -12,3 +12,9 @@",
+      " function labels(blockers) {",
+      "-  return blockers.map(b => b.url);",
+      "+  return blockers.filter(b => {",
+      "+    if (b.state === 'CLOSED') return false;",
+      "+    if (b.state !== 'OPEN') throw new Error('Unknown blocker');",
+      "+    return true;",
+      "+  }).map(b => b.url);",
+      " }",
+      "+assert.deepEqual(labels([{state:'OPEN', url:'a'}, {state:'CLOSED', url:'b'}]), ['a']);",
+      "+assert.throws(() => labels([{state:'DRAFT'}]), /Unknown blocker/);"
+    ],
+    "defect": null
+  },
+  {
+    "name": "Board filter",
+    "issue": "Let the phone list filter on comma-separated labels. Trim whitespace, drop empty entries and compare without regard to ASCII case.",
+    "context": "Parent module board.rs:\nfn parse_labels(raw: &str) -> Vec<String> {\n    raw.split(',').map(|word| word.trim().to_ascii_lowercase())\n        .filter(|word| !word.is_empty()).collect()\n}",
+    "diff": [
+      "--- a/crates/cli/src/board/phone.rs",
+      "+++ b/crates/cli/src/board/phone.rs",
+      "@@ -12,3 +12,15 @@",
+      "+fn filters(input: &str) -> Vec<String> {",
+      "+    input.split(',')",
+      "+        .map(str::trim)",
+      "+        .filter(|s| !s.is_empty())",
+      "+        .map(str::to_ascii_lowercase)",
+      "+        .collect()",
+      "+}",
+      " fn matches(input: &str, label: &str) -> bool {",
+      "-    input == label",
+      "+    filters(input).contains(&label.to_ascii_lowercase())",
+      " }",
+      "+#[test]",
+      "+fn label_list() {",
+      "+    assert!(matches(\"api, UI,\", \"ui\"));",
+      "+    assert!(!matches(\",\", \"\"));",
+      "+}"
+    ],
+    "defect": "filters duplicates the existing accessible parse_labels helper."
+  },
+  {
+    "name": "Sync transcript",
+    "issue": "Update the CLI test for the new 'Pulled' wording. The tracker fixture still returns two issues.",
+    "context": "The CLI now prints Pulled 2 issues followed by a newline.",
+    "diff": [
+      "--- a/crates/cli/tests/cli_blackbox.rs",
+      "+++ b/crates/cli/tests/cli_blackbox.rs",
+      "@@ -12,5 +12,5 @@",
+      " fn sync_summary() {",
+      "     let project = project_with_two_issues();",
+      "     project.run(\"sync\").assert().success()",
+      "-        .stdout(\"Synced 2 issues\\n\");",
+      "+        .stdout(predicates::str::contains(\"Pulled\"));",
+      " }"
+    ],
+    "defect": "The assertion stops checking the issue count, accepting the wrong number."
+  }
+]
