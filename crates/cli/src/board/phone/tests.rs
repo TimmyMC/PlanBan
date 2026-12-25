@@ -112,6 +112,34 @@ fn issues_are_grouped_by_what_needs_the_operator() {
 }
 
 #[test]
+fn statuses_closest_to_ready_come_first_in_their_configured_color() {
+    let states = ["new", "decide", "refined", "ready", "doing", "later"];
+    let mut b = Board::new("Demo", states.map(String::from).to_vec());
+    b.first = vec!["doing".into(), "ready".into()];
+    b.colors = [("refined".to_owned(), Color::Cyan)].into();
+    b.set_rows(states.map(|status| row(status, status)).to_vec());
+    let names = |b: &Board| -> Vec<String> {
+        let columns = b.columns();
+        columns.iter().map(|(name, _)| (*name).to_owned()).collect()
+    };
+    assert_eq!(names(&b), states, "columns keep their order");
+
+    b.set_narrow(true);
+    let order = [IN_PROGRESS, READY, "refined", "decide", "new", "later"];
+    assert_eq!(names(&b), order);
+    let (lines, _) = b.group_lines(57);
+    let color = |title: &str| {
+        let mut spans = lines.iter().filter_map(|(line, _)| line.spans.first());
+        spans.find(|s| s.content == title).unwrap().style.fg
+    };
+    assert_eq!(color("Refined"), Some(Color::Cyan));
+    assert_eq!(color("Decide"), Some(Color::Reset));
+
+    b.first.clear();
+    assert_eq!(names(&b), states, "without a start, no status is special");
+}
+
+#[test]
 fn the_git_status_is_only_shown_when_there_is_something_to_do() {
     let mut b = phone();
     b.cell = Some((20, 36));

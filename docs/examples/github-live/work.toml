@@ -62,10 +62,13 @@ launch = ["claude", "/refine-issue {{ key | replace('GH-', '') }}"]
 name = "unclassified"
 [[states]]
 name = "unrefined"
+color = "magenta"
 [[states]]
 name = "needs-decision"
+color = "yellow"
 [[states]]
 name = "refined"
+color = "cyan"
 [[states]]
 name = "ready"
 [[states]]

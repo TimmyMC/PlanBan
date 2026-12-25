@@ -101,6 +101,9 @@ pub struct StateConfig {
     /// Optional grouping (e.g. "todo"/"in-progress"/"done") for display.
     #[serde(default)]
     pub category: Option<String>,
+    /// Optional color of its heading, such as "cyan" or "#ff5722".
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// A spawnable agent harness. Just a command template + environment (§5).
@@ -390,10 +393,12 @@ mod tests {
             StateConfig {
                 name: "todo".to_string(),
                 category: None,
+                color: None,
             },
             StateConfig {
                 name: "todo".to_string(),
                 category: None,
+                color: None,
             },
         ];
         assert!(cfg.validate().is_err());
@@ -409,10 +414,12 @@ mod tests {
             StateConfig {
                 name: "todo".to_string(),
                 category: None,
+                color: None,
             },
             StateConfig {
                 name: "done".to_string(),
                 category: None,
+                color: None,
             },
         ];
         assert!(cfg.validate().is_ok());

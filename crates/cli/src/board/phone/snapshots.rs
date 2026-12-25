@@ -225,6 +225,7 @@ fn board() -> Board {
         .map(String::from)
         .to_vec();
     let mut board = Board::new("Demo", states);
+    board.colors = [("refined".to_owned(), Color::Cyan)].into();
     board.first = vec!["in-progress".into(), "ready".into()];
     board.starters = vec!["claude".into(), "codex".into()];
     board.starter = Some("codex".into());
