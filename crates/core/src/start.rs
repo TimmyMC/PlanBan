@@ -89,12 +89,20 @@ async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Re
     Err(Error::command(format!("{what}: {}", detail.trim())))
 }
 
-/// The issue the configured command wants started without asking, if any.
-pub async fn next(config: &Config) -> Result<Option<String>> {
-    let Some(next) = config.start.as_ref().and_then(|s| s.next.as_ref()) else {
+/// The issue the configured command wants started beside `running`, the runs with
+/// undelivered work, if any.
+pub async fn next(config: &Config, running: &[Run]) -> Result<Option<String>> {
+    let Some(start) = &config.start else {
         return Ok(None);
     };
-    let line = template::render(next, &json!({}))?;
+    let Some(next) = &start.next else {
+        return Ok(None);
+    };
+    if running.len() >= start.max_parallel {
+        return Ok(None);
+    }
+    let running: Vec<_> = running.iter().map(context).collect();
+    let line = template::render(next, &json!({ "running": running }))?;
     let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
     if !out.success() {
         return Err(Error::command(out.stderr.trim()));
