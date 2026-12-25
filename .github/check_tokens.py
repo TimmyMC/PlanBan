@@ -28,7 +28,8 @@ def github(token):
 
 def claude(token):
     """Claude gives no expiry date, so this only finds a login that already stopped working."""
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "CLAUDE_CODE_OAUTH_TOKEN": token}
+    env = {name: value for name, value in os.environ.items() if name != "SECRETS"}
+    env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     run = subprocess.run(["claude", "-p", "Reply OK", "--model", "haiku", "--output-format", "json"],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     return json.loads(run.stdout).get("api_error_status") or 200, None
