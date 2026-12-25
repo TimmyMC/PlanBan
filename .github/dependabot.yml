@@ -67,11 +67,7 @@ updates:
     # semver in Dependabot's model), so cool all action bumps by a flat default.
     cooldown:
       default-days: 7
-    # Bumped by hand together with rust-toolchain.toml. In the group, it fails CI and so
-    # holds back every other action.
+    # Bumped by hand together with rust-toolchain.toml; on its own it fails CI.
     ignore:
       - dependency-name: "dtolnay/rust-toolchain"
-    groups:
-      actions-deps:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
+    # No group: actions don't depend on each other, and one failure would hold back the rest.
