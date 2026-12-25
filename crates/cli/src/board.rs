@@ -272,7 +272,9 @@ where
                 polling = None;
                 board.set_agents(agents);
                 if board.unblock_closed() {
-                    syncs.reset_immediately(); // cleans up; waits for a job under way
+                    // A sync under way cancels this. If it still finds the pane open, the
+                    // next poll asks again.
+                    syncs.reset_immediately();
                 }
                 update(&mut board.refining, refining);
             }
@@ -578,14 +580,18 @@ impl Board {
         update(&mut self.agents, agents);
     }
 
-    /// Forget cleanups that only waited for a pane that has since closed. Returns
-    /// whether there were any, so a sync can finish them.
+    /// Find cleanups that only waited for a pane that has since closed. Returns whether
+    /// there are any, so a sync can finish them. They stay marked in case it fails.
     fn unblock_closed(&mut self) -> bool {
-        let before = self.blocked.len();
-        self.blocked.retain(|key, reason| {
-            reason != workspace::PANE_OPEN || self.agents.get(key) != Some(&Activity::Disconnected)
-        });
-        self.blocked.len() < before
+        let mut found = false;
+        for (key, reason) in &mut self.blocked {
+            let closed = self.agents.get(key) == Some(&Activity::Disconnected);
+            if closed && reason == workspace::PANE_OPEN {
+                *reason = "waiting for a sync".to_owned();
+                found = true;
+            }
+        }
+        found
     }
 
     fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
@@ -1653,7 +1659,8 @@ mod tests {
         let closed = ["A-2", "A-3"].map(|k| (k.to_owned(), Activity::Disconnected));
         b.set_agents(Ok(closed.into()));
         assert!(b.unblock_closed());
-        assert_eq!(b.blocked.keys().collect::<Vec<_>>(), ["A-3"]);
+        assert_eq!(b.blocked["A-2"], "waiting for a sync");
+        assert_eq!(b.blocked["A-3"], "3 file(s)");
         assert!(!b.unblock_closed(), "one sync per closed pane");
     }
 
