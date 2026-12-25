@@ -119,7 +119,7 @@ pull request has no such line.
 ### On a phone
 
 In a pane narrower than 80 columns, the board is one list: issues that need you, work in
-progress, issues ready to start, then the rest. The selected issue's git status, labels and
+progress, issues ready to start, then the rest by status. The selected issue's git status, labels and
 buttons stay at the bottom. Everything works without the on-screen keyboard:
 
 - Tap an issue or a button, and swipe up or down to move through the list.

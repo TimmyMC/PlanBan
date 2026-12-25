@@ -27,7 +27,6 @@ pub(super) const BELOW_WIDTH: u16 = 80;
 const NEEDS_YOU: &str = "Needs you";
 const IN_PROGRESS: &str = "In progress";
 const READY: &str = "Ready";
-const LATER: &str = "Later";
 
 /// What a tap on part of the screen does.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,8 +57,8 @@ enum Button {
 }
 
 impl Board {
-    /// Regroup the status columns by what the operator can do. Without a configured
-    /// start the statuses mean nothing to us, so they stay as they are.
+    /// Put what the operator can act on before the other statuses. Without a configured
+    /// start the statuses mean nothing to us, so only what needs the operator moves.
     pub(super) fn phone_groups<'a>(
         &self,
         columns: Vec<(&'a str, Vec<usize>)>,
@@ -67,7 +66,7 @@ impl Board {
         let mut groups: Vec<(&str, Vec<usize>)> = vec![(NEEDS_YOU, vec![])];
         let start = <&[String; 2]>::try_from(self.first.as_slice()).ok();
         if start.is_some() {
-            groups.extend([IN_PROGRESS, READY, LATER].map(|name| (name, vec![])));
+            groups.extend([IN_PROGRESS, READY].map(|name| (name, vec![])));
         }
         for (status, rows) in columns {
             let (attention, rest): (Vec<_>, Vec<_>) = rows
@@ -78,16 +77,17 @@ impl Board {
                 groups.push((status, rest));
                 continue;
             };
+            let mut others = vec![];
             for i in rest {
                 let key = &self.rows[i].issue.key;
                 let started = self.agents.contains_key(key) || self.refining.contains_key(key);
-                let group = match status {
-                    _ if started || status == claimed => 1,
-                    _ if status == ready => 2,
-                    _ => 3,
-                };
-                groups[group].1.push(i);
+                match status {
+                    _ if started || status == claimed => groups[1].1.push(i),
+                    _ if status == ready => groups[2].1.push(i),
+                    _ => others.push(i),
+                }
             }
+            groups.push((status, others));
         }
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
@@ -359,8 +359,7 @@ impl Board {
     }
 
     /// The whole list, with the issue each line belongs to, and the selected lines.
-    /// `short` gives issues that can wait one line each, without a gap.
-    fn group_lines(&self, width: usize, short: bool) -> (CardLines<'_>, Range<usize>) {
+    fn group_lines(&self, width: usize) -> (CardLines<'_>, Range<usize>) {
         let mut lines: CardLines = vec![];
         let mut selected = 0..0;
         for (name, rows) in self.columns() {
@@ -370,9 +369,9 @@ impl Board {
                 READY => Color::Green,
                 _ => Color::Reset,
             };
-            let brief = short && name == LATER;
-            let rule = "─".repeat(width.saturating_sub(name.chars().count() + 1));
-            let heading = vec![name.to_owned().bold().fg(color), format!(" {rule}").dim()];
+            let title = heading(name);
+            let rule = "─".repeat(width.saturating_sub(title.chars().count() + 1));
+            let heading = vec![title.bold().fg(color), format!(" {rule}").dim()];
             lines.push((heading.into(), None));
             for row in rows.into_iter().map(|i| &self.rows[i]) {
                 let key = row.issue.key.as_str();
@@ -380,25 +379,17 @@ impl Board {
                 let edge = || Span::from(if current { "▌ " } else { "  " }).fg(color);
                 let from = lines.len();
                 let mut first = vec![edge(), key.bold()];
-                if brief {
-                    let left = width.saturating_sub(key.chars().count() + 3);
-                    first.push(format!(" {}", clip(&row.issue.summary, left)).into());
+                let agent = self.agent_state(row);
+                let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
+                let notes: Vec<&str> = agent.into_iter().chain(self.warnings(row)).collect();
+                let notes = format!("  {}", notes.join(", "));
+                first.push(if name == NEEDS_YOU {
+                    notes.fg(color)
                 } else {
-                    let agent = self.agent_state(row);
-                    let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
-                    // Only this group mixes statuses that nothing else tells apart.
-                    let status = (name == LATER).then_some(row.issue.local_status.as_str());
-                    let notes = status.into_iter().chain(agent).chain(self.warnings(row));
-                    let notes: Vec<&str> = notes.collect();
-                    let notes = format!("  {}", notes.join(", "));
-                    first.push(if name == NEEDS_YOU {
-                        notes.fg(color)
-                    } else {
-                        notes.dim()
-                    });
-                }
+                    notes.dim()
+                });
                 lines.push((first.into(), Some(key)));
-                if let Some(review) = self.reviews.get(key).filter(|_| !brief) {
+                if let Some(review) = self.reviews.get(key) {
                     let mut dot = dot(review);
                     let text = match dot {
                         Some(_) => format!("{DOT} {}", review.text),
@@ -421,15 +412,13 @@ impl Board {
                         lines.push((Line::from_iter(line), Some(key)));
                     }
                 }
-                if let Some(blocked) = self.cleanup_blocked(key).filter(|_| !brief) {
+                if let Some(blocked) = self.cleanup_blocked(key) {
                     for text in pack(&blocked, " ", width.saturating_sub(2)) {
                         lines.push((vec![edge(), text.fg(color)].into(), Some(key)));
                     }
                 }
-                if !brief {
-                    for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
-                        lines.push((vec![edge(), text.into()].into(), Some(key)));
-                    }
+                for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
+                    lines.push((vec![edge(), text.into()].into(), Some(key)));
                 }
                 if current {
                     selected = from..lines.len();
@@ -437,9 +426,7 @@ impl Board {
                         line.style = line.style.bold();
                     }
                 }
-                if !brief {
-                    lines.push((Line::default(), None));
-                }
+                lines.push((Line::default(), None));
             }
         }
         (lines, selected)
@@ -447,10 +434,7 @@ impl Board {
 
     fn draw_groups(&self, frame: &mut Frame, area: Rect) -> Hits {
         let (width, height) = (usize::from(area.width), usize::from(area.height));
-        let (mut lines, mut selected) = self.group_lines(width, false);
-        if lines.len() > height {
-            (lines, selected) = self.group_lines(width, true);
-        }
+        let (mut lines, selected) = self.group_lines(width);
         // Keep the start of the next issue in view while scrolling.
         let top = (selected.end + 2)
             .min(lines.len())
@@ -516,6 +500,13 @@ fn clip(text: &str, width: usize) -> String {
     }
     let start: String = text.chars().take(width.saturating_sub(1)).collect();
     format!("{}…", start.trim_end())
+}
+
+/// A group's name as a heading: `needs-decision` becomes `Needs decision`.
+fn heading(name: &str) -> String {
+    let mut letters = name.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect::<String>().replace('-', " ")
 }
 
 #[cfg(test)]

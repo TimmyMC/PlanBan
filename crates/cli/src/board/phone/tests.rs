@@ -16,7 +16,7 @@ use super::*;
 const CLOSED: (u16, u16) = (57, 53);
 const KEYBOARD: (u16, u16) = (57, 30);
 
-/// Needs you: W-2 | In progress: W-1 | Ready: R-1, R-2 | Later: L-1
+/// Needs you: W-2 | In progress: W-1 | Ready: R-1, R-2 | Idea: L-1
 fn phone() -> Board {
     let states = ["idea", "ready", "doing"].map(String::from).to_vec();
     let mut board = Board::new("Demo", states);
@@ -99,8 +99,8 @@ fn issues_are_grouped_by_what_needs_the_operator() {
             "Ready ─",
             "  R-1 ",
             "  Summary of R-1",
-            "Later ─",
-            "  L-1  idea",
+            "Idea ─",
+            "  L-1 ",
             "  Summary of L-1",
             "─ W-2 doing ─",
             "Go to codex",
@@ -196,20 +196,35 @@ fn up_and_down_run_through_every_group_and_any_size_can_be_drawn() {
 }
 
 #[test]
-fn a_long_title_is_cut_only_where_issues_can_wait_and_space_is_short() {
+fn issues_that_can_wait_are_grouped_by_status_and_shown_in_full() {
     let mut b = phone();
+    b.states.extend(["needs-decision".into(), "empty".into()]);
+    b.rows.push(row("L-2", "needs-decision"));
+    b.rows.push(row("L-3", "unknown"));
     let title = "A title that is much too long to fit on a single line of a phone";
     for row in &mut b.rows {
         row.issue.summary = title.into();
     }
     let s = screen(&b, 57, 53);
-    assert_eq!(s.matches("of a phone").count(), 5, "{s}");
-    assert!(s.contains("  L-1  idea "), "{s}");
-    let cut = "  L-1 A title that is much too long to fit on a single l…";
-    assert!(!s.contains(cut), "{s}");
-    select(&mut b, "L-1");
+    assert_eq!(s.matches("of a phone").count(), 7, "{s}");
+    let order = [
+        "Idea ─",
+        "  L-1 ",
+        "Needs decision ─",
+        "  L-2 ",
+        "Unknown ─",
+        "  L-3 ",
+    ];
+    assert!(
+        order.map(|text| s.find(text).expect(text)).is_sorted(),
+        "{s}"
+    );
+    assert!(!s.contains("Later") && !s.contains("Empty"), "{s}");
+    // A short screen scrolls instead of cutting titles.
+    select(&mut b, "L-3");
     let s = screen(&b, 57, 30);
-    assert!(s.contains(&cut.replacen("  ", "▌ ", 1)), "{s}");
+    assert!(s.contains("▌ L-3 ") && s.contains("▌ of a phone"), "{s}");
+    assert!(!s.contains('…'), "{s}");
 }
 
 #[test]
@@ -549,12 +564,14 @@ fn the_pr_dot_is_colored_and_only_on_the_first_line() {
     let dot = cells.iter().find(|c| c.symbol() == "●").unwrap();
     assert_eq!(dot.fg, Color::Rgb(0x3f, 0xb9, 0x50));
 
-    // An issue shortened to one line has no PR text, so no dot either.
+    // Issues that can wait show it too, once a short screen has scrolled to them.
     let mut open = review("#8 waiting for review", false);
     open.color = Some("3fb950".to_owned());
     b.set_reviews(Ok([("L-1".to_owned(), open)].into()));
     assert!(screen(&b, 57, 53).contains('●'));
     assert!(!screen(&b, 57, 18).contains('●'));
+    select(&mut b, "L-1");
+    assert!(screen(&b, 57, 18).contains('●'));
 }
 
 #[test]
