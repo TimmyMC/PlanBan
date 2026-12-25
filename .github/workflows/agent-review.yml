@@ -105,6 +105,16 @@ jobs:
             exit 1
           fi
 
+      # `opus` and `sonnet` mean the newest models that this version of Claude Code knows, and
+      # the action installs an older one.
+      - name: Install the latest Claude Code
+        id: claude
+        if: steps.pick.outputs.pr != ''
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- latest
+          echo "path=$HOME/.local/bin/claude" >> "$GITHUB_OUTPUT"
+
       - name: Review with Claude
         if: steps.pick.outputs.pr != ''
         env:
@@ -131,10 +141,11 @@ jobs:
           # Per claude-code-action docs, only set github_token when wiring your OWN
           # custom app instead of the installed one. (Was: secrets.REVIEWER_TOKEN, a
           # PAT — unsupported now; the App is the supported reviewer auth.)
-          # The full review must be at least as strong as the builder's default model (Claude
-          # Code's `opus`), so raise it when that moves. Its three checks inherit it.
+          path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
+          # The full review must be at least as strong as the builder, which also uses `opus`
+          # by default. Its three checks inherit the model.
           claude_args: >-
-            --model ${{ steps.pick.outputs.lightweight == 'true' && 'claude-sonnet-4-6' || 'claude-opus-5-6' }}
+            --model ${{ steps.pick.outputs.lightweight == 'true' && 'sonnet' || 'opus' }}
             --allowed-tools "Agent,Bash,Read,Grep,Glob"
           prompt: |
             Review PR #${{ steps.pick.outputs.pr }} in ${{ github.repository }} at commit ${{ steps.pick.outputs.head }}.
