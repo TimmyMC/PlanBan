@@ -116,15 +116,6 @@ where
     let mut stored = None;
     let states = config.states.iter().map(|s| s.name.clone()).collect();
     let mut board = Board::new(&config.project.name, states);
-    for state in &config.states {
-        if let Some(color) = &state.color {
-            let parsed = color.parse();
-            let parsed = parsed.with_context(|| {
-                format!("the state {:?} has an unknown color: {color:?}", state.name)
-            })?;
-            board.colors.insert(state.name.clone(), parsed);
-        }
-    }
     board.selected.clone_from(&saved.selected);
     if let Some(start) = &config.start {
         board.starters = start.launch.keys().cloned().collect();
@@ -465,8 +456,6 @@ enum Action {
 struct Board {
     project: String,
     states: Vec<String>,
-    /// Colors of the headings in the phone layout, by status.
-    colors: HashMap<String, Color>,
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
@@ -510,7 +499,6 @@ impl Board {
         Board {
             project: project.to_owned(),
             states,
-            colors: HashMap::new(),
             rows: Vec::new(),
             agents: HashMap::new(),
             refining: HashMap::new(),

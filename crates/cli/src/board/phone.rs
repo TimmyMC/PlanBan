@@ -96,6 +96,16 @@ impl Board {
         groups
     }
 
+    /// The three statuses that lead up to ready have a color, by how close they are.
+    fn color_before_ready(&self, status: &str) -> Option<Color> {
+        let ready = self.first.get(1)?;
+        let before = self.states.iter().position(|s| s == ready)?;
+        let mut closest = self.states[..before].iter().rev();
+        let distance = closest.position(|s| s == status)?;
+        let colors = [Color::Cyan, Color::Yellow, Color::Magenta];
+        colors.get(distance).copied()
+    }
+
     fn buttons(&self) -> Vec<(String, Button)> {
         let Some(row) = self.selected_row() else {
             return vec![];
@@ -370,7 +380,7 @@ impl Board {
                 NEEDS_YOU => Color::Red,
                 IN_PROGRESS => Color::Blue,
                 READY => Color::Green,
-                _ => self.colors.get(name).copied().unwrap_or(Color::Reset),
+                _ => self.color_before_ready(name).unwrap_or(Color::Reset),
             };
             let title = heading(name);
             let rule = "─".repeat(width.saturating_sub(title.chars().count() + 1));

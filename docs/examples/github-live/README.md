@@ -133,8 +133,8 @@ pull request has no such line.
 
 In a pane narrower than 80 columns, the board is one list: issues that need you, work in
 progress, issues ready to start, then the statuses before `ready`, closest first, and the rest.
-`color` under `[[states]]` in `work.toml` sets the color of a status. The selected issue's git
-status, labels and buttons stay at the bottom. Everything works without the on-screen keyboard:
+The selected issue's git status, labels and buttons stay at the bottom. Everything works
+without the on-screen keyboard:
 
 - Tap an issue or a button, and swipe up or down to move through the list.
 - With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.

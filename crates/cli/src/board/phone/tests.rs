@@ -112,11 +112,10 @@ fn issues_are_grouped_by_what_needs_the_operator() {
 }
 
 #[test]
-fn statuses_closest_to_ready_come_first_in_their_configured_color() {
-    let states = ["new", "decide", "refined", "ready", "doing", "later"];
+fn statuses_closest_to_ready_come_first_and_have_a_color() {
+    let states = ["raw", "new", "decide", "refined", "ready", "doing", "later"];
     let mut b = Board::new("Demo", states.map(String::from).to_vec());
     b.first = vec!["doing".into(), "ready".into()];
-    b.colors = [("refined".to_owned(), Color::Cyan)].into();
     b.set_rows(states.map(|status| row(status, status)).to_vec());
     let names = |b: &Board| -> Vec<String> {
         let columns = b.columns();
@@ -125,7 +124,15 @@ fn statuses_closest_to_ready_come_first_in_their_configured_color() {
     assert_eq!(names(&b), states, "columns keep their order");
 
     b.set_narrow(true);
-    let order = [IN_PROGRESS, READY, "refined", "decide", "new", "later"];
+    let order = [
+        IN_PROGRESS,
+        READY,
+        "refined",
+        "decide",
+        "new",
+        "raw",
+        "later",
+    ];
     assert_eq!(names(&b), order);
     let (lines, _) = b.group_lines(57);
     let color = |title: &str| {
@@ -133,7 +140,10 @@ fn statuses_closest_to_ready_come_first_in_their_configured_color() {
         spans.find(|s| s.content == title).unwrap().style.fg
     };
     assert_eq!(color("Refined"), Some(Color::Cyan));
-    assert_eq!(color("Decide"), Some(Color::Reset));
+    assert_eq!(color("Decide"), Some(Color::Yellow));
+    assert_eq!(color("New"), Some(Color::Magenta));
+    assert_eq!(color("Raw"), Some(Color::Reset));
+    assert_eq!(color("Later"), Some(Color::Reset));
 
     b.first.clear();
     assert_eq!(names(&b), states, "without a start, no status is special");
