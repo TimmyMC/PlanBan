@@ -158,8 +158,8 @@ jobs:
 
             ## Check
 
-            Start three general-purpose agents at once with the Agent tool, one for each check, and wait
-            for all three. Don't choose a model, so that they use yours. Give each one the issue number or
+            Start three general-purpose agents at once with the Agent tool, one for each check, with
+            `run_in_background: false`, and wait for all three. Don't choose a model, so that they use yours. Give each one the issue number or
             the quoted request, the commit and findings of your last review if there is one, and, word for
             word, the shared rules and its own check. Add no summary or opinion of the PR.
 
@@ -189,12 +189,16 @@ jobs:
                way? Block for the wrong problem, or for a clearly simpler approach that meets the same
                criteria, and describe that approach. A different but equal approach is fine.
             3. Compare the diff with the issue's Intent, its example, every criterion and what it excludes.
-               Each criterion needs evidence in the diff or its tests, otherwise it blocks. A criterion that
+               Each criterion needs evidence in the diff or its tests, otherwise it blocks. CI already
+               passed on this commit, apart from the owner's approval, so that the code builds and its
+               tests pass needs no other evidence. A criterion that
                can only be met later doesn't block if the PR says so and doesn't close the issue. An older
-               issue without an Intent or example is fine.
-            4. Read `docs/agent-pipeline.md`. If it names steps whose result the PR must show, block when
-               one that applies to this change has neither a result nor a valid reason why it could not run.
-               If it names no such steps, skip this.
+               issue without an Intent or example is fine. Whether the issue was approved is not yours
+               to check.
+            4. Read `docs/agent-pipeline.md`. Where it says outright that the PR must show the result of
+               a step, block when a step that applies to this change has neither a result nor a valid
+               reason why it could not run. A general request for evidence, or a step the builder must
+               run, doesn't count.
 
             ### Bloat
 

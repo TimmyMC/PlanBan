@@ -90,7 +90,7 @@ jobs:
           # CI on trunk is started by automerge.yml, so by this bot.
           allowed_bots: "github-actions"
           claude_args: >-
-            --model claude-opus-4-8
+            --model opus
             --allowed-tools "Read,Grep,Glob,Edit,Write,Bash(git:*),Bash(cargo:*),Bash(gh pr create:*)"
           prompt: |
             CI on trunk of ${{ github.repository }} failed twice: ${{ env.RUN_URL }}
