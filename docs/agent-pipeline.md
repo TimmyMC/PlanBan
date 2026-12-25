@@ -81,14 +81,14 @@ points never do.
 ### Testing the reviewer
 
 Run `python review-cases/run.py` from the repository root whenever the ordinary
-review instructions or model change. Use Python 3.10+ and a signed-in Claude
-Code CLI. This spends model usage, so run it locally. It reads the workflow
-directly. With tools disabled, one session performs all three checks on each
-supplied diff and returns its review locally. Up to three cases run at once.
+review instructions or model change. Use a signed-in Claude Code CLI. Budget
+for three independent agents per review and up to three concurrent reviews.
+They read local snapshots in place of GitHub. Results stay local.
 
 When a real defect slips through, add a small, self-contained example to
-[`cases.json`](../review-cases/cases.json). Include the issue, relevant trunk
-context and a unified diff. Keep the answer out of those inputs. Set `defect`
+[`cases.json`](../review-cases/cases.json). Include the issue and a unified
+diff against [the sample tree](../review-cases/trunk). Run
+`python -B review-cases/test_run.py` to check the patches offline. Set `defect`
 to the specific failure a blocking finding must name, or `null` for an approval.
 A separate model call matches a finding against that key. Inspect the printed
 reviews alongside the totals. Errors, misses and false alarms exit nonzero.

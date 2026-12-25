@@ -1,5 +1,7 @@
 """Offline checks for the local reviewer. Run with python -B review-cases/test_run.py."""
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -13,12 +15,31 @@ class Replay(unittest.TestCase):
         self.assertNotIn("${{", instructions)
         self.assertIn("Follow every section below.", instructions)
         self.assertIn("Otherwise it is APPROVE", instructions)
+        prompt = run.review_prompt(instructions)
+        self.assertIn("Start three general-purpose agents", prompt)
+        self.assertIn("issue.txt", prompt)
         for case in json.loads((run.HERE / "cases.json").read_text("utf8")):
-            prompt = run.review_prompt(instructions, case)
-            self.assertIn(case["issue"], prompt)
-            self.assertIn("\n".join(case["diff"]), prompt)
-            if case["defect"]:
-                self.assertNotIn(case["defect"], prompt)
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as cwd:
+                root = Path(cwd)
+                run.prepare(root, case)
+                self.assertEqual((root / "issue.txt").read_text("utf8"), case["issue"])
+                path = case["diff"][0].removeprefix("--- a/")
+                self.assertNotEqual((root / path).read_bytes(), (root / "head" / path).read_bytes())
+                if case["defect"]:
+                    self.assertNotIn(case["defect"], prompt)
+                    for file in root.rglob("*"):
+                        if file.is_file():
+                            self.assertNotIn(case["defect"], file.read_text("utf8"))
+
+    @patch("run.subprocess.run")
+    def test_requires_all_three_checks_and_rejects_missing_result(self, cli):
+        cli.return_value.returncode = 0
+        cli.return_value.stdout = '{"is_error":false}'
+        with self.assertRaisesRegex(RuntimeError, "Invalid Claude response"):
+            run.claude("model", "prompt")
+        cli.return_value.stdout = '{"is_error":false,"result":"APPROVE","subagent_stats":{"completed":2}}'
+        with patch("run.prepare"), self.assertRaisesRegex(RuntimeError, "three completed"):
+            run.claude("model", "prompt", {"issue": "example"})
 
     @patch("run.claude")
     def test_only_a_matching_blocker_counts(self, grader):
