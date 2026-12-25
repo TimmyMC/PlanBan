@@ -2,13 +2,15 @@
 // collaborators and from the refiner. On a public repository anyone can comment, also
 // after an admin approved the issue.
 //
-// Usage: node scripts/read-issue.mjs NUMBER
+// Usage: node scripts/read-issue.mjs NUMBER [--json]
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const REFINER = "github-actions[bot]"; // people can't have brackets in their login
 
 const args = process.argv.slice(2);
+const jsonAt = args.indexOf("--json");
+if (jsonAt >= 0) args.splice(jsonAt, 1);
 const at = args.indexOf("--fixture"); // offline tests replace every GitHub read
 const fixture = at < 0 ? null : JSON.parse(readFileSync(args.splice(at, 2)[1], "utf8"));
 
@@ -34,6 +36,12 @@ try {
   if (!writer(issue)) throw new Error(`#${number}: author ${login(issue)} lacks write access.`);
 
   const trusted = comments.filter((c) => writer(c) || login(c) === REFINER);
+  if (jsonAt >= 0) {
+    const { title, body } = issue;
+    const list = trusted.map((c) => ({ author: login(c), created_at: c.created_at, body: c.body }));
+    console.log(JSON.stringify({ number: Number(number), title, body, comments: list }, null, 2));
+    process.exit();
+  }
   console.log(`# #${number} ${issue.title}\n\n${issue.body ?? ""}`);
   for (const c of trusted) console.log(`\n## Comment by ${login(c)}, ${c.created_at}\n\n${c.body}`);
   const left = comments.length - trusted.length;
