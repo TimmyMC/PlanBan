@@ -54,6 +54,11 @@ Use the plugin's `grilling` skill when available, and the shared glossary for de
 Ask only what the code can't answer. By the end you know what changes, what is out of scope, any
 constraints, and how a reviewer verifies it in 10 seconds.
 
+What happens if the operator does it again, including after an undo or release?
+What could the change delete or overwrite, even outside the intended area?
+Ask the operator only about real choices. Turn each answer that affects the change into an
+acceptance criterion. Skip irrelevant questions and leave them out of the issue.
+
 **Push back with judgment.** Challenge a request when you see a simpler version, and name what
 would be lost with it. Challenge it too when you doubt that the operator would use it. Judge what
 they would value, also when they didn't say it. Press on while the answer leaves your doubt
