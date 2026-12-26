@@ -271,8 +271,8 @@ where
             [agents, refining] = finished(&mut polling) => {
                 polling = None;
                 board.set_agents(agents);
-                if board.unblock_closed() {
-                    // A sync under way cancels this. If it still finds the pane open, the
+                if board.unblock_finished() {
+                    // A sync under way cancels this. If it still finds the pane in use, the
                     // next poll asks again.
                     syncs.reset_immediately();
                 }
@@ -582,11 +582,12 @@ impl Board {
 
     /// Find cleanups that only waited for a pane that has since closed. Returns whether
     /// there are any, so a sync can finish them. They stay marked in case it fails.
-    fn unblock_closed(&mut self) -> bool {
+    fn unblock_finished(&mut self) -> bool {
         let mut found = false;
         for (key, reason) in &mut self.blocked {
-            let closed = self.agents.get(key) == Some(&Activity::Disconnected);
-            if closed && reason == workspace::PANE_OPEN {
+            let agent = self.agents.get(key);
+            let finished = matches!(agent, Some(Activity::Disconnected | Activity::TurnFinished));
+            if finished && reason == workspace::PANE_OPEN {
                 *reason = "waiting for a sync".to_owned();
                 found = true;
             }
@@ -1647,21 +1648,24 @@ mod tests {
     static REX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
-    fn only_a_closed_pane_unblocks_a_cleanup_that_waited_for_it() {
+    fn only_a_finished_agent_unblocks_a_cleanup_that_waited_for_it() {
         let mut b = board();
         let reasons = [("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")];
         let blocked = synced(&b, &reasons);
         b.finish_sync(Ok(blocked));
-        for activity in [Activity::Idle, Activity::Unknown] {
+        for activity in [Activity::Idle, Activity::Unknown, Activity::NeedsAttention] {
             b.set_agents(Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into()));
-            assert!(!b.unblock_closed(), "{activity:?}");
+            assert!(!b.unblock_finished(), "{activity:?}");
         }
-        let closed = ["A-2", "A-3"].map(|k| (k.to_owned(), Activity::Disconnected));
-        b.set_agents(Ok(closed.into()));
-        assert!(b.unblock_closed());
-        assert_eq!(b.blocked["A-2"], "waiting for a sync");
-        assert_eq!(b.blocked["A-3"], "3 file(s)");
-        assert!(!b.unblock_closed(), "one sync per closed pane");
+        for activity in [Activity::TurnFinished, Activity::Disconnected] {
+            let blocked = synced(&b, &reasons);
+            b.finish_sync(Ok(blocked));
+            b.set_agents(Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into()));
+            assert!(b.unblock_finished(), "{activity:?}");
+            assert_eq!(b.blocked["A-2"], "waiting for a sync");
+            assert_eq!(b.blocked["A-3"], "3 file(s)");
+            assert!(!b.unblock_finished(), "one sync per finished agent");
+        }
     }
 
     /// The real loop: the cleanup must not wait for the next regular sync.

@@ -1287,4 +1287,47 @@ launch = ["agent-one", "/refine {{ key }}"]
             .stdout(contains(blocked).and(contains("pane is still open")));
         assert!(p.worktree_exists());
     }
+
+    #[test]
+    fn delivered_work_closes_the_pane_of_a_finished_agent_only() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let report = |records: Value| {
+            let mut panes = p.panes();
+            panes[0]["records"] = records;
+            p.set_rex("blocks", json!(panes));
+        };
+        let kept = |reason: &str| {
+            p.run(&["release"]).success().stdout(contains(reason));
+            assert_eq!(p.panes().len(), 1, "{reason}");
+            assert!(p.worktree_exists());
+        };
+        let done = json!([{"state": "done"}]);
+        report(done.clone());
+        p.run(&["release"]).success();
+        assert_eq!(p.panes().len(), 1, "not delivered yet");
+
+        p.write("delivered.mjs", "");
+        for records in [
+            json!([]),
+            json!([{"state": "idle"}]),
+            json!([{"state": "blocked", "kind": "question"}]),
+            json!([{"state": "done"}, {"id": "sub", "state": "working"}]),
+        ] {
+            report(records);
+            kept("pane is still open");
+        }
+        report(done);
+        p.write("wt/PROJ-1/notes.txt", "unsaved");
+        kept("notes.txt");
+        // Naming an issue may abandon work, so its pane stays the operator's to close.
+        p.refuse("pane is still open");
+
+        std::fs::remove_file(p.path("wt/PROJ-1/notes.txt")).unwrap();
+        p.run(&["release"])
+            .success()
+            .stdout(contains("Released PROJ-1"));
+        assert!(p.panes().is_empty());
+        p.assert_released();
+    }
 }

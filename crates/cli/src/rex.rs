@@ -254,6 +254,19 @@ pub async fn activity(pane: &Pane) -> Activity {
     }
 }
 
+/// Close exactly this pane, which ends the program in it. Succeeds if it is already gone.
+pub async fn close(pane: &Pane) -> Result<()> {
+    let block = pane.block.as_deref().context("no pane was recorded")?;
+    let out = rex(&["block", "close", "-s", &pane.session, block]).await?;
+    match out.status.code() {
+        Some(0 | NOT_FOUND) => Ok(()),
+        _ => bail!(
+            "rex block close: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
 /// Focus exactly this pane.
 pub async fn focus(pane: &Pane) -> Result<()> {
     let block = pane.block.as_deref().context("no pane was recorded")?;

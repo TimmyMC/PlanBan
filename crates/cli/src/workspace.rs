@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clabby_core::config::Config;
@@ -192,6 +193,41 @@ async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
     Ok(format!("Released {key}. Branch {} is kept", run.branch))
 }
 
+/// Release a run whose work was delivered. If its agent finished its turn, close its pane
+/// first, but only once nothing else holds the release back.
+async fn finish(config: &Config, db: &Db, key: &str) -> Result<String> {
+    let closed = {
+        let _lock = start::lock(config)?;
+        let run = db.open_run(key).await?;
+        let run = run.context("it has no workspace to release")?;
+        match open_pane(&run).await? {
+            Some(pane) => {
+                if rex::activity(&pane).await != Activity::TurnFinished {
+                    bail!(PANE_OPEN);
+                }
+                start::check_removable(config, &run).await?;
+                // The checks can take seconds, enough for the operator to reply.
+                if rex::activity(&pane).await != Activity::TurnFinished {
+                    bail!(PANE_OPEN);
+                }
+                rex::close(&pane).await?;
+                true
+            }
+            None => false,
+        }
+    };
+    let mut released = try_release(config, db, key).await;
+    // The programs in a closed pane take a moment to let go of the folder.
+    for _ in 0..10 {
+        if !closed || released.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        released = try_release(config, db, key).await;
+    }
+    released
+}
+
 /// The outcome of [`release_delivered`].
 #[derive(Default)]
 pub struct Released {
@@ -202,7 +238,8 @@ pub struct Released {
 }
 
 /// Release every run whose work was delivered, finish interrupted releases, and note
-/// agents that have gone. One unsafe workspace does not stop the others.
+/// agents that have gone. Closes the panes of finished agents. One unsafe workspace does
+/// not stop the others.
 pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
     let mut outcome = Released::default();
     if config.start.is_none() {
@@ -226,7 +263,7 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
                 outcome.messages.extend(failed);
                 continue;
             }
-            Ok(Cleanup::Due) => match try_release(config, db, key).await {
+            Ok(Cleanup::Due) => match finish(config, db, key).await {
                 Ok(message) => {
                     outcome.messages.push(message);
                     continue;

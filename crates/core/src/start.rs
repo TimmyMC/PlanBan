@@ -443,10 +443,9 @@ fn set_aside(path: &Path) -> PathBuf {
 /// delete nothing and say why. A repeated call finishes an interrupted one. The local
 /// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
 pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
-    let start = settings(config)?;
     // An unconfirmed claim never got as far as creating a workspace.
     if run.state != RunState::Claiming {
-        remove_workspace(config, start, run).await?;
+        remove_workspace(config, run).await?;
         db.delete_worktree(&run.worktree_path).await?;
     }
     disconnected(db, run).await?;
@@ -461,7 +460,9 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
     .await
 }
 
-async fn remove_workspace(config: &Config, start: &StartConfig, run: &Run) -> Result<()> {
+/// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
+pub async fn check_removable(config: &Config, run: &Run) -> Result<()> {
+    let start = settings(config)?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
     let aside = set_aside(path);
@@ -491,6 +492,16 @@ async fn remove_workspace(config: &Config, start: &StartConfig, run: &Run) -> Re
                 files.len()
             )));
         }
+    }
+    Ok(())
+}
+
+async fn remove_workspace(config: &Config, run: &Run) -> Result<()> {
+    check_removable(config, run).await?;
+    let repo = config.repo_dir();
+    let path = Path::new(&run.worktree_path);
+    let aside = set_aside(path);
+    if path.exists() {
         // All or nothing, unlike deleting: this fails while a program uses the folder.
         if let Err(e) = git::move_worktree(&repo, path, &aside).await {
             let e = e.to_string();

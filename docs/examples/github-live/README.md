@@ -149,12 +149,14 @@ cannot confirm as its own, the start stops and says how to discard it.
 A workspace is removed only when its pane is closed, it has no changed, untracked
 or unexpected ignored files, and its latest commit is on GitHub. `disposable`
 lists ignored directories that may go with it. The local branch is kept. After
-each sync the board does this by itself for commits GitHub reports as merged.
+each sync the board does this by itself for commits GitHub reports as merged. If the
+agent has finished its turn and nothing would be lost, the board closes its pane first.
+It stays open while the agent works or waits for an answer to its question tool.
 Closing an agent's pane never means its work succeeded.
 
 If a merged issue's workspace cannot be removed yet, the board marks the issue with `!`
 and shows `cleanup blocked:` with the reason, such as an open agent pane. Closing
-that pane starts a sync at once, and each sync tries again. A workspace is first renamed
+that pane, or the agent finishing its turn, starts a sync at once, and each sync tries again. A workspace is first renamed
 to `<name>~releasing` and then deleted, so an interrupted removal is finished later.
 Links in it are removed, never followed.
 

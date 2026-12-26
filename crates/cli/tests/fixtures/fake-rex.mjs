@@ -1,7 +1,7 @@
 // A stand-in for the Rex CLI. State lives in rex.json beside this script:
 // { blocks: [{ block_id, window_id, label, cwd, argv, split, beside, records }], focused, fail }
 // `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
-// Every call is appended to rex-calls.log. Only `run` and `focus` change the state.
+// Every call is appended to rex-calls.log. Only `run`, `focus` and `block close` change the state.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const file = new URL("rex.json", import.meta.url);
@@ -10,7 +10,7 @@ const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
 const print = (value) => console.log(JSON.stringify(value));
 const stop = (code, message) => {
-  if (["run", "focus"].includes(args[0])) writeFileSync(file, JSON.stringify(state));
+  if (["run", "focus"].includes(args[0]) || args[1] === "close") writeFileSync(file, JSON.stringify(state));
   if (message) console.error(message);
   process.exit(code);
 };
@@ -35,6 +35,10 @@ if (args[0] === "whoami") {
   const block = state.blocks.find((b) => b.block_id === option("-b"));
   if (!block) stop(3, "not found");
   print({ records: block.records ?? [] });
+} else if (args[0] === "block" && args[1] === "close") {
+  const open = state.blocks.filter((b) => b.block_id !== args.at(-1));
+  if (open.length === state.blocks.length) stop(3, "not found");
+  state.blocks = open;
 } else if (args[0] === "focus") {
   const target = args.at(-1);
   if (target !== "block:board" && !state.blocks.some((b) => b.block_id === target)) stop(3, "not found");
