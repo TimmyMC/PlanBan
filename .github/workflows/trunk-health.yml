@@ -1,8 +1,7 @@
 name: Trunk health
 
-# Reports a red trunk as an issue for the owner, because nobody is notified about CI that
-# a bot started. Re-runs the failed jobs once, in case it was a fluke, and then starts
-# heal-trunk.yml. When trunk is green again, closes the issue and merges the PRs that waited.
+# After CI on trunk. If it failed, re-runs the failed jobs once, in case it was a fluke, and
+# then starts heal-trunk.yml. If it passed, merges the PRs that waited for a green trunk.
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +12,6 @@ on:
 
 permissions:
   actions: write # re-run CI, dispatch automerge.yml and heal-trunk.yml
-  issues: write
   pull-requests: read
 
 concurrency:
@@ -22,14 +20,12 @@ concurrency:
 
 jobs:
   report:
-    name: Report trunk health
+    name: Act on the result
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      OWNER: ${{ github.repository_owner }}
-      TITLE: Trunk is red
       RUN_ID: ${{ inputs.run }}
     steps:
       # CI reports from its last job, but only a finished run can be re-run or counts as green.
@@ -44,43 +40,21 @@ jobs:
           newest=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 --json databaseId,event \
             --jq '[.[] | select(.event != "pull_request")][0].databaseId')
           if [ "$RUN_ID" != "$newest" ]; then echo "Run $newest is newer."; exit 0; fi
-          gh run view "$RUN_ID" --json attempt,conclusion,headSha,url \
-            --jq '"attempt=\(.attempt)", "conclusion=\(.conclusion)", "url=\(.url)", "sha=\(.headSha)"' >> "$GITHUB_OUTPUT"
-
-      - name: Find the open report
-        id: open
-        run: |
-          set -euo pipefail
-          n=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
-            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
-          echo "issue=$n" >> "$GITHUB_OUTPUT"
-
-      - name: Report a red trunk
-        if: steps.ci.outputs.conclusion == 'failure' && steps.open.outputs.issue == ''
-        env:
-          RUN_URL: ${{ steps.ci.outputs.url }}
-          SHA: ${{ steps.ci.outputs.sha }}
-        run: |
-          gh issue create --title "$TITLE" --assignee "$OWNER" --body "CI failed on trunk at $SHA: $RUN_URL
-
-          Auto-merge waits until trunk is green. A PR that already contains the current trunk can still merge, so branch the fix from trunk. The failed jobs are re-run once by themselves. If they fail again, Claude tries to propose a fix."
+          gh run view "$RUN_ID" --json attempt,conclusion \
+            --jq '"attempt=\(.attempt)", "conclusion=\(.conclusion)"' >> "$GITHUB_OUTPUT"
 
       - name: Retry once, then ask for a fix
-        if: ${{ !cancelled() && steps.ci.outputs.conclusion == 'failure' }} # even without a report
+        if: steps.ci.outputs.conclusion == 'failure'
         env:
           ATTEMPT: ${{ steps.ci.outputs.attempt }}
         run: |
           if [ "$ATTEMPT" = 1 ]; then gh run rerun "$RUN_ID" --failed
           else gh workflow run heal-trunk.yml --ref trunk -f run="$RUN_ID"; fi
 
-      - name: Close the report and merge the PRs that waited
-        if: steps.ci.outputs.conclusion == 'success' && steps.open.outputs.issue != ''
-        env:
-          ISSUE: ${{ steps.open.outputs.issue }}
-          RUN_URL: ${{ steps.ci.outputs.url }}
+      - name: Merge the PRs that waited
+        if: steps.ci.outputs.conclusion == 'success'
         run: |
           set -euo pipefail
-          gh issue close "$ISSUE" --comment "Trunk is green again: $RUN_URL"
           # automerge.yml decides which of them may merge.
           gh pr list --state open --base trunk --draft=false --limit 100 --json number --jq '.[].number' |
             while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr" || true; done
