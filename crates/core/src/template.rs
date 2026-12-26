@@ -4,7 +4,7 @@
 //! (§5). `{{ var }}` substitution plus `{% if %}` / `when` expression guards let
 //! the whole workflow live in config rather than code.
 
-use minijinja::Environment;
+use minijinja::{value::Serde, Environment};
 use serde::Serialize;
 
 use crate::Result;
@@ -13,7 +13,7 @@ use crate::Result;
 pub fn render(template: &str, ctx: &impl Serialize) -> Result<String> {
     let env = Environment::new();
     let tmpl = env.template_from_str(template)?;
-    Ok(tmpl.render(ctx)?)
+    Ok(tmpl.render(Serde(ctx))?)
 }
 
 /// Evaluate a minijinja expression to a boolean — used for `when` step guards
@@ -22,7 +22,7 @@ pub fn render(template: &str, ctx: &impl Serialize) -> Result<String> {
 pub fn eval_bool(expr: &str, ctx: &impl Serialize) -> Result<bool> {
     let env = Environment::new();
     let compiled = env.compile_expression(expr)?;
-    let value = compiled.eval(ctx)?;
+    let value = compiled.eval(Serde(ctx))?;
     Ok(value.is_true())
 }
 
