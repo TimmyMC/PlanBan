@@ -311,7 +311,7 @@ fn large_and_scattered_pull_requests_are_flagged_without_generated_files() {
     let generated = [
         "Cargo.lock",
         "ui/pnpm-lock.yaml",
-        "crates/cli/tests/cmd/status.md",
+        "docs/cli/reference.md",
         "crates/cli/src/board/phone/snapshots/dark.txt",
     ];
     let mut files: Vec<_> = generated.iter().map(|path| file(path, 5000)).collect();
