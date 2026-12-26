@@ -701,13 +701,16 @@ refresh = "git fetch origin main"
 base = "origin/main"
 branch = "work/{{ key }}"
 agent = "one"
-delivered = "node ../delivered.mjs {{ head }}"
+delivered = "node ../delivered.mjs{% for run in runs %} {{ run.head }}{% endfor %}"
 disposable = ["target/"]
 
 [start.launch]
 one = ["agent-one", "Do {{ key }} on {{ branch }}, \"quoted\" & safe"]
 two = ["agent-two"]
 "#;
+
+    /// A `delivered` command that confirms every commit it is asked about.
+    const ALL_DELIVERED: &str = "console.log(process.argv.slice(2).join(' '))";
 
     struct Project {
         tmp: assert_fs::TempDir,
@@ -726,7 +729,7 @@ two = ["agent-two"]
                 &json!([issue("PROJ-1"), issue("PROJ-2")]).to_string(),
             );
             p.write("check.mjs", "");
-            p.write("delivered.mjs", "process.exit(1)");
+            p.write("delivered.mjs", "");
             p.rex(json!({"blocks": []}));
             p.git(".", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
             p.git(".", &["init", "-q", "-b", "main", "repo"]);
@@ -961,6 +964,14 @@ launch = ["agent-one", "/refine {{ key }}"]
 
         p.run(&["refine", "PROJ-2"]).success();
         assert_eq!(p.panes()[1]["split"], "below");
+        // A conversation that ends at once is a failure, unlike a pane the operator closed.
+        p.set_rex("blocks", json!([]));
+        p.set_rex("fail", json!("vanish"));
+        let before = super::log_entries(&p.path("repo")).len();
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("no longer open"));
+        assert_eq!(super::log_entries(&p.path("repo")).len(), before + 1);
         // Refining claims nothing and leaves no workspace.
         assert_eq!([p.status(0), p.status(1)], ["Idea", "Idea"]);
         assert!(!p.worktree_exists());
@@ -1219,6 +1230,8 @@ launch = ["agent-one", "/refine {{ key }}"]
             .failure()
             .stderr(contains("no longer open"));
         assert_eq!(p.json("rex.json")["focused"], "elsewhere");
+        let logged = super::log_entries(&p.path("repo"));
+        assert!(logged.is_empty(), "nothing is broken: {logged:?}");
 
         let saved = r#"{"selected":null,"pane":{"session":"session:1","block":"block:board"}}"#;
         p.write("repo/.clabby/clabby.board.json", saved);
@@ -1285,7 +1298,12 @@ launch = ["agent-one", "/refine {{ key }}"]
         let heads = json!([delivered("wt/PROJ-1"), delivered("wt/PROJ-2")]);
         p.write(
             "delivered.mjs",
-            &format!("process.exit({heads}.includes(process.argv[2]) ? 0 : 1)"),
+            &format!(
+                "import {{ appendFileSync }} from 'node:fs';
+                const heads = process.argv.slice(2);
+                appendFileSync('../delivered.log', heads.length + '\\n');
+                console.log(heads.filter((head) => {heads}.includes(head)).join(' '));"
+            ),
         );
         // PROJ-2 gained a commit after its merge, which a squash merge would not contain.
         p.commit("wt/PROJ-2", "after the merge");
@@ -1295,6 +1313,8 @@ launch = ["agent-one", "/refine {{ key }}"]
             .stdout(contains("Released PROJ-1"));
         assert!(!p.worktree_exists());
         assert!(p.path("wt/PROJ-2").exists());
+        let asked = std::fs::read_to_string(p.path("delivered.log")).unwrap();
+        assert_eq!(asked, "2\n", "one question about both");
         p.run(&["release"]).success().stdout("");
 
         // A profile without [start] can share the database and leaves runs alone.
@@ -1538,10 +1558,23 @@ launch = ["agent-one", "/refine {{ key }}"]
         assert!(!out.contains(blocked), "{out}");
 
         p.set_rex("fail", Value::Null);
-        p.write("delivered.mjs", "");
+        p.write("delivered.mjs", ALL_DELIVERED);
         p.run(&["release"])
             .success()
             .stdout(contains(blocked).and(contains("pane is still open")));
+        assert!(p.worktree_exists());
+    }
+
+    #[test]
+    fn a_failed_question_about_delivered_work_removes_nothing_and_says_so() {
+        let p = finished();
+        p.write(
+            "delivered.mjs",
+            "console.log(process.argv[2]); console.error('offline'); process.exit(1)",
+        );
+        p.run(&["release"])
+            .failure()
+            .stderr(contains("could not check what was delivered").and(contains("offline")));
         assert!(p.worktree_exists());
     }
 
@@ -1564,7 +1597,7 @@ launch = ["agent-one", "/refine {{ key }}"]
         p.run(&["release"]).success();
         assert_eq!(p.panes().len(), 1, "not delivered yet");
 
-        p.write("delivered.mjs", "");
+        p.write("delivered.mjs", ALL_DELIVERED);
         for records in [
             json!([]),
             json!([{"state": "idle"}]),

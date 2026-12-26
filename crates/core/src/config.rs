@@ -144,12 +144,15 @@ pub struct StartConfig {
     pub agent: String,
     /// Interactive agents by name, as argument-list templates run without a shell.
     pub launch: HashMap<String, Vec<String>>,
-    /// Exits zero once the commit `head` has been delivered.
+    /// Reports which work was delivered: sees `runs`, a list with `key`, `branch`,
+    /// `worktree_path` and `head`, and prints the `head` of each delivered one.
     #[serde(default)]
     pub delivered: Option<String>,
-    /// Reports how far the review of the issue's work has come: prints one JSON
-    /// object, `{"text": "...", "attention": false}`, or nothing if there is none.
+    /// Reports how far the reviews of all started issues have come. Sees `runs`, a list
+    /// with `key`, `branch` and `worktree_path`, and prints one JSON object with
+    /// `{"text": "...", "attention": false}` by key, without the issues that have none.
     /// An optional `"color": "RRGGBB"` puts a dot in that color before the text.
+    /// `{"error": "..."}` says that this one could not be read.
     #[serde(default)]
     pub review: Option<String>,
     /// Ignored directories or files that may be deleted with a workspace.

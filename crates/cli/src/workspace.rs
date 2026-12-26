@@ -1,6 +1,6 @@
 //! Managed workspaces: joins the engine's start and release steps to Rex.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Cleanup, Prepared, Review};
 
-use crate::log;
+use crate::log::{self, Expected};
 use crate::rex::{self, Activity, Pane};
 
 /// Labels the pane of a refining session, before the issue key. The open pane is the only
@@ -112,7 +112,7 @@ async fn try_start(
 }
 
 /// The pane to refine an issue in with the operator, and whether it was already open.
-/// Without a key it is one that still waits for its idea, or a new one.
+/// Without a key it is one that still waits for its idea, or a new one. A new one gets the focus.
 pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
@@ -137,6 +137,9 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
             let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
             let label = format!("{REFINE}{label}");
             let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
+            // Closing at once means that the command failed, so that is no expected answer.
+            let shown = rex::focus(&pane).await;
+            shown.map_err(|e| anyhow!("{e:#}"))?;
             Ok((pane, false))
         }
     }
@@ -230,24 +233,34 @@ async fn agent_activity(run: &Run, pane: Result<Option<Pane>>) -> Activity {
     activity.unwrap_or(Activity::Unchecked)
 }
 
-/// How far the review of every open run has come, by issue key. Runs without a review
-/// are left out. Read-only.
-pub async fn reviews(config: &Config, db: &Db) -> Result<HashMap<String, Review>> {
-    if config.start.as_ref().is_none_or(|s| s.review.is_none()) {
-        return Ok(HashMap::new());
+/// The outcome of [`reviews`].
+pub struct Reviews {
+    /// How far each review has come, by issue key. Runs without one are left out.
+    pub found: HashMap<String, Review>,
+    /// Whether the command answered at all. If not, every review is unknown.
+    pub answered: bool,
+}
+
+/// How far the reviews of all open runs have come. Read-only.
+pub async fn reviews(config: &Config, db: &Db) -> Result<Reviews> {
+    let runs = db.open_runs().await?;
+    let answer = start::reviews(config, &runs).await.map_err(Into::into);
+    log::outcome("asking for reviews", None, None, &answer);
+    let answered = answer.is_ok();
+    let mut answer = answer.unwrap_or_default();
+    let mut found = HashMap::new();
+    for run in runs {
+        let (key, worktree) = (run.issue_key, run.worktree_path);
+        let review = if answered {
+            let review = answer.remove(&key).transpose().map_err(Into::into);
+            log::outcome("review check", Some(&key), Some(&worktree), &review);
+            review.unwrap_or_else(|_| Some(unknown_review()))
+        } else {
+            Some(unknown_review())
+        };
+        found.extend(review.map(|review| (key, review)));
     }
-    let mut reads = tokio::task::JoinSet::new();
-    for run in db.open_runs().await? {
-        let config = config.clone();
-        reads.spawn(async move {
-            let review = start::review(&config, &run).await.map_err(Into::into);
-            let (key, worktree) = (&run.issue_key, &run.worktree_path);
-            log::outcome("review check", Some(key), Some(worktree), &review);
-            let review = review.unwrap_or_else(|_| Some(unknown_review()));
-            Some((run.issue_key, review?))
-        });
-    }
-    Ok(reads.join_all().await.into_iter().flatten().collect())
+    Ok(Reviews { found, answered })
 }
 
 pub fn unknown_review() -> Review {
@@ -260,47 +273,58 @@ pub fn unknown_review() -> Review {
 
 pub async fn agent_pane(db: &Db, key: &str) -> Result<Pane> {
     let run = db.open_run(key).await?;
-    let run = run.with_context(|| format!("{key} has not been started"))?;
-    pane(&run)?.with_context(|| format!("{key} has no agent pane yet"))
+    let run = run.with_context(|| Expected(format!("{key} has not been started")))?;
+    let launched = pane(&run)?.filter(|pane| pane.block.is_some());
+    launched.with_context(|| Expected(format!("{key} has no agent pane yet")))
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
-    try_release(config, db, key)
+    try_release(config, db, key, &HashSet::new())
         .await
         .with_context(|| format!("{key} was not released"))
 }
 
-async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
+async fn try_release(
+    config: &Config,
+    db: &Db,
+    key: &str,
+    known: &HashSet<String>,
+) -> Result<String> {
     let _lock = start::lock(config)?;
     let run = db.open_run(key).await?;
-    let mut run = run.context("it has no workspace to release")?;
+    let mut run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
     if open_pane(&run).await?.is_some() {
-        bail!(PANE_OPEN);
+        bail!(Expected(PANE_OPEN.to_owned()));
     }
-    start::release(db, config, &mut run).await?;
+    start::release(db, config, &mut run, known).await?;
     Ok(format!("Released {key}. Branch {} is kept", run.branch))
 }
 
 /// Release a run whose work was delivered. If its agent finished its turn, close its pane
 /// first, but only once nothing else holds the release back.
-async fn finish(config: &Config, db: &Db, key: &str) -> Result<String> {
+async fn finish(
+    config: &Config,
+    db: &Db,
+    key: &str,
+    delivered: &HashSet<String>,
+) -> Result<String> {
     {
         let _lock = start::lock(config)?;
         let run = db.open_run(key).await?;
-        let run = run.context("it has no workspace to release")?;
+        let run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
         if let Some(pane) = open_pane(&run).await? {
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(PANE_OPEN);
+                bail!(Expected(PANE_OPEN.to_owned()));
             }
-            start::check_removable(config, &run).await?;
+            start::check_removable(config, &run, delivered).await?;
             // The checks can take seconds, enough for the operator to reply.
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(PANE_OPEN);
+                bail!(Expected(PANE_OPEN.to_owned()));
             }
             rex::close(&pane).await?;
         }
     }
-    try_release(config, db, key).await
+    try_release(config, db, key, delivered).await
 }
 
 /// The outcome of [`release_delivered`].
@@ -310,6 +334,8 @@ pub struct Released {
     pub messages: Vec<String>,
     /// Why a workspace that should be gone is still there, by issue key.
     pub blocked: BTreeMap<String, String>,
+    /// Why it is unknown which work was delivered, so that nothing could be released for it.
+    pub error: Option<String>,
 }
 
 /// Release every run whose work was delivered, finish interrupted releases, and note
@@ -320,10 +346,15 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
     if config.start.is_none() {
         return Ok(outcome); // a read-only profile may share this database
     }
-    for run in db.open_runs().await? {
-        if run.state != RunState::Active {
-            continue;
-        }
+    let mut runs = db.open_runs().await?;
+    runs.retain(|run| run.state == RunState::Active);
+    let delivered = start::delivered(config, &runs).await.map_err(Into::into);
+    log::outcome("asking what was delivered", None, None, &delivered);
+    let delivered = delivered.unwrap_or_else(|e| {
+        outcome.error = Some(format!("could not check what was delivered: {e:#}"));
+        HashSet::new()
+    });
+    for run in runs {
         let key = &run.issue_key;
         let log = |check: &str, result: &Result<()>| {
             log::outcome(check, Some(key), Some(&run.worktree_path), result);
@@ -336,14 +367,14 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
         };
         let noted = noted.await;
         log("pane check", &noted);
-        let blocked = match start::cleanup(config, &run).await {
+        let blocked = match start::cleanup(config, &run, &delivered).await {
             Ok(Cleanup::NotYet) => {
                 log("cleanup", &Ok(()));
                 let failed = noted.err().map(|e| format!("{key}: {e:#}"));
                 outcome.messages.extend(failed);
                 continue;
             }
-            Ok(Cleanup::Due) => match finish(config, db, key).await {
+            Ok(Cleanup::Due) => match finish(config, db, key, &delivered).await {
                 Ok(message) => {
                     log("cleanup", &Ok(()));
                     outcome.messages.push(message);
@@ -351,9 +382,7 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
                 }
                 Err(e) => {
                     let reason = format!("{e:#}");
-                    // Waiting for the agent is no failure.
-                    let waits = reason == PANE_OPEN;
-                    log("cleanup", &if waits { Ok(()) } else { Err(e) });
+                    log("cleanup", &Err(e));
                     reason
                 }
             },
