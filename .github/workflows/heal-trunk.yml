@@ -1,45 +1,24 @@
 name: Agent · heal trunk
 
-# When CI on trunk fails: re-run the failed jobs once, in case it was a fluke. If they
-# fail again, Claude opens a PR with a fix. Only the owner can approve that PR, because
-# the installed App writes it and is also the reviewer. The tools it may use below
-# include no way to review or merge.
+# trunk-health.yml starts this when CI on trunk failed twice: Claude opens a PR with a fix.
+# Only the owner can approve that PR, because the installed App writes it and is also the
+# reviewer. The tools it may use below include no way to review or merge.
 on:
-  workflow_run:
-    workflows: ["CI complete"]
-    branches: [trunk]
-    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "ID of the failed CI run on trunk"
+        required: true
+        type: string
 
 permissions: {}
 
 jobs:
-  retry:
-    name: Re-run the failed jobs once
-    # A fork's branch can also be called trunk.
-    if: >
-      github.event.workflow_run.event != 'pull_request' &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt == 1
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: gh run rerun "$RUN_ID" --failed
-
   heal:
     name: Propose a fix
-    if: >
-      vars.AGENTS_ENABLED == 'true' &&
-      github.event.workflow_run.event != 'pull_request' &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt > 1
+    if: vars.AGENTS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Only this job, so that a waiting retry is never dropped.
     concurrency:
       group: heal-trunk
       cancel-in-progress: false
@@ -51,9 +30,9 @@ jobs:
       pull-requests: write
     env:
       GH_REPO: ${{ github.repository }}
-      RUN_ID: ${{ github.event.workflow_run.id }}
-      RUN_URL: ${{ github.event.workflow_run.html_url }}
-      BRANCH: claude/heal-trunk-${{ github.event.workflow_run.id }}
+      RUN_ID: ${{ inputs.run }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run }}
+      BRANCH: claude/heal-trunk-${{ inputs.run }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,6 +46,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh run view "$RUN_ID" --json conclusion,event,headBranch,workflowName --jq '
+            if .workflowName == "CI complete" and .headBranch == "trunk" and .event != "pull_request"
+              and .conclusion == "failure"
+            then "CI failed on trunk" else error("not a failed CI run on trunk") end'
           open=$(gh pr list --state open --base trunk --limit 100 --json number,headRefName,isCrossRepository \
             --jq '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("claude/heal-trunk-")))][0].number // empty')
           if [ -n "$open" ]; then echo "PR #$open already proposes a fix."; exit 0; fi
@@ -84,7 +67,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # CI on trunk is started by automerge.yml, so by this bot.
+          # trunk-health.yml starts this, so the actor is this bot.
           allowed_bots: "github-actions"
           claude_args: >-
             --model opus
@@ -105,7 +88,7 @@ jobs:
             --base trunk`. In the body give the cause, the fix, what you checked, and the link to
             the failed run. Open one PR at most. If you find no safe fix, open none and say why.
 
-      - name: Ask the owner to review, or report that there is no fix
+      - name: Ask the owner to review, or open an issue when there is no fix
         if: always() && steps.failure.outputs.heal
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,9 +101,11 @@ jobs:
             echo "PR #$pr waits for $OWNER."
             exit 0
           fi
-          # trunk-health.yml opens this issue.
+          title="Trunk is red and Claude found no fix"
+          body="CI failed twice: $RUN_URL
+          Why there is no fix: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
           issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
-            --jq '[.[] | select(.title == "Trunk is red")][0].number // empty')
-          [ -z "$issue" ] || gh issue comment "$issue" \
-            --body "@$OWNER The healer found no fix: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+          else gh issue create --title "$title" --assignee "$OWNER" --body "$body"; fi
           echo "::error::No fix was proposed."; exit 1

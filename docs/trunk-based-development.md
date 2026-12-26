@@ -27,9 +27,9 @@ after each merge would repeat its CI and its review. Instead, CI runs on `trunk`
 It covers what changed since the last green run. A running test finishes, and then only the
 newest `trunk` is tested, so merges in between share one run.
 
-**When trunk is red**, `trunk-health.yml` opens a "Trunk is red" issue assigned to the owner and
-auto-merge waits. Only a PR that already contains the current `trunk` may merge, so branch the
-fix from there. Once trunk is green, the issue closes and eligible PRs merge.
+**When trunk is red**, auto-merge waits and [a fix is proposed](agent-pipeline.md#healing-trunk).
+Only a PR that already contains the current `trunk` may merge, so branch the fix from there. Once
+trunk is green, eligible PRs merge.
 
 > **Why gate on the CI workflow, not GitHub "auto-merge"?** GitHub's native
 > auto-merge only waits for checks that *branch protection* lists as required — so

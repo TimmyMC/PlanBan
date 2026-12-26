@@ -250,9 +250,10 @@ test fails when a workflow uses a token that isn't checked.
 
 ## Healing trunk
 
-If CI fails on `trunk`, `heal-trunk.yml` re-runs the failed jobs once. If they fail again, Claude
-opens one PR with a fix and the owner is asked to review it. The App writes that PR, so it can't
-also approve it.
+If CI fails on `trunk`, `trunk-health.yml` re-runs the failed jobs once. If they fail again, it
+starts `heal-trunk.yml`: Claude opens one PR with a fix and the owner is asked to review it. The App
+writes that PR, so it can't also approve it. Only if Claude finds no fix, an issue is opened for the
+owner.
 
 ## One hard invariant
 
