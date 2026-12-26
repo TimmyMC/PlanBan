@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clabby_core::config::Config;
@@ -196,36 +195,23 @@ async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
 /// Release a run whose work was delivered. If its agent finished its turn, close its pane
 /// first, but only once nothing else holds the release back.
 async fn finish(config: &Config, db: &Db, key: &str) -> Result<String> {
-    let closed = {
+    {
         let _lock = start::lock(config)?;
         let run = db.open_run(key).await?;
         let run = run.context("it has no workspace to release")?;
-        match open_pane(&run).await? {
-            Some(pane) => {
-                if rex::activity(&pane).await != Activity::TurnFinished {
-                    bail!(PANE_OPEN);
-                }
-                start::check_removable(config, &run).await?;
-                // The checks can take seconds, enough for the operator to reply.
-                if rex::activity(&pane).await != Activity::TurnFinished {
-                    bail!(PANE_OPEN);
-                }
-                rex::close(&pane).await?;
-                true
+        if let Some(pane) = open_pane(&run).await? {
+            if rex::activity(&pane).await != Activity::TurnFinished {
+                bail!(PANE_OPEN);
             }
-            None => false,
+            start::check_removable(config, &run).await?;
+            // The checks can take seconds, enough for the operator to reply.
+            if rex::activity(&pane).await != Activity::TurnFinished {
+                bail!(PANE_OPEN);
+            }
+            rex::close(&pane).await?;
         }
-    };
-    let mut released = try_release(config, db, key).await;
-    // The programs in a closed pane take a moment to let go of the folder.
-    for _ in 0..10 {
-        if !closed || released.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        released = try_release(config, db, key).await;
     }
-    released
+    try_release(config, db, key).await
 }
 
 /// The outcome of [`release_delivered`].
