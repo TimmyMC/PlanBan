@@ -1287,6 +1287,57 @@ launch = ["agent-one", "/refine {{ key }}"]
     }
 
     #[test]
+    fn release_keeps_changes_that_git_was_told_to_hide() {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let p = finished();
+            let file = p.path("wt/PROJ-1/clabby.toml");
+            let original = std::fs::read(&file).unwrap();
+            p.git("wt/PROJ-1", &["update-index", flag, "clabby.toml"]);
+            p.write("wt/PROJ-1/clabby.toml", "edited");
+            p.refuse("clabby.toml (hidden from git status)");
+            assert!(p.worktree_exists());
+            // The mark alone loses nothing.
+            std::fs::write(&file, original).unwrap();
+            p.run(&["release", "PROJ-1"]).success();
+        }
+    }
+
+    #[test]
+    fn a_hidden_file_with_windows_line_endings_is_not_a_change() {
+        let p = Project::new();
+        p.write("repo/dos.txt", "one\r\ntwo\r\n");
+        p.git("repo", &["config", "core.autocrlf", "false"]);
+        p.commit("repo", "dos");
+        p.git("repo", &["push", "-q"]);
+        p.git("repo", &["config", "core.autocrlf", "true"]);
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        let hide = ["update-index", "--skip-worktree", "dos.txt"];
+        p.git("wt/PROJ-1", &hide);
+        p.run(&["release", "PROJ-1"]).success();
+    }
+
+    #[test]
+    fn checking_for_hidden_changes_keeps_the_marks() {
+        let p = finished();
+        p.write("wt/PROJ-1/new.txt", "keeps the workspace");
+        let hide = ["update-index", "--skip-worktree", "clabby.toml"];
+        p.git("wt/PROJ-1", &hide);
+        p.refuse("1 file(s) would be lost, including new.txt");
+        let marks = p.git("wt/PROJ-1", &["ls-files", "-v"]);
+        assert!(marks.contains("S clabby.toml"), "{marks}");
+    }
+
+    #[test]
+    fn a_missing_file_that_git_was_told_to_hide_loses_nothing() {
+        let p = finished();
+        let flag = ["update-index", "--skip-worktree", "clabby.toml"];
+        p.git("wt/PROJ-1", &flag);
+        std::fs::remove_file(p.path("wt/PROJ-1/clabby.toml")).unwrap();
+        p.run(&["release", "PROJ-1"]).success();
+    }
+
+    #[test]
     fn delivered_work_is_released_but_later_commits_are_kept() {
         let p = Project::new();
         p.run(&["start", "PROJ-1"]).success();
@@ -1360,6 +1411,76 @@ launch = ["agent-one", "/refine {{ key }}"]
         restart();
         p.run(&["start", "PROJ-1"]).success();
         assert_eq!(current(), "work/PROJ-1-3");
+    }
+
+    #[test]
+    fn a_start_leaves_an_occupied_folder_alone_and_uses_the_next_one() {
+        // Someone's own folder, and one that git still lists after it disappeared.
+        let p = Project::new();
+        p.write("wt/PROJ-1/mine.txt", "mine");
+        let gone = p.path("wt/PROJ-1-2");
+        let gone = gone.to_str().unwrap();
+        p.git("repo", &["worktree", "add", "-q", "-b", "gone", gone]);
+        std::fs::remove_dir_all(gone).unwrap();
+
+        p.run(&["start", "PROJ-1"])
+            .success()
+            .stdout(contains("PROJ-1-3"));
+        let cwd = PathBuf::from(p.panes()[0]["cwd"].as_str().unwrap());
+        assert!(cwd.ends_with("wt/PROJ-1-3"), "{cwd:?}");
+        p.rex(json!({"blocks": []}));
+        p.run(&["release", "PROJ-1"]).success();
+        assert!(!p.path("wt/PROJ-1-3").exists());
+        assert!(p.path("wt/PROJ-1/mine.txt").exists());
+    }
+
+    #[test]
+    fn an_issue_whose_folder_disappeared_can_be_released_and_started_again() {
+        let p = finished();
+        p.commit("wt/PROJ-1", "work");
+        std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
+        p.run(&["release", "PROJ-1"]).success();
+        p.set_status(0, "Ready");
+        p.run(&["start", "PROJ-1"]).success();
+        let new = "wt/PROJ-1-2";
+        assert_eq!(p.git(new, &["branch", "--show-current"]), "work/PROJ-1-2");
+        assert_eq!(
+            p.git("repo", &["log", "-1", "--pretty=%s", "work/PROJ-1"]),
+            "work"
+        );
+    }
+
+    #[test]
+    fn releasing_a_start_without_a_workspace_leaves_a_folder_in_its_place_alone() {
+        let p = Project::new();
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+        p.run(&["start", "PROJ-1"]).failure();
+        // The operator's own worktree, clean and on the remote.
+        let own = p.path("wt/PROJ-1");
+        let own = own.to_str().unwrap();
+        p.git("repo", &["worktree", "add", "-q", "-b", "own", own]);
+        p.run(&["release", "PROJ-1"]).success();
+        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "own");
+    }
+
+    #[test]
+    fn a_start_continues_when_its_names_were_taken_meanwhile() {
+        let p = Project::new();
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+        p.run(&["start", "PROJ-1"]).failure();
+        p.edit_config("git fetch origin missing", "git fetch origin main");
+        // As after a crash between creating the branch and the folder.
+        p.git("repo", &["branch", "work/PROJ-1"]);
+        p.write("wt/PROJ-1/mine.txt", "mine");
+        p.run(&["start", "PROJ-1"]).success();
+        let new = "wt/PROJ-1-2";
+        assert_eq!(p.git(new, &["branch", "--show-current"]), "work/PROJ-1-2");
+        // The new names are saved, so a release finds the right folder.
+        p.rex(json!({"blocks": []}));
+        p.run(&["release", "PROJ-1"])
+            .success()
+            .stdout(contains("work/PROJ-1-2 is kept"));
+        assert!(!p.path(new).exists() && p.path("wt/PROJ-1/mine.txt").exists());
     }
 
     const ASIDE: &str = "wt/PROJ-1~releasing";
@@ -1486,9 +1607,9 @@ launch = ["agent-one", "/refine {{ key }}"]
     fn a_folder_someone_else_removed_is_not_taken_for_released_work() {
         let p = finished();
         std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
-        p.run(&["release"])
-            .success()
-            .stdout(contains("PROJ-1 was not released: its folder is missing"));
+        p.run(&["release"]).success().stdout(contains(
+            "its folder is missing; `clabby release PROJ-1` discards this start",
+        ));
         assert_eq!(p.releases(), 0);
         // The same if the whole drive is gone.
         std::fs::rename(p.path("wt"), p.path("elsewhere")).unwrap();

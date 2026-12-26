@@ -5,11 +5,12 @@
 //! the at-a-glance git state shown in the overview (§3).
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use chrono::Utc;
 
 use crate::model::{GitState, Worktree};
-use crate::runner::{run_capture, CommandOutput};
+use crate::runner::{run_capture, shell, CommandOutput};
 use crate::{Error, Result};
 
 async fn git(dir: &Path, args: &str) -> Result<CommandOutput> {
@@ -158,11 +159,52 @@ pub async fn files_at_risk(worktree: &Path, disposable: &[String]) -> Result<Vec
         })
     };
     let at_risk = |line: &&str| !line.strip_prefix("!! ").is_some_and(may_delete);
-    Ok(out
-        .stdout
-        .lines()
-        .filter(at_risk)
+    let shown = out.stdout.lines().filter(at_risk);
+    let mut files: Vec<_> = shown
         .map(|line| line.get(3..).unwrap_or(line).to_owned())
+        .collect();
+    for file in hidden_changes(worktree).await? {
+        if !files.contains(&file) {
+            files.push(format!("{file} (hidden from git status)"));
+        }
+    }
+    Ok(files)
+}
+
+/// Changed files that `git status` leaves out, because someone marked them with
+/// `git update-index --skip-worktree` or `--assume-unchanged`. Leaves the marks alone.
+async fn hidden_changes(worktree: &Path) -> Result<Vec<String>> {
+    // S or a small letter before the name is such a mark.
+    let tracked = git_ok(worktree, "ls-files -v").await?;
+    let marked = |line: &str| line.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase());
+    if !tracked.lines().any(marked) {
+        return Ok(Vec::new());
+    }
+    // Compare with a second index, which has no marks.
+    let index = git_ok(worktree, "rev-parse --git-path index").await?;
+    let index = worktree.join(index).with_file_name("index.clabby");
+    let ask = |args: &str| {
+        let args = format!(
+            "-C \"{}\" -c core.sparseCheckout=false {args}",
+            worktree.display()
+        );
+        let mut command = shell(&format!("git {args}"));
+        command.env("GIT_INDEX_FILE", &index).stdin(Stdio::null());
+        async move { std::io::Result::Ok(CommandOutput::from(command.output().await?)) }
+    };
+    let mut out = ask("read-tree HEAD").await?;
+    if out.success() {
+        out = ask("status --porcelain --untracked-files=no").await?;
+    }
+    let _ = std::fs::remove_file(&index);
+    if !out.success() {
+        return Err(Error::command(format!("git status: {}", out.stderr.trim())));
+    }
+    // A missing file has no changes to lose, and a sparse checkout leaves files out.
+    let changed = out.stdout.lines().filter(|line| !line.starts_with(" D"));
+    Ok(changed
+        .filter_map(|line| line.get(3..))
+        .map(str::to_owned)
         .collect())
 }
 

@@ -607,12 +607,14 @@ impl Db {
         row_to_run(row)
     }
 
-    /// Persist a run's state, terminal and session.
+    /// Persist everything about a run that can change.
     pub async fn update_run(&self, run: &Run) -> Result<()> {
         let mut conn = self.conn().await?;
         diesel::update(runs::table.filter(runs::id.eq(run.id)))
             .set((
                 runs::state.eq(run.state.as_str().to_owned()),
+                runs::branch.eq(run.branch.clone()),
+                runs::worktree_path.eq(run.worktree_path.clone()),
                 runs::terminal.eq(run.terminal.clone()),
                 runs::session_id.eq(run.session_id),
                 runs::updated_at.eq(Utc::now().to_rfc3339()),
