@@ -16,9 +16,9 @@ and don't ask the builder why. You may read what a user would: `--help` and the
 - Run `clabby` in a Rex session you created, never in your own shell: there, `clabby start` would
   open its pane beside the operator's. Always pass both full IDs to `rex`, and look at the screen
   before you send keys.
-- Do nothing that acts on the operator's device. Don't press `g`, `Go to` or `Issue ↗`, or `f` on
-  an issue that is already being refined, and don't use `rex -C` or `rex open`. Use
-  `clabby focus KEY` in your session instead of `g`, and report those keys as not tried.
+- Never move the focus or act on the operator's device. Don't press `g`, `f`, `Go to`, `Refine` or
+  `Issue ↗`, and don't use `clabby focus`, `clabby refine`, `rex focus`, `rex -C` or `rex open`.
+  Capture an agent's pane to see it, and report these as not tried.
 - Close only the session you created.
 
 ## Set up
@@ -37,12 +37,9 @@ cat >> clabby.toml <<'TOML'
 from = "To Do"
 claim = "In Progress"
 check = "git --version"
-refresh = "git --version"
 base = "HEAD"
 branch = "work/{{ key }}"
 agent = "stand-in"
-delivered = "git --no-such-option"
-disposable = []
 
 [start.launch]
 stand-in = ["node", "-e", "console.log('stand-in agent'); setInterval(() => {}, 1000)"]
