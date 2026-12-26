@@ -346,8 +346,11 @@ where
                     Done::Next(Err(e)) => {
                         board.notice = Some(format!("could not look for an issue to start: {e:#}"));
                     }
-                    Done::Start(message, rows) => {
+                    Done::Start(message, rows, agents) => {
                         board.notice = Some(message);
+                        // With the new status, or the issue would seem started by someone else.
+                        board.set_agents(agents);
+                        polling = None; // it may have looked before the start ended
                         log::outcome("reading issues", None, None, &rows);
                         if let Ok(rows) = rows {
                             board.set_rows(rows);
@@ -383,7 +386,7 @@ enum Done {
     Sync(Result<Synced>),
     /// The issue to start without asking, if any.
     Next(Result<Option<String>>),
-    Start(String, Result<Vec<OverviewRow>>),
+    Start(String, Result<Vec<OverviewRow>>, Result<Activities>),
 }
 
 struct Synced {
@@ -412,7 +415,8 @@ async fn start_job(
     let start = workspace::start(config, db, &key, agent.as_deref());
     let result = workspace::logged(db, "start", Some(&key), start).await;
     let message = result.unwrap_or_else(|e| format!("{e:#}"));
-    Done::Start(message, current_rows(db, synced_from).await)
+    let agents = workspace::activities(config, db).await;
+    Done::Start(message, current_rows(db, synced_from).await, agents)
 }
 
 async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
@@ -627,9 +631,9 @@ impl Board {
         }
     }
 
-    /// Whether a start of this issue would reopen its agent.
+    /// Whether a start of this issue would reopen its agent, unless it is already running.
     fn reopens(&self, key: &str) -> bool {
-        self.agents.get(key) == Some(&Activity::Disconnected)
+        self.agents.contains_key(key)
     }
 
     /// Whether the issue's agent pane is open, so there is nothing to start. Says so.
@@ -2201,6 +2205,17 @@ launch = { one = ["one"] }
         rex(json!({"blocks": [{"block_id": "block:1", "label": label}]}));
         assert_eq!(activity().await, only(Activity::Unchecked));
         rex(json!({"blocks": []}));
+
+        // The agent's state comes with the failure.
+        let failed = start_job(&config, &db, "PROJ-12".to_owned(), None, None).await;
+        let Done::Start(message, _, agents) = failed else {
+            panic!("not a start");
+        };
+        assert!(
+            message.starts_with("PROJ-12 was not reopened: "),
+            "{message}"
+        );
+        assert_eq!(agents.unwrap(), only(Activity::Disconnected));
 
         let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
         let mut terminal = Terminal::new(screen.clone()).unwrap();

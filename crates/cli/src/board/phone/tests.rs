@@ -578,6 +578,14 @@ fn a_disconnected_agent_is_only_offered_while_its_issue_is_claimed() {
         b.buttons().iter().any(|(_, b)| *b == Button::Start)
     };
     assert_eq!(["W-1", "R-1", "L-1"].map(&mut offers), [true, false, false]);
+    // L-1 is still selected.
+    assert_eq!(press(&mut b, KeyCode::Char('s')), Action::None);
+    assert!(b.armed.is_none(), "a second press would only be refused");
+    let s = screen(&b, CLOSED.0, CLOSED.1);
+    assert!(
+        s.contains("L-1 is 'idea'; only 'doing' issues can be"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -598,7 +606,11 @@ fn an_open_agent_is_not_started_again() {
         b.set_agents(Err(anyhow::anyhow!("no answer")));
         press(&mut b, KeyCode::Char('s'));
         let notice = b.notice.unwrap_or_default();
-        assert_eq!(notice.contains("press again"), narrow, "{notice}");
+        assert_eq!(
+            notice.contains("press again to reopen W-1"),
+            narrow,
+            "{notice}"
+        );
     }
 }
 

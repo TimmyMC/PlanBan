@@ -122,12 +122,10 @@ impl Board {
             }
         };
         match (self.agents.get(key), &self.starter) {
-            (Some(Activity::Disconnected), starter) => {
-                if starter.is_some() && self.first.first() == status {
-                    let label = or_confirm(format!("Reopen {started}"));
-                    buttons.push((label, Button::Start));
-                }
+            (Some(Activity::Disconnected), Some(_)) if self.first.first() == status => {
+                buttons.push((or_confirm(format!("Reopen {started}")), Button::Start));
             }
+            (Some(Activity::Disconnected), _) => {}
             (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
             (None, Some(agent)) if self.first.get(1) == status => {
                 buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
@@ -159,6 +157,7 @@ impl Board {
             // One tap: it claims nothing, and closing its pane undoes it.
             Button::Refine => Action::Refine(key),
             Button::Start if self.already_running(&key) => Action::None,
+            Button::Start if self.cannot_reopen(&key) => Action::None,
             Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
             Button::Start => {
                 // One stray tap must not start an agent.
@@ -180,6 +179,23 @@ impl Board {
                 url.map_or(Action::None, |url| Action::Open(url.to_owned()))
             }
         }
+    }
+
+    /// Whether the agent is gone and its issue has moved on. Says so, because asking to press
+    /// again would only lead to a refusal.
+    fn cannot_reopen(&mut self, key: &str) -> bool {
+        let (Some(claimed), Some(row)) = (self.first.first(), self.selected_row()) else {
+            return false;
+        };
+        let status = &row.issue.local_status;
+        let gone = self.agents.get(key) == Some(&Activity::Disconnected);
+        if !gone || status == claimed {
+            return false;
+        }
+        self.notice = Some(format!(
+            "{key} is '{status}'; only '{claimed}' issues can be reopened"
+        ));
+        true
     }
 
     /// Any input cancels a start that waits for its second press.

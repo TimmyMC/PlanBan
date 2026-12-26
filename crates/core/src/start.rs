@@ -182,13 +182,8 @@ pub async fn prepare(
                         start.from
                     )));
                 }
-                command(
-                    config,
-                    "it is not eligible",
-                    &start.check,
-                    &json!({ "key": key }),
-                )
-                .await?;
+                let what = "it is not eligible";
+                command(config, what, &start.check, &json!({ "key": key })).await?;
             }
             match existing {
                 Some(run) => run,

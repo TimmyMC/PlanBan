@@ -166,7 +166,8 @@ pub async fn activities(config: &Config, db: &Db) -> Result<HashMap<String, Acti
     let mut under_way = false;
     if runs.iter().any(|run| run.state != RunState::Active) {
         // ponytail: also busy during the start or release of another issue, which shows a
-        // failed launch as unknown until it ends. Save who holds the lock if that bothers.
+        // failed launch as unknown until it ends. A start in the instant that this holds the
+        // lock is refused. Save who is starting in the database if either bothers.
         under_way = start::lock(config).is_err();
         runs = db.open_runs().await?; // a start may have ended since the first read
         if !under_way {
