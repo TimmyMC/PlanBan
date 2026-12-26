@@ -238,19 +238,27 @@ impl Activity {
 }
 
 /// Read what the program in this pane reports. Never starts a Rex server.
-pub async fn activity(pane: &Pane) -> Activity {
+pub async fn activity(pane: &Pane) -> Result<Activity> {
     let Some(block) = pane.block.as_deref() else {
-        return Activity::Unknown; // the launch has not been confirmed
+        return Ok(Activity::Unknown); // the launch has not been confirmed
     };
     let session = pane.session.as_str();
     let mut args = vec!["block", "call", "-s", session, "-b", block];
     args.extend(["program_status", "--autostart=false"]);
     // Short, so one stuck call does not hold back the other agents.
-    match tokio::time::timeout(Duration::from_secs(2), rex(&args)).await {
-        Ok(Ok(out)) if out.status.success() => serde_json::from_slice(&out.stdout)
-            .map_or(Activity::Unknown, |v| Activity::from_records(&v)),
-        Ok(Ok(out)) if out.status.code() == Some(NOT_FOUND) => Activity::Disconnected,
-        _ => Activity::Unknown,
+    let out = tokio::time::timeout(Duration::from_secs(2), rex(&args)).await;
+    let out = out.context("Rex did not answer")??;
+    match out.status.code() {
+        Some(0) => {
+            let status = serde_json::from_slice(&out.stdout);
+            let status = status.context("unexpected program status from Rex")?;
+            Ok(Activity::from_records(&status))
+        }
+        Some(NOT_FOUND) => Ok(Activity::Disconnected),
+        _ => bail!(
+            "rex program_status: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
     }
 }
 

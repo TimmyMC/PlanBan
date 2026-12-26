@@ -33,6 +33,11 @@ govern every change. If a change violates an article, the change is wrong.
 The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
 Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
 
+## Clabby's own log
+
+Clabby logs its warnings, errors and crashes to `clabby.log` beside its database, by default
+`.clabby/clabby.log`, one JSON object per line. It can contain secrets: never publish it.
+
 ## Agent skills
 
 ### Issue tracker

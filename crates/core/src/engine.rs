@@ -311,16 +311,25 @@ impl Engine<'_> {
             return;
         }
         let ctx = json!({ "issue_key": issue_key, "key": issue_key, "from": from, "to": to });
+        let issue = issue_key;
+        let worktree = self.db.worktree_path(issue).await;
         for tmpl in hooks {
             match template::render(tmpl, &ctx) {
-                Ok(cmd) => match runner::run_capture(&cmd, Some(&self.config.repo_dir())).await {
+                Ok(hook) => match runner::run_capture(&hook, Some(&self.config.repo_dir())).await {
                     Ok(out) if !out.success() => {
-                        tracing::warn!(hook = %cmd, "hook exited non-zero: {}", out.stderr.trim());
+                        let detail = out.detail();
+                        tracing::warn!(hook, issue, worktree, "hook exited non-zero: {detail}");
                     }
                     Ok(_) => {}
-                    Err(e) => tracing::warn!(hook = %cmd, "hook failed to spawn: {e}"),
+                    Err(e) => {
+                        let error: &dyn std::error::Error = &e;
+                        tracing::warn!(hook, issue, worktree, error, "hook failed to spawn");
+                    }
                 },
-                Err(e) => tracing::warn!("hook template error: {e}"),
+                Err(e) => {
+                    let error: &dyn std::error::Error = &e;
+                    tracing::warn!(hook = tmpl, issue, worktree, error, "hook template error");
+                }
             }
         }
     }

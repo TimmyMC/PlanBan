@@ -392,6 +392,219 @@ fn required_step_gates_then_override_resumes() {
         .stdout(predicate::str::contains("Done"));
 }
 
+// ---- the log ----------------------------------------------------------------
+
+fn log_entries(project: &Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(project.join(".clabby/clabby.log")).unwrap_or_default();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn break_tracker(project: &Path) {
+    let script =
+        "console.log('from stdout'); console.error('denied\\nlogin expired'); process.exit(1)";
+    std::fs::write(project.join("tracker.mjs"), script).unwrap();
+}
+
+#[test]
+fn a_failed_command_is_logged_with_everything_that_explains_it() {
+    let tmp = project();
+    clabby()
+        .current_dir(tmp.path())
+        .arg("sync")
+        .assert()
+        .success();
+    assert!(log_entries(tmp.path()).is_empty());
+    clabby()
+        .current_dir(tmp.path())
+        .args(["session", "attach", "PROJ-12", "--worktree", "wt/PROJ-12"])
+        .assert()
+        .success();
+    break_tracker(tmp.path());
+    clabby()
+        .current_dir(tmp.path())
+        .arg("sync")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("login expired").count(1));
+
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 1, "{log:?}");
+    let entry = &log[0];
+    let cause = entry["causes"][0].as_str().unwrap();
+    assert!(
+        cause.contains("denied\nlogin expired from stdout"),
+        "{cause}"
+    );
+    let time = entry["time"].as_str().unwrap();
+    chrono::DateTime::parse_from_rfc3339(time).unwrap();
+    assert_eq!(entry["severity"], "error");
+    assert_eq!(entry["message"], "command failed");
+    assert_eq!(entry["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(entry["command"][1], "sync");
+    for dir in ["cwd", "project"] {
+        let dir = Path::new(entry[dir].as_str().unwrap());
+        assert_eq!(
+            dir.canonicalize().unwrap(),
+            tmp.path().canonicalize().unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_failure_about_an_issue_names_it_and_its_worktree() {
+    let tmp = project();
+    init_git(tmp.path());
+    let run = |args: &[&str]| clabby().current_dir(tmp.path()).args(args).assert();
+    run(&["sync"]).success();
+    run(&["worktree", "add", "PROJ-31", "--base", "HEAD"]).success();
+    run(&["move", "PROJ-31", "Nowhere"]).failure();
+    run(&["move", "PROJ-31", "Done"]).failure();
+
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 2, "{log:?}");
+    for (entry, cause) in log
+        .iter()
+        .zip(["no transition", "required step 'gate' failed"])
+    {
+        assert!(
+            entry["causes"][0].as_str().unwrap().contains(cause),
+            "{entry}"
+        );
+        assert_eq!(entry["issue"], "PROJ-31");
+        assert!(entry["worktree"].as_str().unwrap().ends_with("PROJ-31"));
+    }
+}
+
+#[test]
+fn warnings_are_logged_and_printed_to_stderr() {
+    let tmp = project();
+    let config = tmp.path().join("clabby.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[hooks]\npost_transition = [\"node hook.mjs\", \"node missing.mjs\"]\n");
+    std::fs::write(&config, text).unwrap();
+    let hook = "console.error('no\\nsound'); process.exit(1)";
+    std::fs::write(tmp.path().join("hook.mjs"), hook).unwrap();
+    let mut issues: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("issues.json")).unwrap())
+            .unwrap();
+    issues[0]["fields"]["summary"] = serde_json::Value::Null;
+    std::fs::write(tmp.path().join("issues.json"), issues.to_string()).unwrap();
+
+    let printed = predicate::str::contains("skipping tracker item");
+    clabby()
+        .current_dir(tmp.path())
+        .arg("sync")
+        .assert()
+        .success()
+        .stdout(printed.clone().not())
+        .stderr(printed);
+    clabby()
+        .current_dir(tmp.path())
+        .args(["move", "PROJ-44", "In Review"])
+        .assert()
+        .stderr(predicate::str::contains("hook exited non-zero"));
+
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(log.iter().all(|entry| entry["severity"] == "warning"));
+    assert_eq!(log[0]["issue"], "PROJ-12");
+    assert_eq!(log[1]["issue"], "PROJ-44");
+    assert_eq!(log[1]["hook"], "node hook.mjs");
+    assert!(log[1]["message"].as_str().unwrap().contains("no\nsound"));
+    assert_eq!(log[2]["hook"], "node missing.mjs");
+}
+
+#[test]
+fn an_unwritable_log_changes_nothing() {
+    let tmp = project();
+    tmp.child(".clabby/clabby.log/in the way")
+        .create_dir_all()
+        .unwrap();
+    clabby()
+        .current_dir(tmp.path())
+        .arg("sync")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Synced 3 issue(s)"));
+    break_tracker(tmp.path());
+    clabby()
+        .current_dir(tmp.path())
+        .arg("sync")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::starts_with("Error: ").and(predicate::str::contains("denied")));
+}
+
+/// Printing to a closed pipe is a crash that any command can have.
+#[test]
+fn a_crash_is_logged_also_in_a_background_task() {
+    let tmp = project();
+    let crash = |args: &[&str]| {
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("clabby"))
+            .current_dir(tmp.path())
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(101));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let stderr = crash(&["sync"]);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains("clabby.log"), "{stderr}");
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0]["severity"], "crash");
+    let text = |name: &str| log[0][name].as_str().unwrap().to_owned();
+    assert!(text("message").contains("failed printing to stdout"));
+    assert!(text("location").contains(".rs:"));
+    assert!(text("backtrace").contains("cmd_sync"));
+
+    // The task that prints the agent's output crashes first, then the command itself.
+    crash(&["session", "spawn", "PROJ-12", "--agent", "echo"]);
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 3, "{log:?}");
+    let task = &log[1];
+    assert!(task["backtrace"]
+        .as_str()
+        .unwrap()
+        .contains("spawn_log_printer"));
+    assert_eq!(task["issue"], "PROJ-12");
+}
+
+#[test]
+fn cron_logs_a_repeated_failure_once() {
+    let tmp = project();
+    let config = tmp.path().join("clabby.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("0 0 * * * *", "* * * * * *")).unwrap();
+    let script = "import { appendFileSync } from 'node:fs';
+        appendFileSync('fetches', 'x'); console.error('offline'); process.exit(1)";
+    std::fs::write(tmp.path().join("tracker.mjs"), script).unwrap();
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("clabby"))
+        .current_dir(tmp.path())
+        .args(["cron", "run"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let fetches = || std::fs::read(tmp.path().join("fetches")).map_or(0, |f| f.len());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while fetches() < 4 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(fetches() >= 4);
+    let log = log_entries(tmp.path());
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0]["message"], "cron action 'sync' failed");
+}
+
 // ---- helpers ----------------------------------------------------------------
 
 fn init_git(dir: &Path) {
