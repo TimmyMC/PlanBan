@@ -105,6 +105,40 @@ The board specs live in `ui/tests/*.spec.ts`. Patterns worth reusing (the
   uploads the trace/report on failure — so a flake fails loudly and debuggably instead of
   silently.
 
+## Test changed engine lines
+
+After committing, run this from the repository root in Bash. Use a **600-second
+wall-clock limit** on the whole command in your command runner, including the
+baseline. Stop the process tree at the limit. Cargo's test timeout applies to
+each mutant separately.
+
+```bash
+set -e
+out=$(mktemp -d)
+echo "Mutation results in $out"
+git diff --output="$out/core.diff" origin/trunk...HEAD -- ':(glob)crates/core/src/**/*.rs'
+if test -s "$out/core.diff"; then
+  cargo mutants -p clabby-core --in-diff "$out/core.diff" --output "$out"
+fi
+```
+
+An empty diff skips the check. The default scratch copy keeps mutations out of
+your checkout. Leave `--in-place` off. Cargo mutants reads `.cargo/mutants.toml`
+automatically, so workspace tests (including CLI tests) can catch engine mistakes.
+
+Read `$out/mutants.out/missed.txt`. For each survivor, test the observable
+behavior a real mistake would break. Fix any bug you uncover and rerun the
+affected tests. If the change has no observable effect, explain why in the PR.
+Report caught and missed from the run, with explained as a subset of missed.
+Distinguish follow-up fixes from the original results.
+
+For a partial run, subtract the line counts of `caught.txt`, `missed.txt`,
+`timeout.txt` and `unviable.txt` from the number of entries in `mutants.json`
+to count unfinished mutants. Report those as untested, and list timeouts and
+unviable mutants separately. If discovery never finished, report the count as
+unknown. Mark an interrupted run or missing tool as blocked in the PR and
+continue. This local check adds no CI gate.
+
 ## Running
 
 ```sh
