@@ -66,6 +66,16 @@ and the owner approves protected changes.
    Repeat enough to distinguish a gain from noise. Drop the change unless the
    measured gain justifies the extra complexity.
 
+   **Try it.** If the change alters what a person sees or types on the board or in a command,
+   its output or its errors, have a fresh agent use the program. Skip this for other changes and
+   for the paused desktop app. Build `clabby`, then give a new subagent, or a new `claude` or
+   `codex` session, only the issue number, the path of the built program and
+   [these instructions](agents/ux-review.md). Don't share the diff or your reasoning.
+
+   Fix each finding about the changed behavior that is confusing, slow, broken or clumsy, and
+   have the agent try it again. Matters of taste and ideas beyond the issue don't block: they
+   go to #274 like your own ideas.
+
    **Check before publishing.** Run `just ci`, the affected checks in
    [testing.md](testing.md) and `bash scripts/gate-guard.sh origin/trunk`.
    Give reviewers fresh contexts without your plan or session.
@@ -91,6 +101,9 @@ and the owner approves protected changes.
    problems found (even if fixed, or `none`) and evidence or reason it could not run.
    Include the example outcome, review choice and rationale, and for performance
    work the before/after numbers, run count and complexity cost.
+
+   For a trial, say what was tried, at which sizes and what came of it. If Rex was unavailable,
+   use `blocked` and say that the board was not tried.
 
    ```text
    - review | pass | none | combined because only a broken link changed
