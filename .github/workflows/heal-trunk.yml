@@ -26,6 +26,7 @@ jobs:
       actions: read
       contents: read
       id-token: write # claude-code-action exchanges an OIDC token for auth
+      issues: write
       pull-requests: write
     env:
       GH_REPO: ${{ github.repository }}
@@ -87,7 +88,7 @@ jobs:
             --base trunk`. In the body give the cause, the fix, what you checked, and the link to
             the failed run. Open one PR at most. If you find no safe fix, open none and say why.
 
-      - name: Ask the owner to review, or fail when there is no fix
+      - name: Ask the owner to review, or open an issue when there is no fix
         if: always() && steps.failure.outputs.heal
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,4 +101,11 @@ jobs:
             echo "PR #$pr waits for $OWNER."
             exit 0
           fi
+          title="Trunk is red and Claude found no fix"
+          body="CI failed twice: $RUN_URL
+          Why there is no fix: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+          else gh issue create --title "$title" --assignee "$OWNER" --body "$body"; fi
           echo "::error::No fix was proposed."; exit 1
