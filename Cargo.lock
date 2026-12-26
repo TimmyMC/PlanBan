@@ -242,6 +242,7 @@ dependencies = [
  "snapbox",
  "tokio",
  "tokio-cron-scheduler",
+ "tracing",
  "tracing-subscriber",
  "trycmd",
 ]

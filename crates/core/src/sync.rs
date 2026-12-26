@@ -33,7 +33,7 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
         return Err(Error::command(format!(
             "tracker fetch failed (exit {}): {}",
             out.status,
-            out.stderr.trim()
+            out.detail()
         )));
     }
 
@@ -50,16 +50,23 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
 
     let mut outcome = SyncOutcome::default();
     let mut errors = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let parsed = match parse_item(item, map) {
+    for (index, record) in items.iter().enumerate() {
+        let item = index + 1;
+        let parsed = match parse_item(record, map) {
             Ok(parsed) => parsed,
             Err(reason) => {
-                let detail = format!("item {}: {reason}", index + 1);
-                tracing::warn!("skipping tracker {detail}");
-                errors.push(detail);
+                let issue = jsonpath::get_str(record, &map.key).filter(|key| !key.is_empty());
+                let worktree = match &issue {
+                    Some(key) => db.worktree_path(key).await,
+                    None => None,
+                };
+                tracing::warn!(item, issue, worktree, "skipping tracker item: {reason}");
+                errors.push(format!("item {item}: {reason}"));
                 continue;
             }
         };
+        tracing::debug!(recovered = true, issue = parsed.key);
+        tracing::debug!(recovered = true, item); // it may have had no key before
         let existing = db.get_issue(&parsed.key).await?;
         let issue = reconcile(existing, parsed);
 
@@ -150,7 +157,7 @@ pub async fn push_status(db: &Db, config: &Config, key: &str, target: &str) -> R
         return Err(Error::command(format!(
             "tracker push failed (exit {}): {}",
             out.status,
-            out.stderr.trim()
+            out.detail()
         )));
     }
     db.mark_issue_pushed(key, target).await?;

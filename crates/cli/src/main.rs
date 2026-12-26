@@ -15,13 +15,14 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod board;
+mod log;
 mod render;
 mod rex;
 mod workspace;
 
-use std::path::PathBuf;
+use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::Parser;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -34,54 +35,83 @@ use clabby_core::{git, overview, session, sync};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .try_init();
-
     let cli = Cli::parse();
+    if matches!(cli.command, Command::Board) {
+        board::require_terminal()?;
+    }
+    let config = load_config(cli.config.as_deref())?;
+    let log = log::install(&config, &cli.command);
+    let key = issue_key(&cli.command).map(str::to_owned);
+    let key = key.as_deref();
 
-    match cli.command {
-        Command::Sync => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_sync(&config, &db).await
+    let db = Db::connect(config.db_file()).await;
+    let db = db.context("opening database");
+    let given = given_worktree(&cli.command, &config);
+    log::outcome("command", key, given.as_deref(), &db);
+    let db = db?;
+    let Some(key) = key else {
+        return workspace::logged(&db, "command", None, run(cli.command, &config, &db)).await;
+    };
+    let known = async || match &given {
+        Some(path) => Some(path.clone()),
+        None => db.worktree_path(key).await,
+    };
+    log.about(key, known().await);
+    let result = run(cli.command, &config, &db).await;
+    // Asked again, because the command may have created it.
+    log::outcome("command", Some(key), known().await.as_deref(), &result);
+    result
+}
+
+/// The worktree that a command names itself, before the database knows it.
+fn given_worktree(command: &Command, config: &Config) -> Option<String> {
+    match command {
+        Command::Session(SessionCmd::Attach { worktree, .. }) => Some(worktree.clone()),
+        Command::Worktree(WorktreeCmd::Add { key, path, .. }) => {
+            let default = || config.worktrees_dir().join(key);
+            let path = path.clone().unwrap_or_else(default);
+            Some(path.to_string_lossy().into_owned())
         }
-        Command::Status { watch } => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_status(&config, &db, watch).await
-        }
-        Command::Board => {
-            board::require_terminal()?;
-            let (config, db) = load(&cli.config).await?;
-            board::run(&config, &db).await
-        }
+        _ => None,
+    }
+}
+
+/// The issue that a command is about, if it is about one.
+fn issue_key(command: &Command) -> Option<&str> {
+    match command {
+        Command::Start { key, .. }
+        | Command::Refine { key }
+        | Command::Issue(IssueCmd::SetStatus { key, .. })
+        | Command::Session(SessionCmd::Spawn { key, .. } | SessionCmd::Attach { key, .. })
+        | Command::Worktree(WorktreeCmd::Add { key, .. })
+        | Command::Move { key, .. }
+        | Command::Override { key, .. } => Some(key),
+        Command::Focus { key } | Command::Release { key } => key.as_deref(),
+        _ => None,
+    }
+}
+
+async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
+    match command {
+        Command::Sync => cmd_sync(config, db).await,
+        Command::Status { watch } => cmd_status(config, db, watch).await,
+        Command::Board => board::run(config, db).await,
         Command::Start { key, agent } => {
-            let (config, db) = load(&cli.config).await?;
-            let message = workspace::start(&config, &db, &key, agent.as_deref()).await?;
+            let message = workspace::start(config, db, &key, agent.as_deref()).await?;
             println!("{message}");
             Ok(())
         }
-        Command::Refine { key } => {
-            let (config, db) = load(&cli.config).await?;
-            workspace::refine(&config, &db, &key).await
-        }
-        Command::Focus { key } => {
-            let (config, db) = load(&cli.config).await?;
-            match key {
-                Some(key) => workspace::focus_agent(&db, &key).await,
-                None => board::focus(&config).await,
-            }
-        }
+        Command::Refine { key } => workspace::refine(config, db, &key).await,
+        Command::Focus { key } => match key {
+            Some(key) => workspace::focus_agent(db, &key).await,
+            None => board::focus(config).await,
+        },
         Command::Release { key: Some(key) } => {
-            let (config, db) = load(&cli.config).await?;
-            println!("{}", workspace::release(&config, &db, &key).await?);
+            println!("{}", workspace::release(config, db, &key).await?);
             Ok(())
         }
         Command::Release { key: None } => {
-            let (config, db) = load(&cli.config).await?;
-            let outcome = workspace::release_delivered(&config, &db).await?;
+            let outcome = workspace::release_delivered(config, db).await?;
             for message in outcome.messages {
                 println!("{message}");
             }
@@ -91,21 +121,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Issue(IssueCmd::SetStatus { key, status }) => {
-            let (config, db) = load(&cli.config).await?;
-            sync::push_status(&db, &config, &key, &status).await?;
+            sync::push_status(db, config, &key, &status).await?;
             println!("Pushed {key} -> {status}");
             Ok(())
         }
-        Command::Session(cmd) => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_session(&config, &db, cmd).await
-        }
-        Command::Worktree(cmd) => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_worktree(&config, &db, cmd).await
-        }
+        Command::Session(cmd) => cmd_session(config, db, cmd).await,
+        Command::Worktree(cmd) => cmd_worktree(config, db, cmd).await,
         Command::Logs(LogsCmd::Tail { session_id, lines }) => {
-            let (_config, db) = load(&cli.config).await?;
             let rows = db.tail_logs(session_id, lines).await?;
             if rows.is_empty() {
                 println!("(no log lines for session {session_id})");
@@ -116,18 +138,9 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Cron(CronCmd::Run { once }) => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_cron_run(&config, &db, once).await
-        }
-        Command::Move { key, to } => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_move(&config, &db, &key, &to).await
-        }
-        Command::Override { key, reason } => {
-            let (config, db) = load(&cli.config).await?;
-            cmd_override(&config, &db, &key, &reason).await
-        }
+        Command::Cron(CronCmd::Run { once }) => cmd_cron_run(config, db, once).await,
+        Command::Move { key, to } => cmd_move(config, db, &key, &to).await,
+        Command::Override { key, reason } => cmd_override(config, db, &key, &reason).await,
     }
 }
 
@@ -153,7 +166,8 @@ fn spawn_log_printer(bus: &EventBus) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn report_outcome(o: &TransitionOutcome) {
+/// Say how a move ended. If a step blocked it, this ends the command.
+async fn report_outcome(db: &Db, o: &TransitionOutcome) {
     if o.completed {
         println!(
             "Moved {} : {} -> {}  (transition #{})",
@@ -166,6 +180,12 @@ fn report_outcome(o: &TransitionOutcome) {
             "  override with: clabby override {} --reason \"...\"",
             o.issue_key
         );
+        let failed = anyhow!("required step '{}' failed: {}", b.step_id, b.error);
+        let worktree = db.worktree_path(&o.issue_key).await;
+        let (key, worktree) = (Some(o.issue_key.as_str()), worktree.as_deref());
+        log::outcome::<()>("command", key, worktree, &Err(failed));
+        // Gate worked as designed, but signal "did not complete" to scripts.
+        std::process::exit(1);
     }
 }
 
@@ -177,11 +197,7 @@ async fn cmd_move(config: &Config, db: &Db, key: &str, to: &str) -> Result<()> {
     let _ = printer.await;
 
     let outcome = outcome?;
-    report_outcome(&outcome);
-    if !outcome.completed {
-        // Gate worked as designed, but signal "did not complete" to scripts.
-        std::process::exit(1);
-    }
+    report_outcome(db, &outcome).await;
     Ok(())
 }
 
@@ -194,24 +210,17 @@ async fn cmd_override(config: &Config, db: &Db, key: &str, reason: &str) -> Resu
 
     let outcome = outcome?;
     println!("Override recorded for {key} (reason logged to audit).");
-    report_outcome(&outcome);
-    if !outcome.completed {
-        std::process::exit(1);
-    }
+    report_outcome(db, &outcome).await;
     Ok(())
 }
 
-/// Load config (explicit path or discovered) and open the database.
-async fn load(cli_config: &Option<PathBuf>) -> Result<(Config, Db)> {
-    let config = match cli_config {
-        Some(p) => Config::load(p).with_context(|| format!("loading config {}", p.display()))?,
+/// Load config (explicit path or discovered).
+fn load_config(path: Option<&Path>) -> Result<Config> {
+    match path {
+        Some(p) => Config::load(p).with_context(|| format!("loading config {}", p.display())),
         None => Config::discover(std::env::current_dir()?)
-            .context("discovering clabby.toml (use --config to point at one)")?,
-    };
-    let db = Db::connect(config.db_file())
-        .await
-        .context("opening database")?;
-    Ok((config, db))
+            .context("discovering clabby.toml (use --config to point at one)"),
+    }
 }
 
 async fn cmd_sync(config: &Config, db: &Db) -> Result<()> {
@@ -396,22 +405,16 @@ async fn cmd_cron_run(config: &Config, db: &Db, once: bool) -> Result<()> {
 /// Dispatch a cron action by name and record the run. Adding new actions here is
 /// the only code change needed to extend the scheduler (§11).
 async fn run_cron_action(db: &Db, config: &Config, bus: &EventBus, action: &str) {
-    match action {
+    let result = match action {
         "sync" => match sync::sync(db, config, bus).await {
-            Ok(o) => {
-                let detail = format!("fetched {} diverged {}", o.fetched, o.diverged);
-                let _ = db.insert_cron_run("sync", true, Some(&detail)).await;
-            }
-            Err(e) => {
-                let _ = db
-                    .insert_cron_run("sync", false, Some(&e.to_string()))
-                    .await;
-            }
+            Ok(o) => Ok(format!("fetched {} diverged {}", o.fetched, o.diverged)),
+            Err(e) => Err(e.into()),
         },
-        other => {
-            let _ = db
-                .insert_cron_run(other, false, Some("unknown cron action"))
-                .await;
-        }
-    }
+        _ => Err(anyhow!("unknown cron action")),
+    };
+    log::outcome(&format!("cron action '{action}'"), None, None, &result);
+    log::no_crash();
+    let ok = result.is_ok();
+    let detail = result.unwrap_or_else(|e| e.to_string());
+    let _ = db.insert_cron_run(action, ok, Some(&detail)).await;
 }

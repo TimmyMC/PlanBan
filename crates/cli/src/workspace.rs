@@ -1,15 +1,17 @@
 //! Managed workspaces: joins the engine's start and release steps to Rex.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Cleanup, Prepared, Review};
 
+use crate::log;
 use crate::rex::{self, Activity, Pane};
 
 /// Labels the pane of a refining session, before the issue key. The open pane is the only
@@ -18,6 +20,22 @@ const REFINE: &str = "Refine ";
 
 /// Why a workspace is kept while its agent may still use it.
 pub const PANE_OPEN: &str = "its agent pane is still open";
+
+/// Do `work` and log its failure, with the worktree of the issue it is about.
+pub async fn logged<T>(
+    db: &Db,
+    check: &str,
+    issue: Option<&str>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let result = work.await;
+    let worktree = match (&result, issue) {
+        (Err(_), Some(key)) => db.worktree_path(key).await,
+        _ => None,
+    };
+    log::outcome(check, issue, worktree.as_deref(), &result);
+    result
+}
 
 fn pane(run: &Run) -> Result<Option<Pane>> {
     let saved = run.terminal.as_deref().map(serde_json::from_str);
@@ -105,7 +123,11 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<HashMap<Str
     };
     let mut reads = tokio::task::JoinSet::new();
     for (key, pane) in rex::labelled(&here.session, REFINE).await? {
-        reads.spawn(async move { (key, rex::activity(&pane).await) });
+        reads.spawn(async move {
+            let activity = rex::activity(&pane).await;
+            log::outcome("refining check", Some(&key), None, &activity);
+            (key, activity.unwrap_or(Activity::Unknown))
+        });
     }
     let mut refining: HashMap<_, _> = reads.join_all().await.into_iter().collect();
     refining.retain(|_, activity| *activity != Activity::Disconnected); // closed just now
@@ -128,16 +150,24 @@ pub async fn next(
 pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
     let mut reads = tokio::task::JoinSet::new();
     for run in db.open_runs().await? {
-        let pane = pane(&run).ok().flatten();
         reads.spawn(async move {
-            let activity = match pane {
-                Some(pane) => rex::activity(&pane).await,
-                None => Activity::Unknown,
-            };
+            let activity = agent_activity(&run, pane(&run)).await;
             (run.issue_key, activity)
         });
     }
     Ok(reads.join_all().await.into_iter().collect())
+}
+
+/// What the agent in the run's `pane` is doing. A failure to find out is logged.
+async fn agent_activity(run: &Run, pane: Result<Option<Pane>>) -> Activity {
+    let activity = match pane {
+        Ok(Some(pane)) => rex::activity(&pane).await,
+        Ok(None) => Ok(Activity::Unknown),
+        Err(e) => Err(e),
+    };
+    let (key, worktree) = (&run.issue_key, &run.worktree_path);
+    log::outcome("agent check", Some(key), Some(worktree), &activity);
+    activity.unwrap_or(Activity::Unknown)
 }
 
 /// How far the review of every open run has come, by issue key. Runs without a review
@@ -150,7 +180,9 @@ pub async fn reviews(config: &Config, db: &Db) -> Result<HashMap<String, Review>
     for run in db.open_runs().await? {
         let config = config.clone();
         reads.spawn(async move {
-            let review = start::review(&config, &run).await;
+            let review = start::review(&config, &run).await.map_err(Into::into);
+            let (key, worktree) = (&run.issue_key, &run.worktree_path);
+            log::outcome("review check", Some(key), Some(worktree), &review);
             let review = review.unwrap_or_else(|_| Some(unknown_review()));
             Some((run.issue_key, review?))
         });
@@ -200,12 +232,12 @@ async fn finish(config: &Config, db: &Db, key: &str) -> Result<String> {
         let run = db.open_run(key).await?;
         let run = run.context("it has no workspace to release")?;
         if let Some(pane) = open_pane(&run).await? {
-            if rex::activity(&pane).await != Activity::TurnFinished {
+            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(PANE_OPEN);
             }
             start::check_removable(config, &run).await?;
             // The checks can take seconds, enough for the operator to reply.
-            if rex::activity(&pane).await != Activity::TurnFinished {
+            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(PANE_OPEN);
             }
             rex::close(&pane).await?;
@@ -236,6 +268,9 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
             continue;
         }
         let key = &run.issue_key;
+        let log = |check: &str, result: &Result<()>| {
+            log::outcome(check, Some(key), Some(&run.worktree_path), result);
+        };
         let noted = async {
             if open_pane(&run).await?.is_none() {
                 start::disconnected(db, &run).await?;
@@ -243,24 +278,38 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
             anyhow::Ok(())
         };
         let noted = noted.await;
+        log("pane check", &noted);
         let blocked = match start::cleanup(config, &run).await {
             Ok(Cleanup::NotYet) => {
+                log("cleanup", &Ok(()));
                 let failed = noted.err().map(|e| format!("{key}: {e:#}"));
                 outcome.messages.extend(failed);
                 continue;
             }
             Ok(Cleanup::Due) => match finish(config, db, key).await {
                 Ok(message) => {
+                    log("cleanup", &Ok(()));
                     outcome.messages.push(message);
                     continue;
                 }
-                Err(e) => format!("{e:#}"),
+                Err(e) => {
+                    let reason = format!("{e:#}");
+                    // Waiting for the agent is no failure.
+                    let waits = reason == PANE_OPEN;
+                    log("cleanup", &if waits { Ok(()) } else { Err(e) });
+                    reason
+                }
             },
-            Ok(Cleanup::Missing) => format!(
-                "its folder is missing, but git still lists it; `clabby release {key}` closes it"
-            ),
+            Ok(Cleanup::Missing) => {
+                let reason = format!(
+                    "its folder is missing, but git still lists it; `clabby release {key}` closes it"
+                );
+                log("cleanup", &Err(anyhow!(reason.clone())));
+                reason
+            }
             Err(e) => {
                 outcome.messages.push(format!("{key}: {e:#}"));
+                log("cleanup", &Err(e.into()));
                 continue;
             }
         };
