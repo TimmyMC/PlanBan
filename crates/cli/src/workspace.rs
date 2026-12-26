@@ -151,15 +151,16 @@ pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
     let mut reads = tokio::task::JoinSet::new();
     for run in db.open_runs().await? {
         reads.spawn(async move {
-            let activity = agent_activity(&run).await;
+            let activity = agent_activity(&run, pane(&run)).await;
             (run.issue_key, activity)
         });
     }
     Ok(reads.join_all().await.into_iter().collect())
 }
 
-async fn agent_activity(run: &Run) -> Activity {
-    let activity = match pane(run) {
+/// What the agent in the run's `pane` is doing. A failure to find out is logged.
+async fn agent_activity(run: &Run, pane: Result<Option<Pane>>) -> Activity {
+    let activity = match pane {
         Ok(Some(pane)) => rex::activity(&pane).await,
         Ok(None) => Ok(Activity::Unknown),
         Err(e) => Err(e),
@@ -231,12 +232,12 @@ async fn finish(config: &Config, db: &Db, key: &str) -> Result<String> {
         let run = db.open_run(key).await?;
         let run = run.context("it has no workspace to release")?;
         if let Some(pane) = open_pane(&run).await? {
-            if agent_activity(&run).await != Activity::TurnFinished {
+            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(PANE_OPEN);
             }
             start::check_removable(config, &run).await?;
             // The checks can take seconds, enough for the operator to reply.
-            if agent_activity(&run).await != Activity::TurnFinished {
+            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(PANE_OPEN);
             }
             rex::close(&pane).await?;

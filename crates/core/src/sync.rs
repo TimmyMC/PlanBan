@@ -50,24 +50,23 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
 
     let mut outcome = SyncOutcome::default();
     let mut errors = Vec::new();
-    let mut unnamed = false;
     for (index, record) in items.iter().enumerate() {
+        let item = index + 1;
         let parsed = match parse_item(record, map) {
             Ok(parsed) => parsed,
             Err(reason) => {
-                let item = index + 1;
                 let issue = jsonpath::get_str(record, &map.key).filter(|key| !key.is_empty());
                 let worktree = match &issue {
                     Some(key) => db.worktree_path(key).await,
                     None => None,
                 };
-                unnamed |= issue.is_none();
                 tracing::warn!(item, issue, worktree, "skipping tracker item: {reason}");
                 errors.push(format!("item {item}: {reason}"));
                 continue;
             }
         };
         tracing::debug!(recovered = true, issue = parsed.key);
+        tracing::debug!(recovered = true, item); // it may have had no key before
         let existing = db.get_issue(&parsed.key).await?;
         let issue = reconcile(existing, parsed);
 
@@ -84,9 +83,6 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
         outcome.fetched += 1;
     }
 
-    if !unnamed {
-        tracing::debug!(recovered = true);
-    }
     outcome.skipped = errors.len();
     let detail = (!errors.is_empty()).then(|| errors.join("\n"));
     db.insert_sync_log(

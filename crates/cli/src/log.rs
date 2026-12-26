@@ -40,7 +40,7 @@ pub struct Log {
     context: Entry,
     /// Whether the command does the same checks again and again.
     repeats: bool,
-    /// The last failure of each check, by the event's target, check and issue.
+    /// The last failure of each check, by [`id`].
     failing: Mutex<HashMap<[String; 3], Value>>,
     /// The issue that the command is about and its worktree, for a crash.
     subject: OnceLock<Entry>,
@@ -75,7 +75,7 @@ pub fn install(config: &Config, command: &Command) -> &'static Log {
             // Unlike `eprintln!`, this can't crash again when stderr is closed.
             let _ = writeln!(
                 io::stderr(),
-                "Clabby crashed; see the last line of {}",
+                "Clabby crashed; the details are in {}",
                 log.path.display()
             );
         } else {
@@ -192,27 +192,30 @@ impl Log {
     }
 }
 
+/// What tells failures apart: the event's target, its check, and the issue or else the
+/// tracker item that it is about.
 fn id(target: &str, entry: &Entry) -> [String; 3] {
-    let text = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
-    [target, text("check"), text("issue")].map(str::to_owned)
+    let text = |name: &str| entry.get(name).and_then(Value::as_str);
+    let about = text("issue").or_else(|| text("item"));
+    [Some(target), text("check"), about].map(|part| part.unwrap_or_default().to_owned())
 }
 
 impl<S: Subscriber> Layer<S> for &'static Log {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let meta = event.metadata();
         let severity = match *meta.level() {
-            Level::ERROR => "error",
-            Level::WARN => "warning",
+            Level::ERROR => Some("error"),
+            Level::WARN => Some("warning"),
             _ if meta.fields().field("recovered").is_none() => return,
-            _ => "",
+            _ => None, // it works again
         };
         let mut fields = Fields::default();
         event.record(&mut fields);
-        if severity.is_empty() {
+        if let Some(severity) = severity {
+            self.write(severity, meta.target(), fields.0);
+        } else {
             let mut failing = self.failing.lock().unwrap_or_else(PoisonError::into_inner);
             failing.remove(&id(meta.target(), &fields.0));
-        } else {
-            self.write(severity, meta.target(), fields.0);
         }
     }
 }
@@ -328,14 +331,22 @@ pub(crate) mod tests {
         let mut one_fixed = bad.clone();
         one_fixed[1] = good[1].clone();
 
+        let mut unnamed = bad.clone();
+        for item in unnamed.as_array_mut().unwrap() {
+            item["key"] = Value::Null;
+        }
+
         let bus = clabby_core::events::EventBus::new();
         let mut counts = vec![];
-        for items in [&bad, &moved, &one_fixed, &bad, &good, &bad] {
+        let syncs = [
+            &bad, &moved, &one_fixed, &bad, &good, &bad, &unnamed, &unnamed,
+        ];
+        for items in syncs {
             fs::write(&file, items.to_string()).unwrap();
             clabby_core::sync::sync(&db, &config, &bus).await.unwrap();
             counts.push(entries(&config).len());
         }
-        assert_eq!(counts, [2, 2, 2, 3, 3, 5]);
+        assert_eq!(counts, [2, 2, 2, 3, 3, 5, 7, 7]);
         assert_eq!(entries(&config)[0]["issue"], "PROJ-31");
         assert_eq!(entries(&config)[1].get("issue"), None);
     }
