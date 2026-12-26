@@ -1,5 +1,7 @@
 // A stand-in for the Rex CLI. State lives in rex.json beside this script:
 // { blocks: [{ block_id, window_id, label, cwd, argv, split, beside, records }], focused, fail }
+// `clients` replaces the one connected device, and `owner` is the device last used on the board.
+// `refuse` is the error a device answers a client action with, and `silent` leaves it unanswered.
 // `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
 // Every call is appended to rex-calls.log. Only `run`, `focus` and `block close` change the state.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +20,13 @@ const stop = (code, message) => {
 appendFileSync(new URL("rex-calls.log", import.meta.url), `${args.join(" ")}\n`);
 if (state.fail === "hang") await new Promise((resolve) => setTimeout(resolve, 60_000));
 if (state.fail === "all") stop(1, "server unavailable");
-if (args[0] === "whoami") {
+if (args[0] === "-C") {
+  if (state.silent) await new Promise((resolve) => setTimeout(resolve, 60_000));
+  if (state.refuse) stop(1, state.refuse);
+} else if (args[0] === "client" && args[1] === "ls") {
+  const phone = { client_id: "client:phone", info: { kind: "app" }, connection_state: "connected" };
+  print({ clients: state.clients ?? [{ ...phone, session_ids: ["session:1"] }] });
+} else if (args[0] === "whoami") {
   print({ session_id: "session:1", block_id: process.env.REX_BLOCK });
 } else if (args[0] === "run") {
   if (state.fail === "before-run") stop(1, "launch refused");
@@ -30,7 +38,8 @@ if (args[0] === "whoami") {
   if (state.fail === "after-run") stop(1, "connection lost");
   print({ window_id: "window:1", block_ids: [block_id] });
 } else if (args[0] === "block" && args[1] === "ls") {
-  print({ blocks: [{ block_id: "block:board", window_id: "window:1" }, ...state.blocks] });
+  const { owner = "client:phone" } = state;
+  print({ blocks: [{ block_id: "block:board", window_id: "window:1", owner }, ...state.blocks] });
 } else if (args[0] === "block" && args[1] === "call" && args.includes("program_status")) {
   const block = state.blocks.find((b) => b.block_id === option("-b"));
   if (!block) stop(3, "not found");

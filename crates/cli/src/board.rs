@@ -223,7 +223,10 @@ where
                     }
                     Action::Focus(key) => {
                         focusing = Some(Box::pin(async move {
-                            workspace::focus_agent(db, &key).await
+                            let device = rex::device().await?;
+                            let pane = workspace::agent_pane(db, &key).await?;
+                            let shown = rex::show(&pane, &device).await;
+                            shown.with_context(|| format!("cannot go to {key}"))
                         }));
                     }
                     // Dropping one that is about to open a pane could open a second one.
@@ -233,7 +236,11 @@ where
                     Action::Refine(key) => {
                         board.notice = Some(format!("opening {key} to refine it…"));
                         focusing = Some(Box::pin(async move {
-                            workspace::refine(config, db, &key).await
+                            // Opening a pane takes a while; the tap says which device to use.
+                            let device = rex::device().await;
+                            let pane = workspace::refine(config, db, &key).await?;
+                            let shown = rex::show(&pane, &device?).await;
+                            shown.with_context(|| format!("cannot go to {key}"))
                         }));
                     }
                     Action::Open(url) => {
@@ -1744,6 +1751,7 @@ launch = { one = ["one"] }
         tmp.copy_from("tests/fixtures", &["*"]).unwrap();
         let fake = tmp.path().join("fake-rex.mjs");
         std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        std::env::set_var("REX_BLOCK", "block:board");
         let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
         refresh(&config, &db).await.unwrap();
@@ -1761,7 +1769,7 @@ launch = { one = ["one"] }
             let blocks: Vec<Value> = panes
                 .iter()
                 .map(|(key, records)| {
-                    json!({"block_id": format!("block:{key}"), "records": records})
+                    json!({"block_id": format!("block:{key}"), "window_id": "window:1", "records": records})
                 })
                 .collect();
             let next = tmp.path().join("rex.next");
@@ -1845,11 +1853,155 @@ launch = { one = ["one"] }
         let calls = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
         for call in calls.lines() {
             let reads = call.starts_with("whoami") || call.contains(" program_status ");
-            assert!(reads || call.starts_with("focus "), "unexpected: {call}");
+            let jump = [
+                "block ls ",
+                "client ls ",
+                "focus ",
+                "-C client:phone do session.select ",
+            ];
+            let jump = jump.iter().any(|allowed| call.starts_with(allowed));
+            assert!(reads || jump, "unexpected: {call}");
         }
         let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
         assert_eq!(after, tracker, "reading states never changes the tracker");
         assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+    }
+
+    /// The real loop: going to an agent switches the device in use, and no other.
+    #[tokio::test]
+    async fn going_to_an_agent_shows_it_on_the_device_in_use() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        std::env::set_var("REX_BLOCK", "block:board");
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("\n[refine]\nfrom = [\"none\"]\ncwd = \".\"\nlaunch = [\"one\"]\n");
+        std::fs::write(&file, text).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        let mut run = db.insert_run("PROJ-31", "one", "b", "wt").await.unwrap();
+        run.state = RunState::Active;
+        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+        db.update_run(&run).await.unwrap();
+
+        let agent = json!({"block_id": "block:1", "window_id": "window:2",
+            "records": [{"state": "blocked"}]});
+        let refining = json!({"block_id": "block:2", "window_id": "window:3",
+            "label": "Refine PROJ-12"});
+        let app = |id: &str, session: &str| {
+            json!({"client_id": id, "info": {"kind": "app"}, "session_ids": [session],
+                "connection_state": "connected"})
+        };
+        let both = json!([
+            app("client:laptop", "session:1"),
+            app("client:phone", "session:1")
+        ]);
+        let rex = |change: Value| {
+            let mut state = json!({"blocks": [agent, refining], "clients": both});
+            let change = change.as_object().unwrap().clone();
+            state.as_object_mut().unwrap().extend(change);
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, state.to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let calls = |start: &str| -> Vec<String> {
+            let log = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
+            let calls = log.lines().filter(|call| call.starts_with(start));
+            calls.map(str::to_owned).collect()
+        };
+        rex(json!({}));
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c: char| {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            tx.send(Event::Key(key)).unwrap();
+        };
+        let select = |client: &str, window: &str| {
+            format!("-C {client} do session.select session_id=session:1 window_id={window}")
+        };
+        let script = async {
+            screen.shows(20, &["! PROJ-31", "refining"]).await;
+            send('a');
+            screen.shows(5, &["> ! PROJ-31"]).await;
+            let mut sent = Vec::new();
+            for client in ["client:phone", "client:laptop"] {
+                rex(json!({"owner": client}));
+                send('g');
+                sent.push(select(client, "window:2"));
+                while calls("-C") != sent {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+            assert_eq!(calls("focus").len(), 2);
+
+            let away = json!([
+                app("client:laptop", "session:1"),
+                app("client:phone", "session:2")
+            ]);
+            let gone = json!([app("client:laptop", "session:1")]);
+            let mut offline = both.clone();
+            offline[1]["connection_state"] = json!("disconnected");
+            let mut cli = both.clone();
+            cli[1]["info"]["kind"] = json!("cli");
+            let not_connected = "is not connected to its Rex session";
+            for (change, why) in [
+                (json!({"owner": null}), "does not say which device"),
+                (json!({"clients": away}), not_connected),
+                (json!({"blocks": [refining]}), "no longer open"),
+                (json!({"clients": gone}), not_connected),
+                (
+                    json!({"blocks": [{"block_id": "block:1"}, refining]}),
+                    "in no Rex window",
+                ),
+                (json!({"clients": offline}), not_connected),
+                (json!({"owner": null}), "does not say which device"),
+                (json!({"clients": cli}), not_connected),
+            ] {
+                rex(change);
+                send('g');
+                screen.shows(10, &[why]).await;
+            }
+            assert_eq!(calls("-C"), sent, "no device gets a command");
+            assert_eq!(calls("focus").len(), 2, "nor does the focus move");
+
+            rex(json!({"refuse": "Error: Turn on Remote Control in its Settings."}));
+            send('g');
+            sent.push(select("client:phone", "window:2"));
+            screen.shows(10, &["PROJ-31: Turn on Remote Control"]).await;
+            rex(json!({"silent": true}));
+            send('g');
+            sent.push(select("client:phone", "window:2"));
+            screen
+                .shows(10, &["did not answer; swipe to the pane"])
+                .await;
+            assert_eq!(calls("-C"), sent, "each press sends one command");
+
+            // A refining session is reached the same way.
+            rex(json!({}));
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Left))).unwrap();
+            screen.shows(5, &["> PROJ-12"]).await;
+            send('g');
+            sent.push(select("client:phone", "window:3"));
+            while calls("-C") != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(90), both)
+            .await
+            .expect("every outcome should be reached")
+            .unwrap();
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.
