@@ -559,12 +559,47 @@ fn a_disconnected_agent_is_reopened_with_two_presses() {
     // The issue keeps its own agent, whatever `t` chose.
     assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Reopen codex"));
     assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
-    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Tap to confirm"));
+    let s = screen(&b, CLOSED.0, CLOSED.1);
+    assert!(s.contains("Tap to confirm") && s.contains("press again to reopen W-1"));
     let start = Action::Start("W-1".to_owned());
     assert_eq!(press(&mut b, KeyCode::Enter), start);
 
     b.starter = None;
     assert!(!screen(&b, CLOSED.0, CLOSED.1).contains("Reopen"));
+}
+
+#[test]
+fn a_disconnected_agent_is_only_offered_while_its_issue_is_claimed() {
+    let mut b = phone();
+    let gone = ["W-1", "R-1", "L-1"].map(|key| (key.to_owned(), Activity::Disconnected));
+    b.set_agents(Ok(gone.into()));
+    let mut offers = |key| {
+        select(&mut b, key);
+        b.buttons().iter().any(|(_, b)| *b == Button::Start)
+    };
+    assert_eq!(["W-1", "R-1", "L-1"].map(&mut offers), [true, false, false]);
+}
+
+#[test]
+fn an_open_agent_is_not_started_again() {
+    for narrow in [true, false] {
+        let mut b = phone();
+        b.set_narrow(narrow);
+        select(&mut b, "W-1");
+        for open in [Activity::Working, Activity::Idle, Activity::Unknown] {
+            b.notice = None;
+            b.set_agents(Ok([("W-1".to_owned(), open)].into()));
+            assert_eq!(press(&mut b, KeyCode::Char('s')), Action::None);
+            let s = screen(&b, 57, 30);
+            assert!(s.contains("W-1 is already running codex"), "{s}");
+            assert!(b.armed.is_none());
+        }
+        // Rex could not be read, so only a start can find out.
+        b.set_agents(Err(anyhow::anyhow!("no answer")));
+        press(&mut b, KeyCode::Char('s'));
+        let notice = b.notice.unwrap_or_default();
+        assert_eq!(notice.contains("press again"), narrow, "{notice}");
+    }
 }
 
 #[test]

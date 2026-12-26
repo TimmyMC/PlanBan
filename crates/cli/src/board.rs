@@ -230,7 +230,8 @@ where
                         }
                     }
                     Action::Start(key) if job.is_none() => {
-                        board.notice = Some(format!("starting {key}…"));
+                        let doing = if board.reopens(&key) { "reopening" } else { "starting" };
+                        board.notice = Some(format!("{doing} {key}…"));
                         let agent = board.starter.clone();
                         job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
                     }
@@ -297,7 +298,7 @@ where
                 let here = saved.pane.clone();
                 polling = Some(Box::pin(async move {
                     let refining = workspace::refining(config, here);
-                    tokio::join!(workspace::activities(db), refining).into()
+                    tokio::join!(workspace::activities(config, db), refining).into()
                 }));
             }
             _ = syncs.tick(), if job.is_none() => {
@@ -410,7 +411,7 @@ async fn start_job(
 ) -> Done {
     let start = workspace::start(config, db, &key, agent.as_deref());
     let result = workspace::logged(db, "start", Some(&key), start).await;
-    let message = result.unwrap_or_else(|e| format!("{key} was not started: {e:#}"));
+    let message = result.unwrap_or_else(|e| format!("{e:#}"));
     Done::Start(message, current_rows(db, synced_from).await)
 }
 
@@ -626,6 +627,22 @@ impl Board {
         }
     }
 
+    /// Whether a start of this issue would reopen its agent.
+    fn reopens(&self, key: &str) -> bool {
+        self.agents.get(key) == Some(&Activity::Disconnected)
+    }
+
+    /// Whether the issue's agent pane is open, so there is nothing to start. Says so.
+    fn already_running(&mut self, key: &str) -> bool {
+        let closed = [Activity::Disconnected, Activity::Unchecked];
+        let open = self.agents.get(key).is_some_and(|a| !closed.contains(a));
+        if open {
+            let name = self.selected_row().map_or("agent", agent_name);
+            self.notice = Some(format!("{key} is already running {name}"));
+        }
+        open
+    }
+
     fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
         update(&mut self.agents, agents);
     }
@@ -756,10 +773,10 @@ impl Board {
                     ));
                     return Action::None;
                 }
-                return if c == 's' {
-                    Action::Start(key)
-                } else {
-                    Action::Focus(key)
+                return match c {
+                    's' if self.already_running(&key) => Action::None,
+                    's' => Action::Start(key),
+                    _ => Action::Focus(key),
                 };
             }
             KeyCode::Esc => self.details = None,
@@ -973,8 +990,7 @@ impl Board {
     }
 
     fn agent_state(&self, row: &OverviewRow) -> String {
-        let name = row.sessions.last().and_then(|s| s.agent.as_deref());
-        let name = name.unwrap_or("agent");
+        let name = agent_name(row);
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
             None if self.refining.contains_key(&row.issue.key) => {
@@ -1045,12 +1061,17 @@ impl Board {
     }
 }
 
+fn agent_name(row: &OverviewRow) -> &str {
+    let name = row.sessions.last().and_then(|s| s.agent.as_deref());
+    name.unwrap_or("agent")
+}
+
 /// Take over new live states. When they cannot be read, an old one must not pass for
 /// a current one.
 fn update(states: &mut Activities, new: Result<Activities>) {
     match new {
         Ok(new) => *states = new,
-        Err(_) => states.values_mut().for_each(|a| *a = Activity::Unknown),
+        Err(_) => states.values_mut().for_each(|a| *a = Activity::Unchecked),
     }
 }
 
@@ -1093,6 +1114,7 @@ mod tests {
     use super::*;
     use assert_fs::prelude::*;
     use clabby_core::model::{Issue, RunState, Session, SessionKind};
+    use clabby_core::start;
     use ratatui::backend::{ClearType, TestBackend, WindowSize};
     use ratatui::buffer::Cell;
     use ratatui::layout::{Position, Size};
@@ -2125,6 +2147,85 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
         db.insert_run("PROJ-44", "one", "b2", "w2").await.unwrap();
         next("console.log('PROJ-12')");
         assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+    }
+
+    /// The real loop: a launch that fails can be tried again, and says so.
+    #[tokio::test]
+    async fn a_failed_launch_is_disconnected_and_can_be_reopened() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        std::env::set_var("REX_BLOCK", "block:board");
+        let rex = |state: Value| {
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, state.to_string()).unwrap();
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        rex(json!({"blocks": [], "fail": "before-run"}));
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+[start]
+from = "To Do"
+claim = "In Progress"
+check = "exit 0"
+base = "HEAD"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        let mut run = db.insert_run("PROJ-12", "one", "b", "gone").await.unwrap();
+
+        // The claim failed, so there is no agent yet.
+        let activity = async || workspace::activities(&config, &db).await.unwrap();
+        assert!(activity().await.is_empty());
+        let intent = json!({"session": "session:1", "block": null}).to_string();
+        start::launching(&db, &mut run, intent).await.unwrap();
+        let only = |activity| HashMap::from([("PROJ-12".to_owned(), activity)]);
+        let lock = start::lock(&config).unwrap();
+        assert_eq!(activity().await, only(Activity::Unchecked), "under way");
+        drop(lock);
+        assert_eq!(activity().await, only(Activity::Disconnected));
+        // It opened after all, but was not recorded.
+        let label = run.label();
+        rex(json!({"blocks": [{"block_id": "block:1", "label": label}]}));
+        assert_eq!(activity().await, only(Activity::Unchecked));
+        rex(json!({"blocks": []}));
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c| {
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))))
+                .unwrap();
+        };
+        let script = async {
+            screen.shows(20, &["> PROJ-12", "agent disconnected"]).await;
+            while screen.0.lock().unwrap().to_string().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            send('s');
+            screen
+                .shows(20, &["PROJ-12 was not reopened: the workspace"])
+                .await;
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("every state should reach the screen")
+            .unwrap();
     }
 
     /// The real loop: what the board showed for a moment can still be explained later.

@@ -18,7 +18,7 @@ mod chips;
 use chips::Chips;
 pub(super) use chips::{remove_picture, Picture};
 
-use super::{dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
+use super::{agent_name, dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
 use crate::render::git_cell;
 
 /// Narrower screens get this layout. A phone in portrait is 57 columns.
@@ -112,8 +112,8 @@ impl Board {
         };
         let mut buttons = vec![];
         let key = &row.issue.key;
-        let started = row.sessions.last().and_then(|s| s.agent.as_deref());
-        let started = started.unwrap_or("agent");
+        let started = agent_name(row);
+        let status = Some(&row.issue.local_status);
         let or_confirm = |label: String| {
             if self.armed.as_ref() == Some(key) {
                 "Tap to confirm".to_owned()
@@ -122,13 +122,14 @@ impl Board {
             }
         };
         match (self.agents.get(key), &self.starter) {
-            (Some(Activity::Disconnected), None) => {}
-            (Some(Activity::Disconnected), Some(_)) => {
-                let label = or_confirm(format!("Reopen {started}"));
-                buttons.push((label, Button::Start));
+            (Some(Activity::Disconnected), starter) => {
+                if starter.is_some() && self.first.first() == status {
+                    let label = or_confirm(format!("Reopen {started}"));
+                    buttons.push((label, Button::Start));
+                }
             }
             (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
-            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
+            (None, Some(agent)) if self.first.get(1) == status => {
                 buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
                 if let Some(other) = self.next_starter().filter(|other| *other != agent) {
                     buttons.push((format!("Use {other}"), Button::SwitchAgent));
@@ -157,10 +158,16 @@ impl Board {
             Button::Go => Action::Focus(key),
             // One tap: it claims nothing, and closing its pane undoes it.
             Button::Refine => Action::Refine(key),
+            Button::Start if self.already_running(&key) => Action::None,
             Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
             Button::Start => {
                 // One stray tap must not start an agent.
-                self.notice = Some(format!("press again to start {key}"));
+                let what = if self.reopens(&key) {
+                    "reopen"
+                } else {
+                    "start"
+                };
+                self.notice = Some(format!("press again to {what} {key}"));
                 self.armed = Some(key);
                 Action::None
             }
