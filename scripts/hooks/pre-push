@@ -3,6 +3,9 @@
 #   git config core.hooksPath scripts/hooks   (run ./scripts/install-hooks.sh)
 # Runs the same checks as CI so a red push never reaches the remote (Article 12).
 set -e
+# In a linked worktree git sets GIT_DIR for hooks. The tests would inherit it and
+# run `git init` and `git config` on the shared repository, not their temporary one.
+unset $(git rev-parse --local-env-vars)
 echo "pre-push: running local CI..."
 if command -v lychee >/dev/null 2>&1; then
   lychee .
