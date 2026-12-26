@@ -5,9 +5,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const FIELDS = "number,state,isCrossRepository,mergeable,reviewDecision,statusCheckRollup,baseRefName,headRefOid";
+const FIELDS = "number,state,isCrossRepository,mergeable,reviewDecision,reviews,statusCheckRollup,baseRefName,headRefOid";
 // GitHub's own colors for each state of a pull request.
 const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
+// The owner clears this check by approving the pull request.
+const GATE = "Gate integrity";
+// This check only repeats the result of the others.
+const SUMMARY = "CI complete";
 const PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 
 const [branch, flag, file] = process.argv.slice(2);
@@ -48,8 +52,20 @@ function latestChecks(pull) {
   return [...latest.values()].map((check) => {
     const done = check.context ? !["PENDING", "EXPECTED"].includes(check.state) : check.status === "COMPLETED";
     const passed = PASSED.includes(check.context ? check.state : check.conclusion);
-    return { name: check.name ?? check.context, running: !done, failed: done && !passed };
+    return { name: check.name ?? check.context, running: !done, failed: done && !passed, startedAt: check.startedAt };
   });
+}
+
+// When the owner approved the current commit, or nothing if that is not their latest decision.
+function ownerApproval(pull) {
+  const decisions = (pull.reviews ?? []).filter(
+    (review) =>
+      review.authorAssociation === "OWNER" &&
+      review.commit?.oid === pull.headRefOid &&
+      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
+  );
+  const last = decisions.at(-1);
+  return last?.state === "APPROVED" ? last.submittedAt : undefined;
 }
 
 function progress(pull) {
@@ -62,8 +78,15 @@ function progress(pull) {
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
   if (pull.mergeable === "CONFLICTING") return ["has conflicts", true];
   const checks = latestChecks(pull);
-  const failed = checks.filter((check) => check.failed).map((check) => check.name);
-  if (failed.length) return [`failed: ${failed.join(", ")}`, true];
+  const unsettled = checks.filter((check) => check.name !== SUMMARY && (check.failed || check.running));
+  const failed = checks.filter((check) => check.failed && (check.name !== SUMMARY || !unsettled.length));
+  if (failed.length === 1 && failed[0].name === GATE) {
+    const approved = ownerApproval(pull);
+    if (!approved) return ["needs your approval", true];
+    // GitHub reruns the gate by itself, but only once the other checks are done.
+    if (approved > failed[0].startedAt) return ["checks running", false];
+  }
+  if (failed.length) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true];
   if (checks.some((check) => check.running)) return ["checks running", false];
   // GitHub's own decision: a review job can pass without giving a verdict.
   if (pull.reviewDecision !== "APPROVED") return ["waiting for review", false];
