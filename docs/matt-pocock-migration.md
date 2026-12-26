@@ -85,8 +85,7 @@ fixtures before and after each change. Inspect commands and hooks as text.
 - [ ] Review [domain guidance](agents/domain.md) and check the
   [role mapping](agents/triage-labels.md) against `.github/labels.yml`.
   Leave human authorization separate from triage.
-- [ ] Trial `retro` as input to `self-improve`. Review recommendations manually.
-  Keep `implement-spec` out of the execution path. Don't replace either local
+- [ ] Keep `implement-spec` out of the execution path. Don't replace either local
   implementer or register new background jobs.
 
 ## CI and rollback
