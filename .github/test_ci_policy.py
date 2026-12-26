@@ -88,11 +88,20 @@ class Reviewer(unittest.TestCase):
     def test_wait_for_ci_and_codeql_on_the_selected_head(self):
         ci = dict(name="CI complete", workflowName="CI complete", conclusion="SUCCESS", status="COMPLETED")
         scan = dict(ci, name="Analyze (rust)", workflowName="CodeQL")
-        pr = dict(headRefOid="abc", statusCheckRollup=[ci, scan])
+        pr = dict(self.PR, statusCheckRollup=[ci, scan])
         self.assertTrue(review_ready(pr, "abc"))
         self.assertFalse(review_ready(pr, "old"))
         for checks in ([], [ci], [scan], [ci, dict(scan, status="IN_PROGRESS")],
                        [ci, dict(scan, conclusion="FAILURE")], [dict(ci, conclusion="SKIPPED"), scan]):
+            self.assertFalse(review_ready(dict(pr, statusCheckRollup=checks), "abc"))
+
+    def test_dependabot_does_not_wait_for_a_scan_that_never_runs(self):
+        ci, scan = self.GREEN
+        pr = dict(self.PR, author={"login": "app/dependabot"})
+        self.assertEqual(next_unreviewed([dict(pr, statusCheckRollup=[ci])]), 5)
+        # A scan that does run, after someone else pushes, still counts.
+        for checks in ([], [scan], [dict(ci, conclusion="FAILURE")], [ci, dict(scan, status="IN_PROGRESS")],
+                       [ci, dict(scan, conclusion="FAILURE")]):
             self.assertFalse(review_ready(dict(pr, statusCheckRollup=checks), "abc"))
 
     def test_only_advisory_review_can_run_while_waiting_for_owner(self):

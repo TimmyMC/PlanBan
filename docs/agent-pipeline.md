@@ -69,7 +69,8 @@ On resumption, re-read GitHub and local state before repeating an operation.
 Claude reviews every ready PR from a branch in this repository, without a label. Only
 collaborators and Dependabot can push one. A PR from a fork needs `agent-review`.
 
-Claude waits for passing CI and CodeQL on the selected commit. When only
+Claude waits for passing CI and CodeQL on the selected commit. CodeQL doesn't scan what
+Dependabot pushes, so there Claude waits only for CI. When only
 the owner gate is red, Claude can still give advisory feedback. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. For protected paths, the App can
