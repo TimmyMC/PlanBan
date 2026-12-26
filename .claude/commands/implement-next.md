@@ -96,3 +96,5 @@ status:deferred` (use `status:needs-decision` instead if it's genuinely blocked 
 and comment what happened. The reconciler re-promotes `status:deferred → status:ready` via
 `GITHUB_TOKEN`. **Never apply `status:ready` yourself** — only an owner promotes to ready
 (the `ready-author-guard` would revoke a bot-applied one anyway).
+
+Finish with [execution steps 7 and 8](../../docs/agent-pipeline.md#execution) to check the run and clean up.
