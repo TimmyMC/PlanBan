@@ -175,7 +175,11 @@ pub async fn cell_size(pane: &Pane) -> Result<(u16, u16)> {
 
 /// Open a web page on the device that shows this pane.
 pub async fn open(url: &str) -> Result<()> {
-    let out = rex(&["open", url]).await?;
+    accepted(&rex(&["open", url]).await?)
+}
+
+/// Rex's own message if the device refused. With Remote Control off, it says to turn it on.
+fn accepted(out: &std::process::Output) -> Result<()> {
     if !out.status.success() {
         let error = String::from_utf8_lossy(&out.stderr);
         bail!("{}", error.trim().trim_start_matches("Error: "));
@@ -276,6 +280,50 @@ pub async fn focus(pane: &Pane) -> Result<()> {
         Some(NOT_FOUND) => bail!("its pane is no longer open in Rex"),
         _ => bail!("rex focus: {}", String::from_utf8_lossy(&out.stderr).trim()),
     }
+}
+
+/// The full ID of the client last used in the pane this process runs in. Read it at every
+/// tap, because the operator can switch devices.
+pub async fn device() -> Result<String> {
+    let here = here().await?.context("open the board in Rex to do this")?;
+    let open = blocks(&here.session).await?;
+    let board = open
+        .iter()
+        .find(|b| b["block_id"].as_str() == here.block.as_deref());
+    let owner = board.and_then(|b| id(&b["owner"], "client:").ok());
+    owner.context("Rex does not say which device you are using; swipe to the pane")
+}
+
+/// Focus exactly this pane and show it on `device`. Only call this when the operator asks:
+/// it is the one thing Clabby may do on their device.
+pub async fn show(pane: &Pane, device: &str) -> Result<()> {
+    let block = pane.block.as_deref().context("no pane was recorded")?;
+    let open = blocks(&pane.session).await?;
+    let target = open.iter().find(|b| b["block_id"] == block);
+    let target = target.context("its pane is no longer open in Rex")?;
+    let window = id(&target["window_id"], "window:").context("its pane is in no Rex window")?;
+
+    let list = query(&["client", "ls", "--json"]).await?;
+    let mut clients = list["clients"].as_array().into_iter().flatten();
+    let connected = clients.any(|c| {
+        let mut sessions = c["session_ids"].as_array().into_iter().flatten();
+        c["client_id"] == device
+            && c["info"]["kind"] == "app"
+            && c["connection_state"] == "connected"
+            && sessions.any(|s| s == pane.session.as_str())
+    });
+    if !connected {
+        bail!("the device you are using is not connected to its Rex session");
+    }
+
+    focus(pane).await?;
+    let session = format!("session_id={}", pane.session);
+    let window = format!("window_id={window}");
+    let args = ["-C", device, "do", "session.select", &session, &window];
+    let Ok(out) = tokio::time::timeout(Duration::from_secs(3), rex(&args)).await else {
+        bail!("your device did not answer; swipe to the pane");
+    };
+    accepted(&out?)
 }
 
 #[cfg(test)]

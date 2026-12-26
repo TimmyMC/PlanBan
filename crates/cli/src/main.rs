@@ -65,12 +65,15 @@ async fn main() -> Result<()> {
         }
         Command::Refine { key } => {
             let (config, db) = load(&cli.config).await?;
-            workspace::refine(&config, &db, &key).await
+            let (pane, _) = workspace::refine(&config, &db, &key).await?;
+            rex::focus(&pane).await
         }
         Command::Focus { key } => {
             let (config, db) = load(&cli.config).await?;
             match key {
-                Some(key) => workspace::focus_agent(&db, &key).await,
+                Some(key) => rex::focus(&workspace::agent_pane(&db, &key).await?)
+                    .await
+                    .with_context(|| format!("cannot focus {key}")),
                 None => board::focus(&config).await,
             }
         }
