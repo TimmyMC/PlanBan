@@ -196,25 +196,33 @@ fn the_work_profile_only_adds_managed_starts() {
         let resumes = argv[1].contains("An earlier agent may have been interrupted here");
         assert!(resumes, "{agent}");
     }
-    assert_eq!(start.review.unwrap(), "node review.mjs {{ branch }}");
+    // One call reports on every session.
+    let runs = "{% for run in runs %} {{ run.key }} {{ run.branch }}{% endfor %}";
+    assert_eq!(start.review.unwrap(), format!("node review.mjs{runs}"));
 }
 
 /// What `review.mjs` prints for the branch, given these pull requests.
-fn review(pulls: serde_json::Value, behind: u32) -> String {
-    review_fixture(&json!({"pulls": pulls, "behind": behind}))
+fn review(mut pulls: serde_json::Value, behind: u32) -> serde_json::Value {
+    for pull in pulls.as_array_mut().unwrap() {
+        pull["baseRef"] = json!({"compare": {"behindBy": behind}});
+    }
+    let data = json!({"repository": {"r0": {"nodes": pulls}}});
+    review_fixture(&data, &["GH-1", "clabby/GH-1"])["GH-1"].clone()
 }
 
-fn review_fixture(data: &serde_json::Value) -> String {
+/// What `review.mjs` prints for pairs of a key and a branch, given this answer from GitHub.
+fn review_fixture(data: &serde_json::Value, runs: &[&str]) -> serde_json::Value {
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("fixture.json");
     fixture.write_str(&data.to_string()).unwrap();
     let output = Command::new("node")
         .arg("../../docs/examples/github-live/review.mjs")
-        .args(["clabby/GH-1", "--fixture"])
+        .args(runs)
+        .arg("--fixture")
         .arg(fixture.path())
         .assert()
         .success();
-    String::from_utf8(output.get_output().stdout.clone()).unwrap()
+    serde_json::from_slice(&output.get_output().stdout).unwrap()
 }
 
 /// An approved, passing pull request with some fields replaced.
@@ -222,12 +230,16 @@ fn pull(number: u32, changes: serde_json::Value) -> serde_json::Value {
     let mut pull = json!({
         "number": number, "state": "OPEN", "isCrossRepository": false,
         "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
-        "statusCheckRollup": [check("Lint & test", "SUCCESS", 1), check("Docs", "SKIPPED", 1),
-            {"context": "external", "state": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z"}],
+        "headRefOid": "aaa", "baseRef": {"compare": {"behindBy": 0}},
+        "checks": [check("Lint & test", "SUCCESS", 1), check("Docs", "SKIPPED", 1),
+            {"context": "external", "state": "SUCCESS", "createdAt": "2026-01-01T00:00:00Z"}],
     });
     for (name, value) in changes.as_object().unwrap() {
         pull[name] = value.clone();
     }
+    let checks = json!({"nodes": pull["checks"], "pageInfo": {"hasNextPage": false}});
+    let commit = json!({"commit": {"statusCheckRollup": {"contexts": checks}}});
+    pull["commits"] = json!({"nodes": [commit]});
     pull
 }
 
@@ -238,7 +250,8 @@ fn check(name: &str, conclusion: &str, day: u32) -> serde_json::Value {
     } else {
         "COMPLETED"
     };
-    json!({"name": name, "workflowName": "CI", "status": status, "conclusion": conclusion,
+    json!({"name": name, "status": status, "conclusion": conclusion,
+        "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}},
         "startedAt": format!("2026-01-{day:02}T00:00:00Z")})
 }
 
@@ -258,14 +271,9 @@ fn review_reports_the_first_state_that_applies() {
             "waiting for review",
             false,
         ),
+        (json!({"checks": [running]}), 3, "checks running", false),
         (
-            json!({"statusCheckRollup": [running]}),
-            3,
-            "checks running",
-            false,
-        ),
-        (
-            json!({"statusCheckRollup": [failed, running, cancelled]}),
+            json!({"checks": [failed, running, cancelled]}),
             3,
             "failed: Lint & test, Docs",
             true,
@@ -295,7 +303,6 @@ fn review_reports_the_first_state_that_applies() {
             fields[name] = value.clone();
         }
         let printed = review(json!([pull(231, fields.clone())]), behind);
-        let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
         let color = match text {
             "merged" => "a371f7",
             "closed without merging" => "f85149",
@@ -309,21 +316,28 @@ fn review_reports_the_first_state_that_applies() {
 
 #[test]
 fn review_uses_the_newest_pull_request_of_this_repository() {
-    assert_eq!(review(json!([]), 0), "");
+    assert_eq!(review(json!([]), 0), json!(null));
     let old = pull(5, json!({"state": "CLOSED"}));
     let new = pull(9, json!({"reviewDecision": ""}));
     let fork = pull(12, json!({"isCrossRepository": true}));
-    assert_eq!(review(json!([fork]), 0), "");
+    assert_eq!(review(json!([fork]), 0), json!(null));
     let printed = review(json!([old, fork, new]), 0);
-    assert!(printed.contains("#9 waiting for review"), "{printed}");
+    assert_eq!(printed["text"], "#9 waiting for review");
 }
 
 #[test]
 fn a_merge_that_lacks_local_commits_needs_attention() {
     let printed = |local: serde_json::Value| {
-        let merged = pull(231, json!({"state": "MERGED", "headRefOid": "aaa"}));
-        let fixture = json!({"pulls": [merged], "behind": 0, "local": local});
-        serde_json::from_str::<serde_json::Value>(&review_fixture(&fixture)).unwrap()
+        // GitHub can't compare a branch that was deleted after the merge.
+        let merged = pull(
+            231,
+            json!({"state": "MERGED", "baseRef": {"compare": null}}),
+        );
+        let error = json!({"path": ["repository", "r0", "nodes", 0, "baseRef", "compare"],
+            "message": "Could not resolve head ref"});
+        let fixture = json!({"repository": {"r0": {"nodes": [merged]}}, "errors": [error],
+            "local": local});
+        review_fixture(&fixture, &["GH-1", "clabby/GH-1"])["GH-1"].clone()
     };
     let differ = json!({"text": "#231 merged, but local commits differ", "attention": true,
         "color": "a371f7"});
@@ -342,10 +356,40 @@ fn review_ignores_check_results_that_a_rerun_replaced() {
     let passed = check("Lint & test", "SUCCESS", 2);
     for (rerun, text) in [(passed, "#1 approved"), (queued, "#1 checks running")] {
         for checks in [json!([rerun, failed()]), json!([failed(), rerun])] {
-            let printed = review(json!([pull(1, json!({"statusCheckRollup": checks}))]), 0);
-            assert!(printed.contains(text), "{printed}");
+            let printed = review(json!([pull(1, json!({"checks": checks}))]), 0);
+            assert_eq!(printed["text"], text);
         }
     }
+}
+
+#[test]
+fn one_review_reports_on_every_session_and_only_unreadable_ones_fail() {
+    let mut crowded = pull(5, json!({}));
+    crowded["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["pageInfo"] =
+        json!({"hasNextPage": true});
+    let deleted = pull(6, json!({"baseRef": {"compare": null}}));
+    let fixture = json!({
+        "repository": {
+            "r0": {"nodes": [pull(1, json!({}))]},
+            "r1": null,
+            "r2": {"nodes": []},
+            "r3": {"nodes": [crowded]},
+            "r4": {"nodes": [deleted]},
+        },
+        "errors": [{"path": ["repository", "r1"], "message": "Something went wrong"}],
+    });
+    let runs = [
+        "GH-1", "a", "GH-2", "b", "GH-3", "c", "GH-4", "d", "GH-5", "e",
+    ];
+    assert_eq!(
+        review_fixture(&fixture, &runs),
+        json!({
+            "GH-1": {"text": "#1 approved", "attention": false, "color": "3fb950"},
+            "GH-2": {"error": "Something went wrong"},
+            "GH-4": {"error": "more than 100 checks"},
+            "GH-5": {"error": "cannot compare it with its base"},
+        })
+    );
 }
 
 #[test]
@@ -415,9 +459,8 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
             ("failed: Gate integrity, Lint & test, CI complete", true),
         ),
     ] {
-        let fields = json!({"headRefOid": "head", "statusCheckRollup": checks, "reviews": reviews});
+        let fields = json!({"headRefOid": "head", "checks": checks, "reviews": {"nodes": reviews}});
         let printed = review(json!([pull(1, fields.clone())]), 0);
-        let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
         let expected =
             json!({"text": format!("#1 {text}"), "attention": attention, "color": "3fb950"});
         assert_eq!(printed, expected, "{fields}");

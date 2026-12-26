@@ -5,6 +5,7 @@
 //! belongs to the driver (§7): it calls [`prepare`], launches the returned argument
 //! list, then [`launched`].
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -376,41 +377,65 @@ pub async fn disconnected(db: &Db, run: &Run) -> Result<()> {
     Ok(())
 }
 
-/// Whether the configured check confirms the workspace's exact commit was delivered.
-pub async fn is_delivered(config: &Config, run: &Run) -> Result<bool> {
+/// The commits that the configured command confirms were delivered, among those checked out
+/// in the runs' workspaces. Asks once for all of them. A workspace whose commit can't be
+/// read is left out; [`cleanup`] says why.
+pub async fn delivered(config: &Config, runs: &[Run]) -> Result<HashSet<String>> {
     let Some(delivered) = &settings(config)?.delivered else {
-        return Ok(false);
+        return Ok(HashSet::new());
     };
-    let path = Path::new(&run.worktree_path);
-    if !path.exists() {
-        return Ok(false);
+    let mut asked = Vec::new();
+    for run in runs {
+        let path = Path::new(&run.worktree_path);
+        if !path.exists() {
+            continue;
+        }
+        if let Ok(head) = git::head(path).await {
+            let mut ctx = context(run);
+            ctx["head"] = json!(head);
+            asked.push(ctx);
+        }
     }
-    let mut ctx = context(run);
-    ctx["head"] = json!(git::head(path).await?);
-    let line = template::render(delivered, &ctx)?;
-    let out = runner::run_capture(&line, Some(&config.repo_dir())).await?;
-    Ok(out.success())
-}
-
-/// Ask the configured command about the review of a run's work. `None` if there is no
-/// review yet or no command is configured.
-pub async fn review(config: &Config, run: &Run) -> Result<Option<Review>> {
-    let Some(review) = config.start.as_ref().and_then(|s| s.review.as_ref()) else {
-        return Ok(None);
-    };
-    let line = template::render(review, &context(run))?;
+    if asked.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let line = template::render(delivered, &json!({ "runs": asked }))?;
     let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
     if !out.success() {
-        return Err(Error::command(out.stderr.trim()));
+        return Err(Error::command(out.detail()));
     }
-    if out.stdout.trim().is_empty() {
-        return Ok(None);
+    Ok(out.stdout.split_whitespace().map(str::to_owned).collect())
+}
+
+/// Ask the configured command once about the reviews of all `runs`, by issue key. Runs
+/// without a review are left out. One that can't be read does not affect the others.
+pub async fn reviews(config: &Config, runs: &[Run]) -> Result<HashMap<String, Result<Review>>> {
+    let Some(review) = config.start.as_ref().and_then(|s| s.review.as_ref()) else {
+        return Ok(HashMap::new());
+    };
+    if runs.is_empty() {
+        return Ok(HashMap::new());
     }
-    let review: Review = serde_json::from_str(&out.stdout)?;
+    let asked: Vec<_> = runs.iter().map(context).collect();
+    let line = template::render(review, &json!({ "runs": asked }))?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
+    if !out.success() {
+        return Err(Error::command(out.detail()));
+    }
+    let found: HashMap<String, Value> = serde_json::from_str(&out.stdout)?;
+    let found = found.into_iter().map(|(key, value)| (key, read(value)));
+    Ok(found.collect())
+}
+
+fn read(review: Value) -> Result<Review> {
+    if let Some(error) = review["error"].as_str() {
+        return Err(Error::command(error));
+    }
+    let review: Review = serde_json::from_value(review)?;
     if review.text.trim().is_empty() {
         return Err(Error::other("the review command printed an empty text"));
     }
-    Ok(Some(review))
+    Ok(review)
 }
 
 /// What a sync can do about the workspace of an active run.
@@ -424,11 +449,11 @@ pub enum Cleanup {
     Missing,
 }
 
-pub async fn cleanup(config: &Config, run: &Run) -> Result<Cleanup> {
+/// `delivered` holds the commits known to be delivered.
+pub async fn cleanup(config: &Config, run: &Run, delivered: &HashSet<String>) -> Result<Cleanup> {
     let path = Path::new(&run.worktree_path);
     if path.exists() {
-        let delivered = is_delivered(config, run).await?;
-        return Ok(if delivered {
+        return Ok(if delivered.contains(&git::head(path).await?) {
             Cleanup::Due
         } else {
             Cleanup::NotYet
@@ -451,10 +476,16 @@ fn set_aside(path: &Path) -> PathBuf {
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
 /// delete nothing and say why. A repeated call finishes an interrupted one. The local
 /// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
-pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
+/// `known` holds commits already confirmed as delivered, which are not asked about again.
+pub async fn release(
+    db: &Db,
+    config: &Config,
+    run: &mut Run,
+    known: &HashSet<String>,
+) -> Result<()> {
     // An unconfirmed claim never got as far as creating a workspace.
     if run.state != RunState::Claiming {
-        remove_workspace(config, run).await?;
+        remove_workspace(config, run, known).await?;
         db.delete_worktree(&run.worktree_path).await?;
     }
     disconnected(db, run).await?;
@@ -470,7 +501,8 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
 }
 
 /// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
-pub async fn check_removable(config: &Config, run: &Run) -> Result<()> {
+/// `known` is as for [`release`].
+pub async fn check_removable(config: &Config, run: &Run, known: &HashSet<String>) -> Result<()> {
     let start = settings(config)?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
@@ -489,7 +521,14 @@ pub async fn check_removable(config: &Config, run: &Run) -> Result<()> {
                 path.display()
             )));
         }
-        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
+        // Decided by the commit it has now, whatever was delivered before.
+        let head = git::head(path).await?;
+        let safe = known.contains(&head)
+            || git::is_on_remote(path).await?
+            || delivered(config, std::slice::from_ref(run))
+                .await?
+                .contains(&head);
+        if !safe {
             return Err(Error::other("its latest commit is not on the remote"));
         }
         // Last, because the checks above can take seconds.
@@ -505,8 +544,8 @@ pub async fn check_removable(config: &Config, run: &Run) -> Result<()> {
     Ok(())
 }
 
-async fn remove_workspace(config: &Config, run: &Run) -> Result<()> {
-    check_removable(config, run).await?;
+async fn remove_workspace(config: &Config, run: &Run, known: &HashSet<String>) -> Result<()> {
+    check_removable(config, run, known).await?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
     let aside = set_aside(path);
