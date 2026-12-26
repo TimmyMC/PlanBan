@@ -51,9 +51,6 @@ as unresolved. The local selector
 
 ## Implementation and review
 
-Hand off to the existing [pipeline](../agent-pipeline.md). Keep independent
-review and owner approval for gate changes. Use `tdd` with the black-box
-tests in [testing.md](../testing.md). Use `code-review` for feedback and
-`pr` for drafting only. Never substitute plugin commands for the trusted
-selector, ready-for-review PR procedure, independent approval or merge checks.
+Follow [the shared execution procedure](../agent-pipeline.md#execution).
+Use `pr` for drafting only. Keep independent review and owner approval for gate changes.
 Codex does not inherit Claude's command hooks.

@@ -1,5 +1,7 @@
 # Clabby
 
+[Suggestions awaiting a decision (#274)](https://github.com/TimmyMC/PlanBan/issues/274)
+
 [![CI](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml/badge.svg)](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml)
 
 A **local command center** for agent-assisted software work: a dashboard that keeps
