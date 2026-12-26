@@ -43,7 +43,10 @@ def review_ready(pr, head, advisory=False):
     checks = pr["statusCheckRollup"]
     ci = [c for c in checks if c.get("workflowName") == "CI complete"]
     scans = [c for c in checks if c.get("workflowName") == "CodeQL"]
-    if not scans or any(c["status"] != "COMPLETED" for c in ci + scans):
+    # CodeQL doesn't scan what Dependabot pushes, so waiting for it would never end.
+    if not scans and pr["author"]["login"] != "app/dependabot":
+        return False
+    if any(c["status"] != "COMPLETED" for c in ci + scans):
         return False
     if any(c["conclusion"] != "SUCCESS" for c in scans):
         return False
@@ -75,7 +78,7 @@ def gh(*args):
 
 
 def review(command, number, head, mode):
-    pr = gh("pr", "view", number, "--json", "headRefOid,statusCheckRollup")
+    pr = gh("pr", "view", number, "--json", "headRefOid,author,statusCheckRollup")
     if pr["headRefOid"] != head:
         if command == "prepare":
             sys.exit("PR head changed before the review")
