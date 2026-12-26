@@ -96,8 +96,11 @@ nothing you did not approve is saved.
 
 For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
 `/refine-issue New idea:` typed. Describe the idea behind it and press Enter. Approve the final text
-to save it as a new issue. Each press opens another conversation, so swipe to one that is already
-open.
+to save it as a new issue. Pressed again, it returns to the pane that still waits for an idea, or
+opens another once that one has its idea.
+
+On a phone, the board also takes you to a pane that `Refine` or `+ Idea` opened. This needs Remote
+Control too. Without it, the board says to swipe there.
 
 ### Automatic starts
 

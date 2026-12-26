@@ -18,6 +18,9 @@ use crate::rex::{self, Activity, Pane};
 /// record of it: once closed, nothing is left to resume or clean up.
 const REFINE: &str = "Refine ";
 
+/// Stands in for the issue key in the label of a pane that refines a new idea.
+const NEW_IDEA: &str = "a new idea";
+
 /// Why a workspace is kept while its agent may still use it.
 pub const PANE_OPEN: &str = "its agent pane is still open";
 
@@ -109,7 +112,7 @@ async fn try_start(
 }
 
 /// The pane to refine an issue in with the operator, and whether it was already open.
-/// Without a key it is always a new one, for another idea.
+/// Without a key it is one that still waits for its idea, or a new one.
 pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
@@ -117,18 +120,32 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
     // Two presses in a row must not open two sessions.
     let _lock = start::lock(config)?;
     let refining = rex::labelled(&here.session, REFINE).await?;
-    match refining.iter().find(|(open, _)| Some(open.as_str()) == key) {
-        Some((_, pane)) => Ok((pane.clone(), true)),
+    let label = key.unwrap_or(NEW_IDEA);
+    let mut open = None;
+    for (_, pane) in refining.iter().filter(|(open, _)| open == label) {
+        if key.is_some() || awaits_idea(pane).await {
+            open = Some(pane);
+            break;
+        }
+    }
+    match open {
+        Some(pane) => Ok((pane.clone(), true)),
         None => {
             let (cwd, argv) = start::refine(db, config, key).await?;
             let runs = db.open_runs().await?;
             let agents = runs.iter().filter_map(|r| pane(r).ok()?);
             let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
-            let label = format!("{REFINE}{}", key.unwrap_or("a new idea"));
+            let label = format!("{REFINE}{label}");
             let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
             Ok((pane, false))
         }
     }
+}
+
+/// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.
+async fn awaits_idea(pane: &Pane) -> bool {
+    let activity = rex::activity(pane).await;
+    matches!(activity, Ok(Activity::Idle | Activity::Unknown))
 }
 
 /// What every open refining session in this Rex session is doing, by issue key. Read-only.
