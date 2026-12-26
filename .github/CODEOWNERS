@@ -11,6 +11,7 @@
 
 # The coverage / use-case / architecture gates.
 /scripts/gate-guard.sh                  @TimmyMC
+/lychee.toml                            @TimmyMC
 /crates/cli/tests/use_case_coverage.rs  @TimmyMC
 /crates/cli/tests/cli_docs.rs           @TimmyMC
 /crates/core/tests/architecture.rs      @TimmyMC

@@ -85,8 +85,7 @@ async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Re
     if out.success() {
         return Ok(());
     }
-    let detail = [out.stderr.trim(), out.stdout.trim()].join(" ");
-    Err(Error::command(format!("{what}: {}", detail.trim())))
+    Err(Error::command(format!("{what}: {}", out.detail())))
 }
 
 /// The issue the configured command wants started beside `running`, the runs with

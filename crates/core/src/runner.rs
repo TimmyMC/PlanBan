@@ -58,6 +58,12 @@ impl CommandOutput {
     pub fn success(&self) -> bool {
         self.status == 0
     }
+
+    /// All it printed, errors first, to explain a failure.
+    pub fn detail(&self) -> String {
+        let detail = [self.stderr.trim(), self.stdout.trim()].join(" ");
+        detail.trim().to_owned()
+    }
 }
 
 /// Build a `Command` that runs `cmd_line` through the platform shell, so arbitrary

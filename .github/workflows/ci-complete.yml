@@ -178,6 +178,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Runs on every PR: moving any file can break a link in a document nobody edited.
+  markdown-links:
+    name: Markdown links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check local links and heading anchors # settings in lychee.toml
+        uses: lycheeverse/lychee-action@v2.9.0
+        with:
+          args: .
+
   check:
     name: Lint & test
     needs: changes
@@ -395,7 +407,7 @@ jobs:
 
   ci-complete:
     name: CI complete
-    needs: [changes, gate-integrity, secret-scan, check, coverage, frontend, desktop]
+    needs: [changes, gate-integrity, secret-scan, markdown-links, check, coverage, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
     steps:

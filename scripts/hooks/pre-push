@@ -4,6 +4,11 @@
 # Runs the same checks as CI so a red push never reaches the remote (Article 12).
 set -e
 echo "pre-push: running local CI..."
+if command -v lychee >/dev/null 2>&1; then
+  lychee .
+else
+  echo "pre-push: lychee not installed; skipping Markdown links (see docs/testing.md)"
+fi
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

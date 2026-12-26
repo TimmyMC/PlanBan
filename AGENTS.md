@@ -33,6 +33,11 @@ govern every change. If a change violates an article, the change is wrong.
 The desktop app (`ui/`, `src-tauri/`) is paused ([#232](https://github.com/TimmyMC/PlanBan/issues/232)).
 Only touch it to keep CI passing or fix a security problem. New interface work goes in the terminal board.
 
+## Clabby's own log
+
+Clabby logs its warnings, errors and crashes to `clabby.log` beside its database, by default
+`.clabby/clabby.log`, one JSON object per line. It can contain secrets: never publish it.
+
 ## Agent skills
 
 ### Issue tracker
@@ -97,7 +102,7 @@ there (`install-hooks` does this). The pre-commit hook runs `cargo fmt` on stage
 files and Biome `check --write` on staged frontend files, re-staging anything it reformats
 — so the CI fmt/lint gates never fail on formatting alone. The pre-push hook runs the full
 local CI gate (`cargo fmt --check` + `clippy -D warnings` + `cargo test`) so a red push
-never reaches the remote.
+never reaches the remote. If Lychee is installed, it checks Markdown links first.
 
 **Trunk-based development.** `trunk` is the protected default branch — don't push to it
 directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:

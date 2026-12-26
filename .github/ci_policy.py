@@ -11,7 +11,7 @@ def jobs_pass(jobs):
                "frontend": "frontend", "desktop": "desktop"}
     if any(flags.get(key) not in ("true", "false") for key in filters.values()):
         return False
-    expected = {"changes": "success", "secret-scan": "success"}
+    expected = {"changes": "success", "secret-scan": "success", "markdown-links": "success"}
     for job, key in filters.items():
         expected[job] = "success" if flags[key] == "true" else "skipped"
     return {name: job["result"] for name, job in jobs.items()} == expected

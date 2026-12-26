@@ -128,6 +128,7 @@ CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what
 - **`Coverage`** — `cargo llvm-cov --workspace --fail-under-lines 80`.
 - **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, and the Playwright board suite.
 - **`Desktop app`** — compiles the Tauri desktop shell (outside the Cargo workspace) and clippies it.
+- **`Markdown links`** — local links and heading anchors in all Markdown. Runs on every PR.
 - **`Gate integrity`** — blocks gate weakening (deleted tests, lowered thresholds, ignored checks).
 - **`CI complete`** — aggregator; the single required status check; passes when all upstream jobs succeeded or were skipped.
 

@@ -49,6 +49,7 @@ The auto-merge job starts only after **every** CI job passes:
 | `Frontend`          | frontend `tsc`+`vite` build, Biome lint, Playwright e2e    |
 | `Desktop app`       | compiles the Tauri desktop shell + `clippy -D warnings`    |
 | `Secret scanning`   | gitleaks over the diff                                     |
+| `Markdown links`    | local links and heading anchors in all Markdown (Lychee)   |
 | `Gate integrity`    | no test/gate weakening (`scripts/gate-guard.sh`)           |
 
 The desktop shell lives outside the cargo workspace (WebView2 system deps), so the
