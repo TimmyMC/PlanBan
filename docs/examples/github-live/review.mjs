@@ -54,7 +54,8 @@ function latestChecks(pull) {
   return [...latest.values()].map((check) => {
     const done = check.context ? !["PENDING", "EXPECTED"].includes(check.state) : check.status === "COMPLETED";
     const passed = PASSED.includes(check.context ? check.state : check.conclusion);
-    return { name: check.name ?? check.context, running: !done, failed: done && !passed, startedAt: check.startedAt, completedAt: check.completedAt };
+    const { startedAt, completedAt } = check;
+    return { name: check.name ?? check.context, running: !done, failed: done && !passed, startedAt, completedAt };
   });
 }
 
@@ -86,7 +87,8 @@ function progress(pull) {
     const approved = ownerApproval(pull);
     if (!approved) return ["needs your approval", true];
     // GitHub reruns the gate by itself, but only once the other checks are done.
-    const since = Math.max(...[approved, ...checks.map((check) => check.completedAt)].map((time) => Date.parse(time) || 0));
+    const times = [approved, ...checks.map((check) => check.completedAt)];
+    const since = Math.max(...times.map((time) => Date.parse(time) || 0));
     const expected = checks.some((check) => check.running) || Date.now() - since < RERUN_WAIT;
     if (approved > failed[0].startedAt && expected) return ["checks running", false];
   }
