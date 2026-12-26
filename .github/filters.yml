@@ -34,7 +34,8 @@ ci: &ci
 
 # The workspace: the crates plus the root files Cargo/rustup force to live at the repo
 # root (manifest, lockfile, toolchain). diesel.toml lives under crates/core, so crates/**
-# already covers it. docs/cli holds the transcripts that `cli_docs.rs` runs. `&toolchain` is shared with the desktop crate below.
+# already covers it. docs/cli holds the transcripts that `cli_docs.rs` runs. `&toolchain`
+# is shared with the desktop crate below.
 rust: &rust
   - 'crates/**'
   - 'docs/cli/**'

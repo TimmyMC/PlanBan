@@ -85,10 +85,10 @@ Tests are **black-box first** (Constitution §9): they drive the compiled binary
 assert only on exit codes and stdout/stderr, so the engine can be rewritten without
 touching them.
 
-- `docs/cli/*.md` — **living documentation** via [`trycmd`]. The markdown
-  transcripts (e.g. the [command reference](docs/cli/reference.md)) are executed and checked against real output;
-  if the CLI changes, the docs fail the build. Regenerate after an intentional change:
-  `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
+- `docs/cli/*.md` — **living documentation** via [`trycmd`]. The markdown transcripts
+  (e.g. the [command reference](docs/cli/reference.md)) are executed and checked against
+  real output; if the CLI changes, the docs fail the build. Regenerate after an
+  intentional change: `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
 - `crates/cli/tests/cli_blackbox.rs` — functional + failure-mode coverage with
   [`assert_cmd`] and [`assert_fs`] (sync, divergence, sessions, worktrees, cron, and the
   error paths), each in an isolated temp sandbox.
