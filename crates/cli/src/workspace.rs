@@ -146,6 +146,7 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
 }
 
 /// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.
+/// Failing to find out is an error, because a guess could leave the operator with many panes.
 async fn awaits_idea(pane: &Pane) -> Result<bool> {
     let activity = rex::activity(pane).await?;
     Ok(matches!(activity, Activity::Idle | Activity::Unknown))

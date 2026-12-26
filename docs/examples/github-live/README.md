@@ -117,7 +117,7 @@ to save it as a new issue. Pressed again, it returns to the pane that still wait
 opens another once that one has its idea.
 
 On a phone, `+ Idea` also takes you to the pane. This needs Remote Control too. Without it, the board
-says to swipe there.
+says so, and you swipe there.
 
 ### Automatic starts
 
