@@ -10,7 +10,8 @@ cargo run -p clabby -- --config docs/examples/github-live/clabby.toml status
 cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 ```
 
-`board` is the keyboard view. It syncs when opened and on `r`, then every five minutes while it is open.
+`board` is the keyboard view. It syncs when opened and on `r`, and [by itself](#how-often-it-refreshes)
+while it is open.
 
 The helper pages through open issues on GitHub.com. It skips `roadmap`
 items without a workflow status. It keeps issues that also have a
@@ -25,6 +26,22 @@ It does not change GitHub or decide whether a task is eligible for execution.
 The `status` table shows only keys and status from this data. Open an issue's
 details in `board` to see its title, URL and labels.
 
+### How often it refreshes
+
+| Situation | Pull requests | Issues |
+| --- | --- | --- |
+| You use the board | 10 seconds | 10 seconds |
+| You don't, but an agent it started is `working` | 10 seconds | 5 minutes |
+| Neither | 1 minute | 5 minutes |
+
+You use the board until 2 minutes after you opened it, returned to it, or last pressed a key,
+tapped, scrolled or swiped. Returning refreshes everything at once. If your terminal doesn't
+report focus, your first input after a break does that instead.
+
+After a failure, the board waits at least a minute before it tries again by itself. `r` always
+tries at once. Each refresh takes the same number of GitHub requests for one session as for ten.
+Only `work.toml` shows pull requests and agents.
+
 ## Start work from the board
 
 `work.toml` adds managed starts to the same board. Open it in a Rex pane:
@@ -35,7 +52,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 | Key | Command | Effect |
 | --- | --- | --- |
-| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
+| `s` | `start KEY` | Waits for a refresh under way, then claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
 | `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it |
 | `g` | `focus KEY` | Goes to that agent's pane. From the board, [on the device you use](#go-to-an-agent) |
@@ -96,9 +113,10 @@ nothing you did not approve is saved.
 
 ### Automatic starts
 
-After each sync, a board open in Rex starts the most urgent issue that an admin gave a 🚀, with
-the agent shown in its header. It must pass the same checks as with `s`. Nothing starts while the
-board is closed.
+A board open in Rex starts the most urgent issue that an admin gave a 🚀, with the agent shown in
+its header. It must pass the same checks as with `s`. The board looks for one when you open it or
+return to it, when a sync finds that issues or the work under way changed, and otherwise every five
+minutes. Nothing starts while the board is closed.
 
 At most two started issues have undelivered work at once, set by `max_parallel` in `work.toml`
 (1 if left out). Work you started yourself counts, but `s` always works. An issue's work is
@@ -117,7 +135,7 @@ The list only decides what starts by itself. An agent may edit any file.
 ### Pull requests
 
 Below the agent state, the board shows how far the issue's newest pull request has come. It
-looks when it opens, after each sync and every minute. It only reads from GitHub.
+looks [as often as you need it](#how-often-it-refreshes), and only reads from GitHub.
 
 | Text | Meaning | `!` |
 | --- | --- | --- |
@@ -131,7 +149,7 @@ looks when it opens, after each sync and every minute. It only reads from GitHub
 | `#231 waiting for review` | GitHub does not count the current commit as approved, even if a review job passed | |
 | `#231 behind trunk` | Approved, but trunk has newer commits | |
 | `#231 approved` | Approved and up to date | |
-| `PR state unknown` | `review.mjs` failed or took longer than 30 seconds | |
+| `PR state unknown` | GitHub could not report on this one, or on any if `review.mjs` failed or took longer than 30 seconds | |
 
 A dot before the text shows the state in GitHub's colors: green for open, purple for merged
 and red for closed without merging.

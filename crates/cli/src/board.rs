@@ -5,7 +5,7 @@
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -17,14 +17,14 @@ use chrono::{DateTime, Local, Utc};
 use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
-use clabby_core::model::SessionStatus;
+use clabby_core::model::{Issue, SessionStatus};
 use clabby_core::overview::{self, OverviewRow};
 use clabby_core::start::Review;
 use clabby_core::sync;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -34,21 +34,32 @@ use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Parag
 use ratatui::{Frame, Terminal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 
 use crate::log;
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
-use crate::workspace::{self, Released};
+use crate::workspace::{self, Released, Reviews};
 
 mod phone;
+mod timer;
+
+use timer::Timer;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
 const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
+/// How often to check what the operator is looking at or an agent is changing.
+const FAST: Duration = Duration::from_secs(10);
+/// How often to check issues and pull requests otherwise.
 const SYNC: Duration = Duration::from_secs(5 * 60);
 const REVIEW: Duration = Duration::from_secs(60);
+/// How often to look for an issue to start when nothing is known to have changed. This costs
+/// several times more than a sync.
+const LOOK: Duration = Duration::from_secs(5 * 60);
+/// How long the board counts as in use after the last sign of the operator.
+const IN_USE: Duration = Duration::from_secs(2 * 60);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -63,7 +74,7 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
     // Ratatui restores its part of the terminal in a crash, but not what the phone layout adds.
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        reset_phone();
+        reset_terminal();
         restore(info);
     }));
     let (tx, input) = mpsc::unbounded_channel();
@@ -78,6 +89,8 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
             }
         }
     });
+    // Without it the first input after a while does the same.
+    let _ = execute!(io::stdout(), EnableFocusChange);
     let result = event_loop(
         &mut terminal,
         input,
@@ -87,12 +100,13 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
         capture_mouse,
     )
     .await;
-    reset_phone();
+    reset_terminal();
     ratatui::restore();
     result
 }
 
-fn reset_phone() {
+fn reset_terminal() {
+    let _ = execute!(io::stdout(), DisableFocusChange);
     // Fails if it was never on, which is fine.
     let _ = capture_mouse(false);
     if std::env::var_os("REX_BLOCK").is_some() {
@@ -144,7 +158,7 @@ where
     }
     board.set_rows(overview::build(db).await?);
 
-    let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
+    let mut job: Option<Job> = None;
     board.syncing = true;
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
@@ -152,10 +166,15 @@ where
     let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut syncs = interval(SYNC);
-    let mut reviewing: Option<Task<Result<HashMap<String, Review>>>> = None;
-    let mut reviews = interval(REVIEW);
-    reviews.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut reviewing: Option<Task<Result<Reviews>>> = None;
+    let (mut syncs, mut reviews, mut looks) = (Timer::new(), Timer::new(), Timer::new());
+    let starts_alone = config.start.as_ref().is_some_and(|s| s.next.is_some());
+    // Opening the board is a sign of the operator too.
+    let mut used = Instant::now();
+    // The issue that is being started, and the agent to use while it still waits for a job.
+    let mut starting: Option<String> = None;
+    let mut waiting: Option<Option<String>> = None;
+    let mut work = None;
     let mut linked = None;
     let mut measuring: Option<Task<Result<(u16, u16)>>> = None;
     let mut measured = false;
@@ -190,6 +209,47 @@ where
             measuring = Some(measure(pane.clone()));
             measured = true;
         }
+
+        let now = Instant::now();
+        let in_use = now < used + IN_USE;
+        let working = board.agents.values().any(|a| *a == Activity::Working);
+        let sync_every = if in_use { FAST } else { SYNC };
+        let review_every = if in_use || working { FAST } else { REVIEW };
+        if job.is_none() {
+            if let (Some(key), Some(agent)) = (&starting, waiting.take()) {
+                board.starting(key);
+                let key = key.clone();
+                job = Some(Box::pin(start_job(
+                    config,
+                    db,
+                    key,
+                    agent,
+                    board.synced_from,
+                )));
+            } else if syncs.due(sync_every) <= now {
+                syncs.begin();
+                job = Some(Box::pin(sync_job(config, db)));
+            } else if starts_alone && board.fresh && looks.due(LOOK) <= now {
+                looks.begin();
+                job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
+            }
+        }
+        if reviewing.is_none() && reviews.due(review_every) <= now {
+            reviews.begin();
+            reviewing = Some(Box::pin(workspace::reviews(config, db)));
+        }
+        // What is under way wakes the loop when it ends.
+        let mut wake = now + LOOK;
+        if job.is_none() {
+            wake = wake.min(syncs.due(sync_every));
+            if starts_alone && board.fresh {
+                wake = wake.min(looks.due(LOOK));
+            }
+        }
+        if reviewing.is_none() {
+            wake = wake.min(reviews.due(review_every));
+        }
+
         let mut screen = phone::Drawn::default();
         let mut drawn = terminal.draw(|frame| screen = board.draw(frame))?;
         let link = board.issue_link(&screen.hits);
@@ -217,6 +277,15 @@ where
         tokio::select! {
             event = input.recv() => {
                 let Some(event) = event else { return Ok(()) };
+                let focused = event == Event::FocusGained;
+                if focused || is_input(&event) {
+                    if focused || used.elapsed() >= IN_USE {
+                        for timer in [&mut syncs, &mut reviews, &mut looks] {
+                            timer.soon();
+                        }
+                    }
+                    used = Instant::now();
+                }
                 let action = match event {
                     Event::Key(key) => board.on_key(key),
                     Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
@@ -225,18 +294,22 @@ where
                 match action {
                     Action::Quit => return Ok(()),
                     Action::Refresh => {
-                        if board.refresh(job.is_none()) {
-                            job = Some(Box::pin(sync_job(config, db)));
+                        board.refresh(starting.is_some());
+                        syncs.now();
+                        reviews.now();
+                    }
+                    Action::Start(key) => match &starting {
+                        Some(other) if *other != key => {
+                            let busy = format!("busy with {other}; press s again when it finishes");
+                            board.notice = Some(busy);
                         }
-                    }
-                    Action::Start(key) if job.is_none() => {
-                        let doing = if board.reopens(&key) { "reopening" } else { "starting" };
-                        board.notice = Some(format!("{doing} {key}…"));
-                        let agent = board.starter.clone();
-                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
-                    }
-                    Action::Start(_) => {
-                        board.notice = Some("busy; press s again when it finishes".to_owned());
+                        under_way => {
+                            if under_way.is_none() {
+                                waiting = Some(board.starter.clone());
+                            }
+                            board.starting(&key);
+                            starting = Some(key);
+                        }
                     }
                     Action::Focus(key) => {
                         focusing = Some(Box::pin(async move {
@@ -301,52 +374,57 @@ where
                     tokio::join!(workspace::activities(config, db), refining).into()
                 }));
             }
-            _ = syncs.tick(), if job.is_none() => {
-                job = Some(Box::pin(sync_job(config, db)));
-                board.syncing = true;
-            }
+            () = sleep_until(wake) => {}
             [agents, refining] = finished(&mut polling) => {
                 polling = None;
                 log::outcome("checking agents", None, None, &agents);
                 log::outcome("checking refining sessions", None, None, &refining);
                 board.set_agents(agents);
                 if board.unblock_finished() {
-                    // A sync under way cancels this. If it still finds the pane in use, the
-                    // next poll asks again.
-                    syncs.reset_immediately();
+                    // If it still finds the pane in use, the next poll asks again.
+                    syncs.soon();
                 }
                 update(&mut board.refining, refining);
             }
-            _ = reviews.tick(), if reviewing.is_none() => {
-                reviewing = Some(Box::pin(workspace::reviews(config, db)));
-            }
             found = finished(&mut reviewing) => {
                 reviewing = None;
+                reviews.end(found.as_ref().is_ok_and(|r| r.answered));
                 log::outcome("checking reviews", None, None, &found);
-                board.set_reviews(found);
+                board.set_reviews(found.map(|r| r.found));
             }
             done = finished(&mut job) => {
                 job = None;
                 match done {
                     Done::Sync(result) => {
-                        let synced = result.is_ok();
-                        syncs.reset(); // so the next one is a full wait away
-                        reviews.reset_immediately(); // waits for a round under way
+                        let failed = |s: &Synced| s.released.error.is_some();
+                        syncs.end(result.as_ref().is_ok_and(|s| !failed(s)));
+                        if let Ok(synced) = &result {
+                            let found = Some(synced.work());
+                            if found != work {
+                                work = found;
+                                looks.soon();
+                            }
+                        }
                         board.finish_sync(result);
-                        if synced && config.start.as_ref().is_some_and(|s| s.next.is_some()) {
-                            job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
+                    }
+                    Done::Next(next) => {
+                        looks.end(next.is_ok());
+                        match next {
+                            Ok(None) => {}
+                            // It did not know about the start that waits, so ask again after it.
+                            Ok(Some(_)) if starting.is_some() => looks.soon(),
+                            Ok(Some(key)) => {
+                                starting = Some(key);
+                                waiting = Some(board.starter.clone());
+                            }
+                            Err(e) => {
+                                let failed = "could not look for an issue to start";
+                                board.notice = Some(format!("{failed}: {e:#}"));
+                            }
                         }
                     }
-                    Done::Next(Ok(None)) => {}
-                    Done::Next(Ok(Some(key))) => {
-                        board.notice = Some(format!("starting {key}…"));
-                        let agent = board.starter.clone();
-                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
-                    }
-                    Done::Next(Err(e)) => {
-                        board.notice = Some(format!("could not look for an issue to start: {e:#}"));
-                    }
                     Done::Start(message, rows, agents) => {
+                        starting = None;
                         board.notice = Some(message);
                         // With the new status, or the issue would seem started by someone else.
                         board.set_agents(agents);
@@ -359,6 +437,15 @@ where
                 }
             }
         }
+    }
+}
+
+/// Whether the operator did something. Moving a mouse across the board is not enough.
+fn is_input(event: &Event) -> bool {
+    match event {
+        Event::Key(key) => key.kind != KeyEventKind::Release,
+        Event::Mouse(mouse) => mouse.kind != MouseEventKind::Moved,
+        _ => false,
     }
 }
 
@@ -393,7 +480,22 @@ struct Synced {
     synced_from: Option<DateTime<Utc>>,
     skipped: usize,
     rows: Vec<OverviewRow>,
+    /// Issues with an open run.
+    open: BTreeSet<String>,
     released: Released,
+}
+
+impl Synced {
+    /// What decides which issue can start: the issues, and those with undelivered work.
+    fn work(&self) -> (Vec<Issue>, BTreeSet<String>) {
+        let mut issues: Vec<_> = self.rows.iter().map(|r| r.issue.clone()).collect();
+        for issue in &mut issues {
+            issue.last_synced = None;
+        }
+        let mut open = self.open.clone();
+        open.retain(|key| !self.released.blocked.contains_key(key));
+        (issues, open)
+    }
 }
 
 async fn sync_job(config: &Config, db: &Db) -> Done {
@@ -426,7 +528,9 @@ async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
     // A skipped record could be any cached issue, so absence proves nothing.
     let synced_from = (outcome.skipped == 0).then_some(started);
     let rows = current_rows(db, synced_from).await?;
+    let open = db.open_runs().await?;
     Ok(Synced {
+        open: open.into_iter().map(|run| run.issue_key).collect(),
         synced_from,
         skipped: outcome.skipped,
         rows,
@@ -713,14 +817,24 @@ impl Board {
     }
 
     /// The operator asked for a sync. An old message would cover its progress on a
-    /// phone, so clear it. During a start nothing changes. Returns whether to sync.
-    fn refresh(&mut self, idle: bool) -> bool {
-        self.syncing |= idle;
-        if self.syncing {
+    /// phone, so clear it, but not that of a start.
+    fn refresh(&mut self, starting: bool) {
+        self.syncing = true;
+        if !starting {
             self.error = None;
             self.notice = None;
         }
-        idle
+    }
+
+    /// Say that an issue is about to start. An old error would cover the outcome.
+    fn starting(&mut self, key: &str) {
+        let doing = if self.reopens(key) {
+            "reopening"
+        } else {
+            "starting"
+        };
+        self.error = None;
+        self.notice = Some(format!("{doing} {key}…"));
     }
 
     fn finish_sync(&mut self, result: Result<Synced>) {
@@ -728,7 +842,7 @@ impl Board {
         self.fresh = result.is_ok();
         match result {
             Ok(synced) => {
-                self.error = None;
+                self.error = synced.released.error;
                 self.synced_from = synced.synced_from;
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
@@ -1121,6 +1235,7 @@ mod tests {
     use clabby_core::start;
     use ratatui::backend::{ClearType, TestBackend, WindowSize};
     use ratatui::buffer::Cell;
+    use ratatui::crossterm::event::MouseEvent;
     use ratatui::layout::{Position, Size};
     use serde_json::{json, Value};
     use std::convert::Infallible;
@@ -1422,9 +1537,10 @@ mod tests {
             skipped: 0,
             rows: board.rows.clone(),
             released: Released {
-                messages: vec![],
                 blocked: blocked.collect(),
+                ..Released::default()
             },
+            open: BTreeSet::new(),
         }
     }
 
@@ -1485,6 +1601,7 @@ mod tests {
             synced_from: Some(started),
             skipped: 0,
             rows: vec![gone, seen],
+            open: BTreeSet::new(),
             released: Released::default(),
         }));
         let s = screen(&b, 130, 20);
@@ -2117,7 +2234,8 @@ launch = { one = ["one"] }
             screen.shows(30, &["PROJ-12 was not started"]).await;
             next("console.error('no network'); process.exit(1)");
             let key = |c| tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))));
-            key('r').unwrap();
+            // Coming back to the board looks again, though nothing changed.
+            tx.send(Event::FocusGained).unwrap();
             let failed = ["could not look for an issue to start", "no network"];
             screen.shows(30, &failed).await;
             key('q').unwrap();
@@ -2337,23 +2455,23 @@ check = "exit 0"
 base = "HEAD"
 branch = "work/{{ key }}"
 agent = "one"
-review = "node review.mjs {{ key }} {{ branch }}"
+review = "node review.mjs{% for run in runs %} {{ run.key }} {{ run.branch }}{% endfor %}"
 [start.launch]
 one = ["one"]
 "#,
         );
         std::fs::write(&file, text).unwrap();
-        // Each call is logged, then runs the current answer for its issue.
+        // Each call is logged, then prints the current answer for every issue.
         let script = r#"
 import { appendFileSync, readFileSync } from "node:fs";
-const [key, branch] = process.argv.slice(2);
-appendFileSync("calls.log", `${key} ${branch}\n`);
-const answer = readFileSync(`${key}.txt`, "utf8");
-if (answer === "fail") process.exit(1);
-if (answer === "hang") setTimeout(() => {}, 60_000);
+const args = process.argv.slice(2);
+appendFileSync("calls.log", `${args.join(" ")}\n`);
+const answers = args.filter((_, i) => i % 2 === 0).map((key) => [key, readFileSync(`${key}.txt`, "utf8")]);
+if (answers.some(([, answer]) => answer === "hang")) setTimeout(() => {}, 60_000);
 else {
-  const mine = readFileSync("calls.log", "utf8").split(`${key} `).length - 1;
-  process.stdout.write(answer.replace("ROUND", mine));
+  const round = readFileSync("calls.log", "utf8").split("\n").length - 1;
+  const found = answers.filter(([, answer]) => answer).map(([key, answer]) => `"${key}": ${answer}`);
+  process.stdout.write(`{${found.join()}}`.replace("ROUND", round));
 }
 "#;
         std::fs::write(tmp.path().join("review.mjs"), script).unwrap();
@@ -2402,28 +2520,36 @@ else {
         let script = async {
             let first = ["1 need attention", "! PROJ-12", "#1 has conflicts"];
             screen.shows(20, &first).await;
-            // One round at startup and one after the opening sync. It must be over before
-            // the clock jumps, or the jump would exceed its limit.
-            screen.shows(20, &["#2 round 2"]).await;
+            // It must be over before the clock jumps, or the jump would exceed its limit.
+            screen.shows(20, &["#2 round 1"]).await;
             let shown = screen.0.lock().unwrap().to_string();
             assert!(!shown.contains("PR state unknown"), "{shown}");
             let log = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
-            assert!(log.contains("PROJ-12 work/PROJ-12"), "{log}");
+            let all = "PROJ-12 work/PROJ-12 PROJ-31 work/PROJ-31 PROJ-44 work/PROJ-44";
+            assert_eq!(log.trim(), all, "one call for all of them");
+
+            // Only the issue that can't be read is unknown.
+            answer("PROJ-31", r#"{"error": "no access"}"#);
+            skip(REVIEW).await;
+            screen
+                .shows(20, &["#1 has conflicts", "PR state unknown"])
+                .await;
+            assert_eq!(calls(), 2);
 
             // The third round comes from the clock alone.
-            answer("PROJ-12", "fail");
+            answer("PROJ-12", r#"{"text": " ", "attention": true}"#);
             answer("PROJ-31", r#"{"text": 3}"#);
             skip(REVIEW).await;
             screen.shows(20, &["0 need attention"]).await;
             let shown = screen.0.lock().unwrap().to_string();
             assert_eq!(shown.matches("PR state unknown").count(), 2, "{shown}");
-            assert_eq!(calls(), 9);
+            assert_eq!(calls(), 3);
 
             // While a round hangs, keys work and another sync starts no second round.
             answer("PROJ-12", r##"{"text": "#1 merged", "attention": false}"##);
             answer("PROJ-31", "hang");
             skip(REVIEW).await;
-            wait(12).await;
+            wait(4).await;
             send('t');
             send('r');
             screen.shows(5, &["syncing"]).await;
@@ -2431,12 +2557,14 @@ else {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(calls(), 12);
+            assert_eq!(calls(), 4);
 
-            // The limit ends the round, and the one the sync asked for follows.
+            // The limit ends the round, and the one `r` asked for follows.
+            answer("PROJ-31", "");
             skip(Duration::from_secs(30)).await;
-            screen.shows(20, &["#1 merged", "PR state unknown"]).await;
-            wait(15).await;
+            screen.shows(20, &["#1 merged"]).await;
+            assert_eq!(calls(), 5);
+            assert!(!screen.0.lock().unwrap().to_string().contains("unknown"));
             send('q');
         };
         let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
@@ -2444,6 +2572,236 @@ else {
         tokio::time::timeout(Duration::from_secs(300), both)
             .await
             .expect("every state should reach the screen")
+            .unwrap();
+    }
+
+    /// Counts the lines of a file in the project, one per call of a command.
+    fn count(tmp: &assert_fs::TempDir, file: &str) -> usize {
+        let log = std::fs::read_to_string(tmp.path().join(file));
+        log.unwrap_or_default().lines().count()
+    }
+
+    async fn skip(time: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(time).await;
+        tokio::time::resume();
+    }
+
+    /// The real loop: issues and pull requests are checked as often as the situation asks.
+    #[tokio::test]
+    async fn the_board_checks_fast_only_while_it_is_used_or_an_agent_works() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let rex = |state: &str| {
+            let pane = json!({"block_id": "block:1", "window_id": "window:1",
+                "records": [{"state": state}]});
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, json!({"blocks": [pane]}).to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        rex("idle");
+        let script = |name: &str, end: &str| {
+            let log = "require('fs').appendFileSync";
+            let text = format!("{log}('{name}.log', 'x\\n'); {end}");
+            std::fs::write(tmp.path().join(format!("{name}.cjs")), text).unwrap();
+        };
+        let list = "console.log(require('fs').readFileSync('issues.json', 'utf8'))";
+        script("issues", list);
+        script("pulls", "console.log('{}')");
+        script("look", "");
+        let file = tmp.path().join("clabby.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("node tracker.mjs issues.json fetch", "node issues.cjs");
+        let start = r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+next = "node look.cjs"
+max_parallel = 9
+review = "node pulls.cjs"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#;
+        std::fs::write(&file, text + start).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        // A worktree that is not delivered, so its run stays open.
+        let commit =
+            "git init -q && git -c user.name=t -c user.email=t commit -q --allow-empty -m t";
+        let git = clabby_core::runner::run_capture(commit, Some(tmp.path())).await;
+        assert!(git.unwrap().success());
+        let path = tmp.path().to_string_lossy();
+        let mut run = db.insert_run("PROJ-12", "one", "b", &path).await.unwrap();
+        run.state = RunState::Active;
+        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+        db.update_run(&run).await.unwrap();
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let key = |code| tx.send(Event::Key(KeyEvent::from(code))).unwrap();
+        // Issues, pull requests and looks for an issue to start, since the board opened.
+        let checks = async |wanted: [usize; 3], when: &str| {
+            let now = || ["issues.log", "pulls.log", "look.log"].map(|file| count(&tmp, file));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while now() != wanted && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // Long enough for the commands to end, and for one too many to begin.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(now(), wanted, "{when}");
+        };
+        let secs = Duration::from_secs;
+        let script = async {
+            screen.shows(20, &["agent idle"]).await;
+            checks([1, 1, 1], "opened").await;
+            skip(FAST).await;
+            checks([2, 2, 1], "in use, and nothing changed").await;
+            assert!(!screen.0.lock().unwrap().to_string().contains("syncing"));
+
+            skip(IN_USE).await;
+            checks([2, 3, 1], "no longer in use").await;
+            skip(secs(30)).await;
+            checks([2, 3, 1], "not in use").await;
+            skip(secs(30)).await;
+            checks([2, 4, 1], "a minute").await;
+            skip(secs(120)).await;
+            checks([3, 5, 2], "five minutes").await;
+
+            tx.send(Event::FocusLost).unwrap();
+            tx.send(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            }))
+            .unwrap();
+            checks([3, 5, 2], "no input").await;
+            tx.send(Event::FocusGained).unwrap();
+            checks([4, 6, 3], "focus").await;
+            skip(FAST).await;
+            checks([5, 7, 3], "in use after focus").await;
+
+            // Without focus events, the first key does the same, but not the second.
+            skip(IN_USE).await;
+            checks([5, 8, 3], "not in use again").await;
+            key(KeyCode::Down);
+            key(KeyCode::Down);
+            checks([6, 9, 4], "first key").await;
+
+            let issues = tmp.path().join("issues.json");
+            let text = std::fs::read_to_string(&issues).unwrap();
+            std::fs::write(&issues, text.replace("In Review", "Later")).unwrap();
+            skip(FAST).await;
+            checks([7, 10, 5], "an issue changed").await;
+
+            rex("working");
+            skip(IN_USE).await;
+            screen.shows(20, &["agent working"]).await;
+            checks([7, 11, 5], "an agent works").await;
+            skip(FAST).await;
+            checks([7, 12, 5], "only pull requests are fast").await;
+
+            // Failures wait for a minute, unless the operator asks.
+            script("issues", "process.exit(1)");
+            script("pulls", "process.exit(1)");
+            key(KeyCode::Char('r'));
+            screen.shows(20, &["sync failed"]).await;
+            checks([8, 13, 5], "failed").await;
+            tx.send(Event::FocusGained).unwrap();
+            skip(secs(40)).await;
+            checks([8, 13, 5], "too soon").await;
+            key(KeyCode::Char('r'));
+            checks([9, 14, 5], "asked").await;
+            script("issues", list);
+            skip(secs(60)).await;
+            checks([10, 15, 6], "a minute after the failure").await;
+            key(KeyCode::Char('q'));
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        both.await.unwrap();
+    }
+
+    /// The real loop: a start needs no second press because a refresh was under way.
+    #[tokio::test]
+    async fn a_start_during_a_refresh_waits_for_it_and_runs_once() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        std::env::set_var("REX_BLOCK", "block:board");
+        std::fs::write(tmp.path().join("rex.json"), r#"{"blocks":[]}"#).unwrap();
+        // The tracker answers only once the file `go` exists.
+        let wait = r#"
+const fs = require("fs");
+fs.appendFileSync("fetch.log", "x\n");
+const answer = () => fs.existsSync("go") ? console.log(fs.readFileSync("issues.json", "utf8")) : setTimeout(answer, 20);
+answer();
+"#;
+        std::fs::write(tmp.path().join("fetch.cjs"), wait).unwrap();
+        let refuse =
+            "require('fs').appendFileSync('check.log', process.argv[2] + '\\n'); process.exit(1)";
+        std::fs::write(tmp.path().join("check.cjs"), refuse).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("node tracker.mjs issues.json fetch", "node fetch.cjs");
+        let start = r#"
+[start]
+from = "In Progress"
+claim = "Claimed"
+check = "node check.cjs {{ key }}"
+base = "HEAD"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#;
+        std::fs::write(&file, text + start).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let go = tmp.path().join("go");
+        std::fs::write(&go, "").unwrap();
+        refresh(&config, &db).await.unwrap();
+        std::fs::remove_file(&go).unwrap();
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let key = |code| tx.send(Event::Key(KeyEvent::from(code))).unwrap();
+        let script = async {
+            while count(&tmp, "fetch.log") < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            screen.shows(20, &["> PROJ-12"]).await;
+            key(KeyCode::Char('s'));
+            key(KeyCode::Char('s'));
+            screen.shows(5, &["starting PROJ-12…"]).await;
+            key(KeyCode::Right);
+            key(KeyCode::Char('s'));
+            screen.shows(5, &["busy with PROJ-12"]).await;
+            assert_eq!(count(&tmp, "check.log"), 0, "it waits");
+            std::fs::write(&go, "").unwrap();
+            screen.shows(20, &["PROJ-12 was not started"]).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let checked = std::fs::read_to_string(tmp.path().join("check.log")).unwrap();
+            assert_eq!(checked, "PROJ-12\n");
+            key(KeyCode::Char('q'));
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(90), both)
+            .await
+            .expect("the start should run after the refresh")
             .unwrap();
     }
 

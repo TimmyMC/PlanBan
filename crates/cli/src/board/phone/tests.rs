@@ -522,14 +522,16 @@ fn a_refresh_replaces_an_old_message_with_the_sync_status() {
 
     b.notice = Some("Released W-9".to_owned());
     assert!(!show(&b).contains("synced"));
-    assert!(b.refresh(true), "nothing is running, so sync");
+    b.refresh(false);
+    assert!(b.syncing);
     let s = show(&b);
     assert!(s.contains("syncing…") && !s.contains("Released"), "{s}");
 
     // A sync is already running.
     b.notice = Some("Released W-9".to_owned());
-    assert!(!b.refresh(false));
-    assert!(show(&b).contains("syncing…"));
+    b.refresh(false);
+    let s = show(&b);
+    assert!(s.contains("syncing…") && !s.contains("Released"), "{s}");
     let done = synced(&b, &[]);
     b.finish_sync(Ok(done));
     let s = show(&b);
@@ -537,7 +539,7 @@ fn a_refresh_replaces_an_old_message_with_the_sync_status() {
 
     b.finish_sync(Err(anyhow::anyhow!("offline")));
     assert!(show(&b).contains("sync failed: offline"));
-    assert!(b.refresh(true));
+    b.refresh(false);
     let s = show(&b);
     assert!(s.contains("syncing…") && !s.contains("offline"), "{s}");
     b.finish_sync(Err(anyhow::anyhow!("still offline")));
@@ -546,7 +548,8 @@ fn a_refresh_replaces_an_old_message_with_the_sync_status() {
     // An agent is being started.
     b.error = None;
     b.notice = Some("starting W-1…".to_owned());
-    assert!(!b.refresh(false));
+    b.refresh(true);
+    assert!(b.syncing, "it follows the start");
     assert!(show(&b).contains("starting W-1…"));
 }
 

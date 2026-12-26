@@ -123,6 +123,9 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             for (key, reason) in outcome.blocked {
                 println!("{key} was not released: {reason}");
             }
+            if let Some(error) = outcome.error {
+                return Err(anyhow!(error));
+            }
             Ok(())
         }
         Command::Issue(IssueCmd::SetStatus { key, status }) => {
