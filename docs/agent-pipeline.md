@@ -63,11 +63,11 @@ and the owner approves protected changes.
    [testing.md](testing.md) and `bash scripts/gate-guard.sh origin/trunk`.
    Give reviewers fresh contexts without your plan or session.
 
-   - Small change with a clear effect: one reviewer checks repository standards,
-     the issue's intent and criteria, and unnecessary work together.
    - New behavior, engine changes, data loss risk, security impact or any doubt:
      use separate subagents for `mattpocock-skills:code-review` against `origin/trunk`
      (standards and intent) and `ponytail:ponytail-review` (bloat and simpler alternatives).
+   - Otherwise, for a small change with a clear effect, one reviewer checks repository
+     standards, the issue's intent and criteria, and unnecessary work together.
 
    If a skill is missing, do its work directly. For TDD, write one failing test,
    make it pass and refactor before the next. Fix valid findings and rerun affected

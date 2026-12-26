@@ -81,7 +81,9 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart)."
 
 ## 2. Implement
 
-`git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
+- Branch off trunk: `git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
+- Keep the warnings-as-errors check in `just ci` intact:
+  - `cargo clippy --workspace --all-targets -- -D warnings`
 
 Follow [the shared execution procedure](../../docs/agent-pipeline.md#execution)
 from step 3 through merge verification and safe cleanup.

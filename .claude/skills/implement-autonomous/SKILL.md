@@ -115,6 +115,10 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart, auton
 
 ## 5. Build through cleanup
 
+Keep the warnings-as-errors check in `just ci` intact:
+
+- `cargo clippy --workspace --all-targets -- -D warnings`
+
 Follow [the shared execution procedure](../../../docs/agent-pipeline.md#execution)
 from step 3 through merge verification and safe cleanup.
 
