@@ -22,7 +22,7 @@ while (args.length) {
 
 // `compare` fails once the branch is deleted, which only matters while the pull request is open.
 const pulls = ({ alias, branch }) => `
-  ${alias}: pullRequests(headRefName: ${JSON.stringify(branch)}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) {
+  ${alias}: pullRequests(headRefName: ${JSON.stringify(branch)}, first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
     nodes {
       number state isCrossRepository mergeable reviewDecision headRefOid
       baseRef { compare(headRef: ${JSON.stringify(branch)}) { behindBy } }

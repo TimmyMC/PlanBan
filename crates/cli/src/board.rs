@@ -215,6 +215,9 @@ where
         let working = board.agents.values().any(|a| *a == Activity::Working);
         let sync_every = if in_use { FAST } else { SYNC };
         let review_every = if in_use || working { FAST } else { REVIEW };
+        let looks_now = starts_alone && board.fresh;
+        // Goes before a regular sync, or slow syncs would keep it waiting.
+        let look = looks_now && looks.due(LOOK) <= now;
         if job.is_none() {
             if let (Some(key), Some(agent)) = (&starting, waiting.take()) {
                 board.starting(key);
@@ -226,10 +229,10 @@ where
                     agent,
                     board.synced_from,
                 )));
-            } else if syncs.due(sync_every) <= now {
+            } else if syncs.due(sync_every) <= now && (syncs.asked() || !look) {
                 syncs.begin();
                 job = Some(Box::pin(sync_job(config, db)));
-            } else if starts_alone && board.fresh && looks.due(LOOK) <= now {
+            } else if look {
                 looks.begin();
                 job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
             }
@@ -242,7 +245,7 @@ where
         let mut wake = now + LOOK;
         if job.is_none() {
             wake = wake.min(syncs.due(sync_every));
-            if starts_alone && board.fresh {
+            if looks_now {
                 wake = wake.min(looks.due(LOOK));
             }
         }
@@ -279,10 +282,13 @@ where
                 let Some(event) = event else { return Ok(()) };
                 let focused = event == Event::FocusGained;
                 if focused || is_input(&event) {
-                    if focused || used.elapsed() >= IN_USE {
-                        for timer in [&mut syncs, &mut reviews, &mut looks] {
-                            timer.soon();
-                        }
+                    let returned = used.elapsed() >= IN_USE;
+                    if focused || returned {
+                        syncs.soon();
+                        reviews.soon();
+                    }
+                    if returned {
+                        looks.soon();
                     }
                     used = Instant::now();
                 }
@@ -396,8 +402,7 @@ where
                 job = None;
                 match done {
                     Done::Sync(result) => {
-                        let failed = |s: &Synced| s.released.error.is_some();
-                        syncs.end(result.as_ref().is_ok_and(|s| !failed(s)));
+                        syncs.end(result.as_ref().is_ok_and(|s| s.released.error.is_none()));
                         if let Ok(synced) = &result {
                             let found = Some(synced.work());
                             if found != work {
@@ -488,13 +493,14 @@ struct Synced {
 impl Synced {
     /// What decides which issue can start: the issues, and those with undelivered work.
     fn work(&self) -> (Vec<Issue>, BTreeSet<String>) {
-        let mut issues: Vec<_> = self.rows.iter().map(|r| r.issue.clone()).collect();
-        for issue in &mut issues {
-            issue.last_synced = None;
-        }
-        let mut open = self.open.clone();
-        open.retain(|key| !self.released.blocked.contains_key(key));
-        (issues, open)
+        let issues = self.rows.iter().map(|r| Issue {
+            last_synced: None,
+            diverged: false, // about this machine, and gone after one more sync
+            ..r.issue.clone()
+        });
+        let blocked = &self.released.blocked;
+        let open = self.open.iter().filter(|key| !blocked.contains_key(*key));
+        (issues.collect(), open.cloned().collect())
     }
 }
 
@@ -651,6 +657,8 @@ struct Board {
     error: Option<String>,
     /// Outcome of the last action, shown until the next one.
     notice: Option<String>,
+    /// What the last sync had to say.
+    reported: Vec<String>,
 }
 
 impl Board {
@@ -679,6 +687,7 @@ impl Board {
             synced_from: None,
             error: None,
             notice: None,
+            reported: Vec::new(),
         }
     }
 
@@ -847,9 +856,12 @@ impl Board {
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
                 self.blocked = synced.released.blocked;
-                if !synced.released.messages.is_empty() {
-                    self.notice = Some(synced.released.messages.join("; "));
+                // A problem that lasts must not cover newer messages again and again.
+                let messages = synced.released.messages;
+                if !messages.is_empty() && messages != self.reported {
+                    self.notice = Some(messages.join("; "));
                 }
+                self.reported = messages;
             }
             Err(e) => self.error = Some(format!("sync failed: {e}")),
         }
@@ -1578,6 +1590,23 @@ mod tests {
     }
 
     #[test]
+    fn a_lasting_problem_covers_newer_messages_only_once() {
+        let mut b = board();
+        let sync = |b: &mut Board, message: &str| {
+            let mut result = synced(b, &[]);
+            result.released.messages = vec![message.to_owned()];
+            b.finish_sync(Ok(result));
+        };
+        sync(&mut b, "A-1: no access");
+        assert_eq!(b.notice.as_deref(), Some("A-1: no access"));
+        b.notice = Some("A-2 was not started".to_owned());
+        sync(&mut b, "A-1: no access");
+        assert_eq!(b.notice.as_deref(), Some("A-2 was not started"));
+        sync(&mut b, "Released A-1");
+        assert_eq!(b.notice.as_deref(), Some("Released A-1"));
+    }
+
+    #[test]
     fn failed_sync_keeps_cached_rows_and_success_marks_missing_issues() {
         let mut b = board();
         press(&mut b, KeyCode::Down);
@@ -2235,6 +2264,7 @@ launch = { one = ["one"] }
             next("console.error('no network'); process.exit(1)");
             let key = |c| tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))));
             // Coming back to the board looks again, though nothing changed.
+            skip(IN_USE).await;
             tx.send(Event::FocusGained).unwrap();
             let failed = ["could not look for an issue to start", "no network"];
             screen.shows(30, &failed).await;
@@ -2242,7 +2272,7 @@ launch = { one = ["one"] }
         };
         let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
         let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(60), both)
+        tokio::time::timeout(IN_USE * 2, both)
             .await
             .expect("the outcome should reach the screen")
             .unwrap();
@@ -2478,10 +2508,7 @@ else {
         let answer = |key: &str, text: &str| {
             std::fs::write(tmp.path().join(format!("{key}.txt")), text).unwrap();
         };
-        let calls = || {
-            let log = std::fs::read_to_string(tmp.path().join("calls.log"));
-            log.unwrap_or_default().lines().count()
-        };
+        let calls = || count(&tmp, "calls.log");
 
         let config = Config::load(&file).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
@@ -2511,11 +2538,6 @@ else {
             while calls() < calls_wanted {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        };
-        let skip = async |time: Duration| {
-            tokio::time::pause();
-            tokio::time::advance(time).await;
-            tokio::time::resume();
         };
         let script = async {
             let first = ["1 need attention", "! PROJ-12", "#1 has conflicts"];
@@ -2608,7 +2630,8 @@ else {
         rex("idle");
         let script = |name: &str, end: &str| {
             let log = "require('fs').appendFileSync";
-            let text = format!("{log}('{name}.log', 'x\\n'); {end}");
+            let text =
+                format!("{log}('{name}.log', 'x\\n'); {log}('order.log', '{name}\\n'); {end}");
             std::fs::write(tmp.path().join(format!("{name}.cjs")), text).unwrap();
         };
         let list = "console.log(require('fs').readFileSync('issues.json', 'utf8'))";
@@ -2690,41 +2713,53 @@ launch = { one = ["one"] }
             checks([4, 6, 3], "focus").await;
             skip(FAST).await;
             checks([5, 7, 3], "in use after focus").await;
+            tx.send(Event::FocusGained).unwrap();
+            checks([6, 8, 3], "focus while in use").await;
 
             // Without focus events, the first key does the same, but not the second.
             skip(IN_USE).await;
-            checks([5, 8, 3], "not in use again").await;
+            checks([6, 9, 3], "not in use again").await;
             key(KeyCode::Down);
             key(KeyCode::Down);
-            checks([6, 9, 4], "first key").await;
+            checks([7, 10, 4], "first key").await;
 
+            // The next sync is due before this one ends, and still lets the look go first.
             let issues = tmp.path().join("issues.json");
             let text = std::fs::read_to_string(&issues).unwrap();
             std::fs::write(&issues, text.replace("In Review", "Later")).unwrap();
+            script("issues", &format!("setTimeout(() => {list}, 1500)"));
             skip(FAST).await;
-            checks([7, 10, 5], "an issue changed").await;
+            while count(&tmp, "issues.log") < 8 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            script("issues", list);
+            skip(FAST).await;
+            checks([9, 12, 5], "an issue changed").await;
+            let order = std::fs::read_to_string(tmp.path().join("order.log")).unwrap();
+            let order: Vec<_> = order.lines().filter(|name| *name != "pulls").collect();
+            assert!(order.ends_with(&["issues", "look", "issues"]), "{order:?}");
 
             rex("working");
             skip(IN_USE).await;
             screen.shows(20, &["agent working"]).await;
-            checks([7, 11, 5], "an agent works").await;
+            checks([9, 13, 5], "an agent works").await;
             skip(FAST).await;
-            checks([7, 12, 5], "only pull requests are fast").await;
+            checks([9, 14, 5], "only pull requests are fast").await;
 
             // Failures wait for a minute, unless the operator asks.
             script("issues", "process.exit(1)");
             script("pulls", "process.exit(1)");
             key(KeyCode::Char('r'));
             screen.shows(20, &["sync failed"]).await;
-            checks([8, 13, 5], "failed").await;
+            checks([10, 15, 5], "failed").await;
             tx.send(Event::FocusGained).unwrap();
             skip(secs(40)).await;
-            checks([8, 13, 5], "too soon").await;
+            checks([10, 15, 5], "too soon").await;
             key(KeyCode::Char('r'));
-            checks([9, 14, 5], "asked").await;
+            checks([11, 16, 5], "asked").await;
             script("issues", list);
             skip(secs(60)).await;
-            checks([10, 15, 6], "a minute after the failure").await;
+            checks([12, 17, 6], "a minute after the failure").await;
             key(KeyCode::Char('q'));
         };
         let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));

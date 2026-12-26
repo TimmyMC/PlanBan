@@ -114,9 +114,10 @@ nothing you did not approve is saved.
 ### Automatic starts
 
 A board open in Rex starts the most urgent issue that an admin gave a 🚀, with the agent shown in
-its header. It must pass the same checks as with `s`. The board looks for one when you open it or
-return to it, when a sync finds that issues or the work under way changed, and otherwise every five
-minutes. Nothing starts while the board is closed.
+its header. It must pass the same checks as with `s`. Nothing starts while the board is closed.
+
+The board looks for one when you open it or come back after a break, and when a sync finds that
+issues or the work under way changed. Otherwise it looks every five minutes.
 
 At most two started issues have undelivered work at once, set by `max_parallel` in `work.toml`
 (1 if left out). Work you started yourself counts, but `s` always works. An issue's work is

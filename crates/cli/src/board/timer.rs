@@ -36,6 +36,11 @@ impl Timer {
         self.now = true;
     }
 
+    /// Whether it is due for a reason other than its interval.
+    pub(super) fn asked(&self) -> bool {
+        self.soon || self.now
+    }
+
     /// Requests that arrive from here on are for the next check.
     pub(super) fn begin(&mut self) {
         *self = Timer {

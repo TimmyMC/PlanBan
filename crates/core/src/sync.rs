@@ -6,6 +6,7 @@
 //! it" from "someone else changed it" and flag genuine divergence.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::json;
@@ -15,6 +16,9 @@ use crate::db::Db;
 use crate::events::{Event, EventBus};
 use crate::model::Issue;
 use crate::{jsonpath, runner, template, Error, Result};
+
+/// Generous, but a fetch that hangs must not hold up every later one.
+const FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Default, Clone)]
 pub struct SyncOutcome {
@@ -28,7 +32,7 @@ pub struct SyncOutcome {
 /// Pull all issues from the tracker and reconcile them into the local store.
 pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcome> {
     let fetch_cmd = template::render(&config.tracker.fetch, &json!({ "jql": config.tracker.jql }))?;
-    let out = runner::run_capture(&fetch_cmd, Some(&config.repo_dir())).await?;
+    let out = runner::run_capture_within(&fetch_cmd, Some(&config.repo_dir()), FETCH_LIMIT).await?;
     if !out.success() {
         return Err(Error::command(format!(
             "tracker fetch failed (exit {}): {}",
