@@ -660,6 +660,30 @@ fn the_pr_dot_is_colored_and_only_on_the_first_line() {
 }
 
 #[test]
+fn a_new_idea_is_one_tap_or_key_away_whatever_is_selected() {
+    let mut b = phone();
+    assert!(!screen(&b, CLOSED.0, CLOSED.1).contains("+ Idea"));
+    b.ideas = true;
+    for size in [CLOSED, KEYBOARD, (40, 30), (57, 18), (10, 6)] {
+        screen(&b, size.0, size.1); // must not panic
+    }
+    // The counts keep their place on a phone, and wrap on anything narrower.
+    assert!(screen(&b, 57, 30).contains("1 need you   1 in progress   2 ready"));
+    assert!(screen(&b, 40, 30).contains("2 ready"));
+    assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
+    assert_eq!(press(&mut b, KeyCode::Char('n')), Action::Refine(None));
+
+    b.set_rows(vec![]);
+    assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
+    b.set_narrow(false);
+    assert!(screen(&b, 130, 20)
+        .lines()
+        .next()
+        .unwrap()
+        .ends_with("n new idea\""));
+}
+
+#[test]
 fn an_issue_is_refined_with_one_tap_and_its_open_conversation_can_be_visited() {
     let mut b = phone();
     b.refinable = vec!["idea".into()];
@@ -668,7 +692,7 @@ fn an_issue_is_refined_with_one_tap_and_its_open_conversation_can_be_visited() {
         assert!(!b.buttons().iter().any(|(_, b)| *b == Button::Refine));
     }
     select(&mut b, "L-1");
-    let refine = || Action::Refine("L-1".into());
+    let refine = || Action::Refine(Some("L-1".into()));
     assert_eq!(tap(&mut b, "Refine"), refine());
     assert_eq!(press(&mut b, KeyCode::Char('f')), refine());
 

@@ -80,13 +80,14 @@ fn given_worktree(command: &Command, config: &Config) -> Option<String> {
 fn issue_key(command: &Command) -> Option<&str> {
     match command {
         Command::Start { key, .. }
-        | Command::Refine { key }
         | Command::Issue(IssueCmd::SetStatus { key, .. })
         | Command::Session(SessionCmd::Spawn { key, .. } | SessionCmd::Attach { key, .. })
         | Command::Worktree(WorktreeCmd::Add { key, .. })
         | Command::Move { key, .. }
         | Command::Override { key, .. } => Some(key),
-        Command::Focus { key } | Command::Release { key } => key.as_deref(),
+        Command::Refine { key } | Command::Focus { key } | Command::Release { key } => {
+            key.as_deref()
+        }
         _ => None,
     }
 }
@@ -102,7 +103,7 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             Ok(())
         }
         Command::Refine { key } => {
-            let (pane, _) = workspace::refine(config, db, &key).await?;
+            let (pane, _) = workspace::refine(config, db, key.as_deref()).await?;
             rex::focus(&pane).await
         }
         Command::Focus { key } => match key {

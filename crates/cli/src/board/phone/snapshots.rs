@@ -255,6 +255,7 @@ fn board() -> Board {
         row.issue.labels = labels.map(|(name, _)| name.to_owned()).to_vec();
         row.issue.label_colors = labels.map(|(n, c)| (n.to_owned(), c.to_owned())).into();
     }
+    board.ideas = true;
     board.set_narrow(true);
     let agents = [
         ("GH-12".to_owned(), Activity::NeedsPermission),

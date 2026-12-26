@@ -94,6 +94,11 @@ While the pane is open, the board shows `refining` with the agent's state, and m
 the agent waits for your answer. `f` and `g` both return to it. Closing the pane ends it, and
 nothing you did not approve is saved.
 
+For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
+`/refine-issue New idea:` typed. Describe the idea behind it and press Enter. Approve the final text
+to save it as a new issue. Each press opens another conversation, so swipe to one that is already
+open. `clabby refine` without an issue does the same.
+
 ### Automatic starts
 
 After each sync, a board open in Rex starts the most urgent issue that an admin gave a 🚀, with

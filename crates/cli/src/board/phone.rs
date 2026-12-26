@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use ratatui::Frame;
 
 mod chips;
@@ -33,7 +33,11 @@ const READY: &str = "Ready";
 pub(super) enum Target {
     Card(String),
     Button(usize),
+    Idea,
 }
+
+/// The new idea button, with its outline.
+const IDEA_WIDTH: u16 = 10;
 
 pub(super) type Hits = Vec<(Rect, Target)>;
 
@@ -155,7 +159,7 @@ impl Board {
         match button {
             Button::Go => Action::Focus(key),
             // One tap: it claims nothing, and closing its pane undoes it.
-            Button::Refine => Action::Refine(key),
+            Button::Refine => Action::Refine(Some(key)),
             Button::Start if self.already_running(&key) => Action::None,
             Button::Start if self.cannot_reopen(&key) => Action::None,
             Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
@@ -249,6 +253,7 @@ impl Board {
                             return self.press(button, armed);
                         }
                     }
+                    Some((_, Target::Idea)) => return Action::Refine(None),
                     None => {}
                 }
                 return Action::None;
@@ -261,13 +266,45 @@ impl Board {
         Action::None
     }
 
+    /// Draw the new idea button at the right of the header, if ideas can be refined. Returns
+    /// what is left of the header and what can be tapped.
+    pub(super) fn draw_idea(&self, frame: &mut Frame, header: Rect) -> (Rect, Hits) {
+        if !self.ideas {
+            return (header, vec![]);
+        }
+        let [rest, _, area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(IDEA_WIDTH),
+        ])
+        .areas(header);
+        if !self.narrow {
+            // Only the phone layout reads the mouse, so show the key instead.
+            frame.render_widget("n new idea", area);
+            return (rest, vec![]);
+        }
+        let area = Rect {
+            height: area.height.min(3),
+            ..area
+        };
+        let mut text = Paragraph::new("+ Idea").centered();
+        if area.height == 3 {
+            text = text.block(Block::bordered().border_type(BorderType::Rounded));
+        }
+        frame.render_widget(text, area);
+        (rest, vec![(area, Target::Idea)])
+    }
+
     pub(super) fn draw_phone(&self, frame: &mut Frame) -> Drawn {
         let area = frame.area();
         let width = usize::from(area.width);
         let message = self.error.as_ref().or(self.notice.as_ref());
-        let message = message.map_or_else(Vec::new, |m| pack(&m.replace('\n', " "), " ", width));
+        let beside = if self.ideas { IDEA_WIDTH + 1 } else { 0 };
+        let beside = width.saturating_sub(usize::from(beside));
+        let message = message.map_or_else(Vec::new, |m| pack(&m.replace('\n', " "), " ", beside));
+        let counts = self.counts();
         // Leave the list its room whatever a command had to say.
-        let header = 1 + message.len().clamp(1, 4) as u16;
+        let header = 1 + u16::from(counts.width() > beside) + message.len().clamp(1, 4) as u16;
         let tall = area.height >= 40;
         let chips = match self.selected_row() {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
@@ -283,6 +320,11 @@ impl Board {
             .map_or(1, |chips| chips.rows() + u16::from(git.is_some()));
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
+        let header = if self.ideas {
+            header.max(button)
+        } else {
+            header
+        };
         let [header, list, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),
@@ -290,7 +332,7 @@ impl Board {
         ])
         .areas(area);
 
-        let mut lines = vec![self.counts()];
+        let mut lines = vec![counts];
         if message.is_empty() {
             lines.push(Line::from(self.sync_state()).dim());
         }
@@ -300,9 +342,11 @@ impl Board {
             Color::Reset
         };
         lines.extend(message.into_iter().map(|l| Line::from(l).bold().fg(color)));
-        frame.render_widget(Paragraph::new(lines), header);
+        let (header, mut hits) = self.draw_idea(frame, header);
+        let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
+        frame.render_widget(lines, header);
 
-        let mut hits = self.draw_groups(frame, list);
+        hits.extend(self.draw_groups(frame, list));
         let Some(row) = self.selected_row() else {
             return Drawn { hits, chips: None };
         };

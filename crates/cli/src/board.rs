@@ -141,6 +141,7 @@ where
     }
     if let Some(refine) = &config.refine {
         board.refinable.clone_from(&refine.from);
+        board.ideas = !refine.idea.is_empty();
     }
     board.set_rows(overview::build(db).await?);
 
@@ -148,7 +149,8 @@ where
     board.syncing = true;
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
-    let mut focusing: Option<Task<Result<()>>> = None;
+    // Ends with what to tell the operator, if anything.
+    let mut focusing: Option<Task<Result<Option<&str>>>> = None;
     let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -244,7 +246,8 @@ where
                                 let device = rex::device().await?;
                                 let pane = workspace::agent_pane(db, &key).await?;
                                 let shown = rex::show(&pane, &device).await;
-                                shown.with_context(|| format!("cannot go to {key}"))
+                                shown.with_context(|| format!("cannot go to {key}"))?;
+                                Ok(None)
                             };
                             workspace::logged(db, "focus", Some(&key), go).await
                         }));
@@ -254,24 +257,31 @@ where
                         board.notice = Some("busy; try again in a moment".to_owned());
                     }
                     Action::Refine(key) => {
-                        board.notice = Some(format!("opening {key} to refine it…"));
+                        board.notice = Some(match &key {
+                            Some(key) => format!("opening {key} to refine it…"),
+                            None => "opening a pane for your idea…".to_owned(),
+                        });
                         focusing = Some(Box::pin(async move {
                             let refine = async {
                                 let device = rex::device().await;
-                                let (pane, was_open) = workspace::refine(config, db, &key).await?;
+                                let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
                                 if !was_open {
-                                    // The operator chose no existing pane, so their device stays put.
-                                    return rex::focus(&pane).await;
+                                    rex::focus(&pane).await?;
+                                    // The operator chose no existing pane, so their device stays
+                                    // put. A phone does not follow the focus by itself.
+                                    return Ok(narrow.then_some("opened; swipe to its pane"));
                                 }
                                 let shown = rex::show(&pane, &device?).await;
-                                shown.with_context(|| format!("cannot go to {key}"))
+                                shown.context("cannot go to the refining session")?;
+                                Ok(None)
                             };
-                            workspace::logged(db, "refine", Some(&key), refine).await
+                            workspace::logged(db, "refine", key.as_deref(), refine).await
                         }));
                     }
                     Action::Open(url) => {
                         focusing = Some(Box::pin(async move {
-                            workspace::logged(db, "opening a page", None, rex::open(&url)).await
+                            workspace::logged(db, "opening a page", None, rex::open(&url)).await?;
+                            Ok(None)
                         }));
                     }
                     Action::None => {}
@@ -291,7 +301,10 @@ where
             }
             focused = finished(&mut focusing) => {
                 focusing = None;
-                board.notice = focused.err().map(|e| format!("{e:#}"));
+                board.notice = match focused {
+                    Ok(message) => message.map(str::to_owned),
+                    Err(e) => Some(format!("{e:#}")),
+                };
             }
             _ = ticks.tick(), if polling.is_none() => {
                 measured = false;
@@ -501,8 +514,8 @@ enum Action {
     Refresh,
     Start(String),
     Focus(String),
-    /// Open or return to the conversation that refines an issue.
-    Refine(String),
+    /// Open or return to the conversation that refines an issue, or open one for a new idea.
+    Refine(Option<String>),
     /// Open a web page.
     Open(String),
     Quit,
@@ -518,6 +531,8 @@ struct Board {
     refining: HashMap<String, Activity>,
     /// The statuses an issue can be refined from.
     refinable: Vec<String>,
+    /// Whether a new idea can be refined.
+    ideas: bool,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
     /// Why the last sync could not clean up a workspace, by issue key; never saved.
@@ -558,6 +573,7 @@ impl Board {
             agents: HashMap::new(),
             refining: HashMap::new(),
             refinable: Vec::new(),
+            ideas: false,
             reviews: HashMap::new(),
             blocked: BTreeMap::new(),
             starters: Vec::new(),
@@ -760,15 +776,17 @@ impl Board {
             KeyCode::Char('a') => self.next_attention(),
             KeyCode::Char('t') => self.toggle_starter(),
             KeyCode::Char('f') => {
-                return self.selected.clone().map_or(Action::None, Action::Refine);
+                let key = self.selected.clone();
+                return key.map_or(Action::None, |key| Action::Refine(Some(key)));
             }
+            KeyCode::Char('n') => return Action::Refine(None),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
                 };
                 let refining = self.refining.contains_key(&key) && !self.agents.contains_key(&key);
                 if c == 'g' && refining {
-                    return Action::Refine(key);
+                    return Action::Refine(Some(key));
                 }
                 let outside = self.selected_row().is_some_and(|r| self.started_outside(r));
                 if c == 'g' && outside {
@@ -863,12 +881,13 @@ impl Board {
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(if self.narrow && self.ideas { 3 } else { 2 }),
             Constraint::Min(0),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
 
+        let (header, hits) = self.draw_idea(frame, header);
         frame.render_widget(Paragraph::new(self.header()), header);
         frame.render_widget(Text::from_iter(help), footer);
         match showing {
@@ -880,7 +899,7 @@ impl Board {
             }
             None => self.draw_columns(frame, body),
         }
-        phone::Drawn::default()
+        phone::Drawn { hits, chips: None }
     }
 
     fn sync_state(&self) -> String {
@@ -1947,7 +1966,7 @@ launch = { one = ["one"] }
         std::env::set_var("REX_BLOCK", "block:board");
         let file = tmp.path().join("clabby.toml");
         let mut text = std::fs::read_to_string(&file).unwrap();
-        text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\n");
+        text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\nidea = [\"one\"]\n");
         std::fs::write(&file, text).unwrap();
         let config = Config::load(&file).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
@@ -2072,6 +2091,15 @@ launch = { one = ["one"] }
             while calls("focus").last().unwrap() != "focus -s session:1 block:101" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            while screen.0.lock().unwrap().to_string().contains("opening") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // Nor is a new idea, which gets its own pane beside that one.
+            send('n');
+            while calls("focus").last().unwrap() != "focus -s session:1 block:102" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(calls("-C"), sent);
             send('q');
         };
         let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
