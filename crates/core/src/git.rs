@@ -158,12 +158,36 @@ pub async fn files_at_risk(worktree: &Path, disposable: &[String]) -> Result<Vec
         })
     };
     let at_risk = |line: &&str| !line.strip_prefix("!! ").is_some_and(may_delete);
-    Ok(out
-        .stdout
-        .lines()
-        .filter(at_risk)
+    let shown = out.stdout.lines().filter(at_risk);
+    let mut files: Vec<_> = shown
         .map(|line| line.get(3..).unwrap_or(line).to_owned())
-        .collect())
+        .collect();
+    files.extend(hidden_changes(worktree).await?);
+    Ok(files)
+}
+
+/// Changed files that `git status` leaves out, because someone marked them with
+/// `git update-index --skip-worktree` or `--assume-unchanged`.
+async fn hidden_changes(worktree: &Path) -> Result<Vec<String>> {
+    // `<mark> <mode> <hash> <stage>\t<path>`, where S or a small letter hides changes.
+    let tracked = git_ok(worktree, "ls-files -v -s -z").await?;
+    let mut changed = Vec::new();
+    for entry in tracked.split('\0') {
+        let Some((facts, file)) = entry.split_once('\t') else {
+            continue;
+        };
+        let hidden = facts.starts_with(|mark: char| mark == 'S' || mark.is_ascii_lowercase());
+        // A sparse checkout marks the files that it leaves out.
+        if !hidden || !worktree.join(file).exists() {
+            continue;
+        }
+        let now = git(worktree, &format!("hash-object -- \"{file}\"")).await?;
+        // A file that git can't read counts as changed.
+        if !now.success() || facts.split(' ').nth(2) != Some(now.stdout.trim()) {
+            changed.push(format!("{file} (hidden from git status)"));
+        }
+    }
+    Ok(changed)
 }
 
 /// Whether a local branch with exactly this name exists.

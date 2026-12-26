@@ -215,7 +215,7 @@ pub async fn prepare(
         db.update_run(&run).await?;
     }
     if run.state == RunState::Claimed {
-        create_workspace(db, config, start, &run).await?;
+        create_workspace(db, config, start, &mut run).await?;
     }
     Ok(Prepared::Launch { run, argv })
 }
@@ -271,18 +271,31 @@ async fn new_run(
             "agent '{agent}' is not in [start.launch]"
         )));
     }
+    let (branch, path) = free_names(config, start, key).await?;
+    db.insert_run(key, agent, &branch, &path).await
+}
+
+/// The first branch and folder for an issue that nothing uses yet. An earlier start keeps
+/// its branch, and a folder can be the operator's own or still be listed by git after it
+/// disappeared.
+async fn free_names(config: &Config, start: &StartConfig, key: &str) -> Result<(String, String)> {
+    let repo = config.repo_dir();
     let name = template::render(&start.branch, &json!({ "key": key }))?;
-    // An earlier start of this issue keeps its branch, so take the next free name.
     let mut branch = name.clone();
     let mut attempt = 1;
-    while git::branch_exists(&config.repo_dir(), &branch).await? {
+    while git::branch_exists(&repo, &branch).await? {
         attempt += 1;
         branch = format!("{name}-{attempt}");
     }
     // Absolute, because the terminal does not share this process's directory.
-    let path = std::path::absolute(config.worktrees_dir().join(key))?;
-    db.insert_run(key, agent, &branch, &path.display().to_string())
-        .await
+    let folder = std::path::absolute(config.worktrees_dir().join(key))?;
+    let mut path = folder.clone();
+    let mut attempt = 1;
+    while path.exists() || git::is_listed(&repo, &path).await? {
+        attempt += 1;
+        path = folder.with_file_name(format!("{key}-{attempt}"));
+    }
+    Ok((branch, path.display().to_string()))
 }
 
 fn argv(start: &StartConfig, run: &Run) -> Result<Vec<String>> {
@@ -297,20 +310,21 @@ fn argv(start: &StartConfig, run: &Run) -> Result<Vec<String>> {
         .collect()
 }
 
-async fn create_workspace(db: &Db, config: &Config, start: &StartConfig, run: &Run) -> Result<()> {
+async fn create_workspace(
+    db: &Db,
+    config: &Config,
+    start: &StartConfig,
+    run: &mut Run,
+) -> Result<()> {
     let repo = config.repo_dir();
-    let path = Path::new(&run.worktree_path);
-    if !is_our_worktree(&repo, path, Some(&run.branch)).await? {
-        if path.exists() {
-            return Err(Error::other(format!(
-                "{} already exists and is not the worktree for {}",
-                path.display(),
-                run.branch
-            )));
-        }
+    if !is_our_worktree(&repo, Path::new(&run.worktree_path), Some(&run.branch)).await? {
+        // Its names may have been taken since, also by an interrupted attempt of its own.
+        (run.branch, run.worktree_path) = free_names(config, start, &run.issue_key).await?;
+        db.update_run(run).await?;
         if let Some(refresh) = &start.refresh {
             command(config, "updating the base failed", refresh, &context(run)).await?;
         }
+        let path = Path::new(&run.worktree_path);
         git::add_worktree(&repo, path, Some(&run.branch), true, Some(&start.base)).await?;
     }
     db.upsert_worktree(&crate::model::Worktree {
