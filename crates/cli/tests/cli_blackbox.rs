@@ -1607,9 +1607,9 @@ launch = ["agent-one", "/refine {{ key }}"]
     fn a_folder_someone_else_removed_is_not_taken_for_released_work() {
         let p = finished();
         std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
-        p.run(&["release"])
-            .success()
-            .stdout(contains("PROJ-1 was not released: its folder is missing"));
+        p.run(&["release"]).success().stdout(contains(
+            "its folder is missing; `clabby release PROJ-1` discards this start",
+        ));
         assert_eq!(p.releases(), 0);
         // The same if the whole drive is gone.
         std::fs::rename(p.path("wt"), p.path("elsewhere")).unwrap();

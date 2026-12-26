@@ -381,9 +381,8 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
                 }
             },
             Ok(Cleanup::Missing) => {
-                let reason = format!(
-                    "its folder is missing, but git still lists it; `clabby release {key}` closes it"
-                );
+                let reason =
+                    format!("its folder is missing; `clabby release {key}` discards this start");
                 log("cleanup", &Err(anyhow!(reason.clone())));
                 reason
             }
