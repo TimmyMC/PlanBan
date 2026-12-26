@@ -1,6 +1,6 @@
 ---
 name: self-improve
-description: Use when the operator authorizes capturing reusable Clabby guidance in a new or updated skill.
+description: Capture a reusable, repo-specific learning as a new or updated skill so future agents don't re-derive it. Use right after you solve a non-obvious problem, discover a gotcha, or work out a multi-step procedure that will recur in this codebase.
 ---
 
 # Self-improve: turn a hard-won learning into a skill
@@ -9,7 +9,7 @@ During a [workflow retro](../../../docs/agent-pipeline.md#retro), keep findings
 on #274. The operator decides in a grilling session. A retro never edits code,
 instructions, skills, CI or permissions.
 
-For authorized skill work, check existing upstream skills first and keep only
+Outside a retro, check existing upstream skills first and keep only
 Clabby-specific guidance locally.
 
 ## When to capture (and when not to)

@@ -113,8 +113,9 @@ CODEOWNERS marks the same paths for required review. Run it locally before pushi
 `scripts/gate-guard.sh origin/trunk`.
 
 **Skills & self-improvement.** Reusable, repo-specific know-how lives in `.claude/skills/`;
-a `SessionStart` hook lists them each session. Follow the [retro](docs/agent-pipeline.md#retro)
-for findings. Use `self-improve` to capture a skill only after the operator authorizes it.
+a `SessionStart` hook lists them each session. When you solve something non-obvious that
+will recur, capture it via the `self-improve` skill (add/update a `SKILL.md`).
+During a [retro](docs/agent-pipeline.md#retro), send findings to #274 without editing skills.
 
 Lints: crate roots set `#![warn(clippy::all)]` with the doc/style nags allowed; CI runs
 `clippy -D warnings`. Don't enable `clippy::pedantic` broadly — it's high-noise; the
