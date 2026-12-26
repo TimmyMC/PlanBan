@@ -86,7 +86,7 @@ pub fn shell(cmd_line: &str) -> Command {
         // `cmd` finds no programs at all when PATH is longer than 8,191 characters, and
         // nested shells often repeat its folders. The first of each is the one that counts.
         // ponytail: 8,191 different characters still fail; that needs a shorter PATH.
-        if let Some(path) = std::env::var_os("PATH") {
+        if let Some(path) = std::env::var_os("PATH").filter(|path| path.len() > 8191) {
             let mut seen = std::collections::HashSet::new();
             let once = std::env::split_paths(&path).filter(|dir| seen.insert(dir.clone()));
             if let Ok(path) = std::env::join_paths(once) {
