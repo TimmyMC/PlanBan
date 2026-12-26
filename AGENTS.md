@@ -11,13 +11,16 @@ device in that session. Verify the client and destination by full IDs first.
 If either is ambiguous, missing or unsupported, stop and tell me. Never guess,
 cycle through panes, switch other devices or move focus in the background.
 
-For that jump only, use exact server focus and the client's session.select
+For that jump only, use `rex focus` on the exact pane and the client's `session.select`
 with the verified session and window IDs. No other client action is allowed.
 Never use Remote Control to send input, run commands, access the clipboard,
 open links or files, change settings, or create, close or rearrange panes.
 This applies to tests, scripts, hooks and delegated agents too. Never bypass
 these limits through another interface. Enabling Remote Control grants no
-standing permission. A split preference grants no client control.
+standing permission.
+
+This rule covers Rex client control. Separately authorized server operations
+such as Clabby starting or closing an agent pane grant no client control.
 
 ## What this is
 
