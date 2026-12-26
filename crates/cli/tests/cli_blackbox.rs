@@ -1329,6 +1329,17 @@ launch = ["agent-one", "/refine {{ key }}"]
     }
 
     #[test]
+    fn an_interrupted_check_for_hidden_changes_can_be_repeated() {
+        let p = finished();
+        let hide = ["update-index", "--skip-worktree", "clabby.toml"];
+        p.git("wt/PROJ-1", &hide);
+        // What a crash leaves behind while git writes the second index.
+        let index = p.git("wt/PROJ-1", &["rev-parse", "--git-path", "index"]);
+        std::fs::write(format!("{index}.clabby.lock"), "").unwrap();
+        p.run(&["release", "PROJ-1"]).success();
+    }
+
+    #[test]
     fn a_missing_file_that_git_was_told_to_hide_loses_nothing() {
         let p = finished();
         let flag = ["update-index", "--skip-worktree", "clabby.toml"];
