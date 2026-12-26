@@ -485,7 +485,9 @@ fn warnings_are_logged_and_printed_to_stderr() {
     let tmp = project();
     let config = tmp.path().join("clabby.toml");
     let mut text = std::fs::read_to_string(&config).unwrap();
-    text.push_str("[hooks]\npost_transition = [\"node hook.mjs\", \"node missing.mjs\"]\n");
+    text.push_str(
+        "[hooks]\npost_transition = [\"echo fine\", \"node hook.mjs\", \"node missing.mjs\"]\n",
+    );
     std::fs::write(&config, text).unwrap();
     let hook = "console.error('no\\nsound'); process.exit(1)";
     std::fs::write(tmp.path().join("hook.mjs"), hook).unwrap();
