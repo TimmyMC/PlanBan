@@ -461,9 +461,12 @@ fn a_failure_about_an_issue_names_it_and_its_worktree() {
     run(&["worktree", "add", "PROJ-31", "--base", "HEAD"]).success();
     run(&["move", "PROJ-31", "Nowhere"]).failure();
     run(&["move", "PROJ-31", "Done"]).failure();
+    run(&["worktree", "add", "PROJ-12", "--base", "missing"]).failure();
 
     let log = log_entries(tmp.path());
-    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log.len(), 3, "{log:?}");
+    let added = Path::new(log[2]["worktree"].as_str().unwrap());
+    assert!(added.ends_with("wt/PROJ-12"), "{}", log[2]);
     for (entry, cause) in log
         .iter()
         .zip(["no transition", "required step 'gate' failed"])
@@ -817,6 +820,19 @@ two = ["agent-two"]
     }
 
     // ---- start ------------------------------------------------------------------
+
+    #[test]
+    fn a_start_that_fails_before_it_has_a_worktree_logs_where_it_would_be() {
+        let p = Project::new();
+        p.git("repo", &["remote", "set-url", "origin", "missing.git"]);
+        p.run(&["start", "PROJ-1"]).failure();
+        let log = super::log_entries(&p.path("repo"));
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0]["issue"], "PROJ-1");
+        let worktree = PathBuf::from(log[0]["worktree"].as_str().unwrap());
+        assert!(worktree.ends_with("wt/PROJ-1"), "{worktree:?}");
+        assert!(!worktree.exists());
+    }
 
     #[test]
     fn start_claims_creates_a_worktree_and_launches_the_agent() {

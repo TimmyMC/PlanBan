@@ -46,12 +46,34 @@ async fn main() -> Result<()> {
 
     let db = Db::connect(config.db_file()).await;
     let db = db.context("opening database");
-    log::outcome("command", key, None, &db);
+    let given = given_worktree(&cli.command, &config);
+    log::outcome("command", key, given.as_deref(), &db);
     let db = db?;
-    if let Some(key) = key {
-        log.about(key, db.worktree_path(key).await);
+    let Some(key) = key else {
+        return workspace::logged(&db, "command", None, run(cli.command, &config, &db)).await;
+    };
+    let known = async || match &given {
+        Some(path) => Some(path.clone()),
+        None => db.worktree_path(key).await,
+    };
+    log.about(key, known().await);
+    let result = run(cli.command, &config, &db).await;
+    // Asked again, because the command may have created it.
+    log::outcome("command", Some(key), known().await.as_deref(), &result);
+    result
+}
+
+/// The worktree that a command names itself, before the database knows it.
+fn given_worktree(command: &Command, config: &Config) -> Option<String> {
+    match command {
+        Command::Session(SessionCmd::Attach { worktree, .. }) => Some(worktree.clone()),
+        Command::Worktree(WorktreeCmd::Add { key, path, .. }) => {
+            let default = || config.worktrees_dir().join(key);
+            let path = path.clone().unwrap_or_else(default);
+            Some(path.to_string_lossy().into_owned())
+        }
+        _ => None,
     }
-    workspace::logged(&db, "command", key, run(cli.command, &config, &db)).await
 }
 
 /// The issue that a command is about, if it is about one.

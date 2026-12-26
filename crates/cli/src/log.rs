@@ -57,10 +57,13 @@ pub fn install(config: &Config, command: &Command) -> &'static Log {
     } else {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"))
     };
+    let printed = filter_fn(|event| {
+        event.target() != LOG_ONLY && event.fields().field("recovered").is_none()
+    });
     let stderr = tracing_subscriber::fmt::layer()
         .with_writer(io::stderr)
         .with_ansi(io::stderr().is_terminal())
-        .with_filter(shown.and(filter_fn(|event| event.target() != LOG_ONLY)));
+        .with_filter(shown.and(printed));
     let _ = tracing_subscriber::registry()
         .with(log)
         .with(stderr)
@@ -241,6 +244,10 @@ pub(crate) mod tests {
 
     /// Log what this thread does to the project, as a board does, until the guard is dropped.
     pub(crate) fn capture(config: &Config) -> DefaultGuard {
+        // With a single subscriber, `tracing` lets whichever thread reaches an event first
+        // decide for all threads whether anyone wants it. A second one prevents that.
+        static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(tracing_subscriber::registry()));
         let log: &'static Log = Box::leak(Box::new(Log::new(config, true)));
         tracing_subscriber::registry().with(log).set_default()
     }

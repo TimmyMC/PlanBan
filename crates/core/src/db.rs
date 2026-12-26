@@ -563,6 +563,10 @@ impl Db {
 
     /// Where an issue is worked on, for a log entry. `None` also if that can't be read.
     pub async fn worktree_path(&self, issue_key: &str) -> Option<String> {
+        // A start that failed early has not recorded its worktree separately yet.
+        if let Ok(Some(run)) = self.open_run(issue_key).await {
+            return Some(run.worktree_path);
+        }
         let worktree = self.worktree_for_issue(issue_key).await.ok()?;
         worktree.map(|w| w.path)
     }
