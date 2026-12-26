@@ -59,13 +59,16 @@ enum Button {
 impl Board {
     /// Put what the operator can act on before the other statuses. Without a configured
     /// start the statuses mean nothing to us, so only what needs the operator moves.
+    /// With one, the statuses that lead up to ready come closest first.
     pub(super) fn phone_groups<'a>(
         &self,
-        columns: Vec<(&'a str, Vec<usize>)>,
+        mut columns: Vec<(&'a str, Vec<usize>)>,
     ) -> Vec<(&'a str, Vec<usize>)> {
         let mut groups: Vec<(&str, Vec<usize>)> = vec![(NEEDS_YOU, vec![])];
         let start = <&[String; 2]>::try_from(self.first.as_slice()).ok();
-        if start.is_some() {
+        if let Some([_, ready]) = start {
+            let before = columns.iter().position(|(status, _)| status == ready);
+            columns[..before.unwrap_or(0)].reverse();
             groups.extend([IN_PROGRESS, READY].map(|name| (name, vec![])));
         }
         for (status, rows) in columns {
@@ -91,6 +94,16 @@ impl Board {
         }
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
+    }
+
+    /// The three statuses that lead up to ready have a color, by how close they are.
+    fn color_before_ready(&self, status: &str) -> Option<Color> {
+        let ready = self.first.get(1)?;
+        let before = self.states.iter().position(|s| s == ready)?;
+        let mut closest = self.states[..before].iter().rev();
+        let distance = closest.position(|s| s == status)?;
+        let colors = [Color::Cyan, Color::Yellow, Color::Magenta];
+        colors.get(distance).copied()
     }
 
     fn buttons(&self) -> Vec<(String, Button)> {
@@ -367,7 +380,7 @@ impl Board {
                 NEEDS_YOU => Color::Red,
                 IN_PROGRESS => Color::Blue,
                 READY => Color::Green,
-                _ => Color::Reset,
+                _ => self.color_before_ready(name).unwrap_or(Color::Reset),
             };
             let title = heading(name);
             let rule = "─".repeat(width.saturating_sub(title.chars().count() + 1));

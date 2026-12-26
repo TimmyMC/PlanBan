@@ -124,9 +124,15 @@ pub struct StartConfig {
     pub claim: String,
     /// Eligibility check. Any non-zero exit refuses the start.
     pub check: String,
-    /// Prints the key of an issue the board should start by itself, or nothing.
+    /// Prints the key of an issue the board should start by itself, or nothing. Sees the
+    /// undelivered work as `running`, a list with `key`, `branch` and `worktree_path`, so
+    /// that it can avoid an issue that would conflict with it.
     #[serde(default)]
     pub next: Option<String>,
+    /// `next` is not asked while this many started issues have undelivered work. Starts
+    /// by hand count, but are never refused.
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: usize,
     /// Commit or ref new branches start from.
     pub base: String,
     /// Optional command that updates `base` first.
@@ -171,6 +177,10 @@ pub struct CronConfig {
     pub schedule: String,
     /// A built-in action name the driver knows how to run (e.g. "sync").
     pub action: String,
+}
+
+fn default_max_parallel() -> usize {
+    1
 }
 
 fn default_true() -> bool {

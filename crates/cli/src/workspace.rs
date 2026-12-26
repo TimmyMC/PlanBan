@@ -16,6 +16,9 @@ use crate::rex::{self, Activity, Pane};
 /// record of it: once closed, nothing is left to resume or clean up.
 const REFINE: &str = "Refine ";
 
+/// Why a workspace is kept while its agent may still use it.
+pub const PANE_OPEN: &str = "its agent pane is still open";
+
 fn pane(run: &Run) -> Result<Option<Pane>> {
     let saved = run.terminal.as_deref().map(serde_json::from_str);
     saved.transpose().context("reading the saved Rex pane")
@@ -109,18 +112,16 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<HashMap<Str
     Ok(refining)
 }
 
-/// The issue to start without asking, if any. One at a time: not while a started issue
-/// has undelivered work. Those in `blocked` only wait for their workspace to be removed.
+/// The issue to start without asking, if any. Runs in `blocked` don't count as under way:
+/// they only wait for their workspace to be removed.
 pub async fn next(
     config: &Config,
     db: &Db,
     blocked: &BTreeMap<String, String>,
 ) -> Result<Option<String>> {
-    let runs = db.open_runs().await?;
-    if runs.iter().any(|r| !blocked.contains_key(&r.issue_key)) {
-        return Ok(None);
-    }
-    Ok(start::next(config).await?)
+    let mut running = db.open_runs().await?;
+    running.retain(|r| !blocked.contains_key(&r.issue_key));
+    Ok(start::next(config, &running).await?)
 }
 
 /// What the agent of every open run is doing right now, by issue key. Read-only.
@@ -185,7 +186,7 @@ async fn try_release(config: &Config, db: &Db, key: &str) -> Result<String> {
     let run = db.open_run(key).await?;
     let mut run = run.context("it has no workspace to release")?;
     if open_pane(&run).await?.is_some() {
-        bail!("its agent pane is still open");
+        bail!(PANE_OPEN);
     }
     start::release(db, config, &mut run).await?;
     Ok(format!("Released {key}. Branch {} is kept", run.branch))

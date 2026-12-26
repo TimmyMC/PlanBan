@@ -21,6 +21,11 @@ breakdown to the operator. This overrides automatic publishing and assignment
 of the upstream `ready-for-agent` role. Unless the operator requested publication,
 stop after presenting the draft. Never post comments or edit labels in draft mode.
 
+Under `## Likely files`, list the paths the change will probably touch, in backticks. A path ending
+in `/` covers everything below it. It is a best guess that decides what may start in parallel, not
+a boundary. Use a native blocker only when one issue needs the result of another, not because they
+share files.
+
 To grill an idea or an issue, the operator invokes
 [`refine-issue`](../../.claude/skills/refine-issue/SKILL.md). It records their intent and the
 options they rejected. Their approval of its final text is the request to publish that issue.

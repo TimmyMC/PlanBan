@@ -18,8 +18,27 @@ and the owner approves protected changes.
    operator that the board cannot open the agent.
 3. **Build.** Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
    comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
-   issue, branch and worktree path. Test the behavior, run `just ci` and the
+   issue, branch and worktree path.
+
+   Before you plan, check that the issue still fits the code, because it may have waited a while.
+   Find when it was last refined, or use its creation date if it never was. Then read what changed
+   on `origin/trunk` since, in its `Likely files` and anything else it relies on:
+
+   ```bash
+   gh api --paginate 'repos/{owner}/{repo}/issues/N/timeline' \
+     --jq '.[] | select(.event == "labeled" and .label.name == "status:refined") | .created_at' | tail -1
+   git log --since=DATE origin/trunk -- PATHS
+   ```
+
+   - **Still right:** build it.
+   - **Details changed, same intent and criteria:** adapt, and explain the difference in the PR.
+   - **Already solved, or the intent or a criterion no longer fits:** change nothing. Tell the
+     operator what changed and what you recommend, and wait for their decision.
+
+   Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
+   The issue's `Likely files` are a guess for planning parallel starts, not a limit: edit any file
+   the best solution needs, without asking or updating the issue.
 4. **Publish.** Check for an existing PR by repository and branch first. Push
    as Zlyzart and open one ready-for-review PR into `trunk`.
    Include evidence and use `Closes #N` only
@@ -75,6 +94,24 @@ agent that sees neither the others nor the builder's session. They end in one Gi
 An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
 be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
 points never do.
+
+### Testing the reviewer
+
+Run `python review-cases/run.py` from the repository root whenever the ordinary
+review instructions or model change. Use a signed-in Claude Code CLI and a
+checkout with the history for the commit pinned as `BASE` in the runner. Budget
+for three independent agents per review and up to three concurrent reviews.
+They read local snapshots in place of GitHub. Results stay local.
+
+When a real defect slips through, add a small, self-contained example to
+[`cases.json`](../review-cases/cases.json). Include the issue and a unified
+diff against that pinned commit. Keep the issue and diff neutral. Run
+`python -B review-cases/test_run.py` to check the patches offline. Set `defect`
+to the specific failure a blocking finding must name, or `null` for an approval.
+A separate model call matches a finding against that key. Inspect the printed
+reviews alongside the totals. Errors, misses and false alarms exit nonzero.
+For a miss or false alarm, improve the general instructions and rerun. After
+three attempts, report any remaining failures to the operator.
 
 ## Finding runs that went wrong
 
