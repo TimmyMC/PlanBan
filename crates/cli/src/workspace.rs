@@ -121,28 +121,21 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
     let _lock = start::lock(config)?;
     let refining = rex::labelled(&here.session, REFINE).await?;
     let label = key.unwrap_or(NEW_IDEA);
-    let mut open = None;
     for (_, pane) in refining.iter().filter(|(open, _)| open == label) {
         if key.is_some() || awaits_idea(pane).await? {
-            open = Some(pane);
-            break;
+            return Ok((pane.clone(), true));
         }
     }
-    match open {
-        Some(pane) => Ok((pane.clone(), true)),
-        None => {
-            let (cwd, argv) = start::refine(db, config, key).await?;
-            let runs = db.open_runs().await?;
-            let agents = runs.iter().filter_map(|r| pane(r).ok()?);
-            let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
-            let label = format!("{REFINE}{label}");
-            let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
-            // Closing at once means that the command failed, so that is no expected answer.
-            let shown = rex::focus(&pane).await;
-            shown.map_err(|e| anyhow!("{e:#}"))?;
-            Ok((pane, false))
-        }
-    }
+    let (cwd, argv) = start::refine(db, config, key).await?;
+    let runs = db.open_runs().await?;
+    let agents = runs.iter().filter_map(|r| pane(r).ok()?);
+    let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
+    let label = format!("{REFINE}{label}");
+    let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
+    // Closing at once means that the command failed, so that is no expected answer.
+    let shown = rex::focus(&pane).await;
+    shown.map_err(|e| anyhow!("{e:#}"))?;
+    Ok((pane, false))
 }
 
 /// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.

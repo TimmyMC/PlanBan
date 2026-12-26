@@ -280,192 +280,189 @@ where
             stale = false;
         }
         tokio::select! {
-                   event = input.recv() => {
-                       let Some(event) = event else { return Ok(()) };
-                       let focused = event == Event::FocusGained;
-                       if focused || is_input(&event) {
-                           let returned = used.elapsed() >= IN_USE;
-                           if focused || returned {
-                               syncs.soon();
-                               reviews.soon();
-                           }
-                           if returned {
-                               looks.soon();
-                           }
-                           used = Instant::now();
-                       }
-                       let action = match event {
-                           Event::Key(key) => board.on_key(key),
-                           Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
-                           _ => continue, // a resize just redraws
-                       };
-                       match action {
-                           Action::Quit => return Ok(()),
-                           Action::Refresh => {
-                               board.refresh(starting.is_some());
-                               syncs.now();
-                               reviews.now();
-                           }
-                           Action::Start(key) => match &starting {
-                               Some(other) if *other != key => {
-                                   let busy = format!("busy with {other}; press s again when it finishes");
-                                   board.notice = Some(busy);
-                               }
-                               under_way => {
-                                   if under_way.is_none() {
-                                       waiting = Some(board.starter.clone());
-                                   }
-                                   board.starting(&key);
-                                   starting = Some(key);
-                               }
-                           }
-                           Action::Focus(key) => {
-                               focusing = Some(Box::pin(async move {
-                                   let go = async {
-                                       let device = rex::device().await?;
-                                       let pane = workspace::agent_pane(db, &key).await?;
-                                       let shown = rex::show(&pane, &device).await;
-                                       shown.with_context(|| format!("cannot go to {key}"))?;
-                                       Ok(None)
-                                   };
-                                   workspace::logged(db, "focus", Some(&key), go).await
-                               }));
-                           }
-                           // Dropping one that is about to open a pane could open a second one.
-                           Action::Refine(_) if focusing.is_some() => {
-                               board.notice = Some("busy; try again in a moment".to_owned());
-                           }
-                           Action::Refine(key) => {
-                               board.notice = Some(match &key {
-                                   Some(key) => format!("opening {key} to refine it…"),
-                                   None => "opening a pane for your idea…".to_owned(),
-                               });
-                               focusing = Some(Box::pin(async move {
-                                   let refine = async {
-                                       let device = rex::device().await;
-                                       let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
-                                       if !was_open {
-                                           if !narrow {
-                                               return Ok(None);
-                                           }
-                                           // A phone does not follow the focus by itself. The operator
-                                           // chose this for a new idea only, see AGENTS.md.
-                                           if key.is_some() {
-                                               return Ok(Some("opened; swipe to its pane".to_owned()));
-                                           }
-                                           let shown = match device {
-        Ok(device) => rex::show(&pane, &device).await,
-        Err(e) => Err(e),
-        };
-                                           log::outcome("showing a new pane", None, None, &shown);
-                                           let hidden = |e| format!("opened, but not shown: {e:#}");
-                                           return Ok(shown.err().map(hidden));
-                                       }
-                                       let shown = rex::show(&pane, &device?).await;
-                                       shown.context("cannot go to the refining session")?;
-                                       Ok(None)
-                                   };
-                                   workspace::logged(db, "refine", key.as_deref(), refine).await
-                               }));
-                           }
-                           Action::Open(url) => {
-                               focusing = Some(Box::pin(async move {
-                                   workspace::logged(db, "opening a page", None, rex::open(&url)).await?;
-                                   Ok(None)
-                               }));
-                           }
-                           Action::None => {}
-                       }
-                   }
-                   // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
-                   pane = finished(&mut here) => {
-                       here = None;
-                       log::outcome("finding the board's pane", None, None, &pane);
-                       saved.pane = pane.ok().flatten();
-                   }
-                   // Without a size the chips stay text, as in any other terminal.
-                   cell = finished(&mut measuring) => {
-                       measuring = None;
-                       log::outcome("measuring the pane", None, None, &cell);
-                       board.cell = cell.ok().or(board.cell);
-                   }
-                   focused = finished(&mut focusing) => {
-                       focusing = None;
-                       board.notice = match focused {
-                           Ok(message) => message,
-                           Err(e) => Some(format!("{e:#}")),
-                       };
-                   }
-                   _ = ticks.tick(), if polling.is_none() => {
-                       measured = false;
-                       let here = saved.pane.clone();
-                       polling = Some(Box::pin(async move {
-                           let refining = workspace::refining(config, here);
-                           tokio::join!(workspace::activities(config, db), refining).into()
-                       }));
-                   }
-                   () = sleep_until(wake) => {}
-                   [agents, refining] = finished(&mut polling) => {
-                       polling = None;
-                       log::outcome("checking agents", None, None, &agents);
-                       log::outcome("checking refining sessions", None, None, &refining);
-                       board.set_agents(agents);
-                       if board.unblock_finished() {
-                           // If it still finds the pane in use, the next poll asks again.
-                           syncs.soon();
-                       }
-                       update(&mut board.refining, refining);
-                   }
-                   found = finished(&mut reviewing) => {
-                       reviewing = None;
-                       reviews.end(found.as_ref().is_ok_and(|r| r.answered));
-                       log::outcome("checking reviews", None, None, &found);
-                       board.set_reviews(found.map(|r| r.found));
-                   }
-                   done = finished(&mut job) => {
-                       job = None;
-                       match done {
-                           Done::Sync(result) => {
-                               syncs.end(result.as_ref().is_ok_and(|s| s.released.error.is_none()));
-                               if let Ok(synced) = &result {
-                                   let found = Some(synced.work());
-                                   if found != work {
-                                       work = found;
-                                       looks.soon();
-                                   }
-                               }
-                               board.finish_sync(result);
-                           }
-                           Done::Next(next) => {
-                               looks.end(next.is_ok());
-                               match next {
-                                   Ok(None) => {}
-                                   // It did not know about the start that waits, so ask again after it.
-                                   Ok(Some(_)) if starting.is_some() => looks.soon(),
-                                   Ok(Some(key)) => {
-                                       starting = Some(key);
-                                       waiting = Some(board.starter.clone());
-                                   }
-                                   Err(e) => {
-                                       let failed = "could not look for an issue to start";
-                                       board.notice = Some(format!("{failed}: {e:#}"));
-                                   }
-                               }
-                           }
-                           Done::Start(message, rows, agents) => {
-                               starting = None;
-                               board.notice = Some(message);
-                               // With the new status, or the issue would seem started by someone else.
-                               board.set_agents(agents);
-                               polling = None; // it may have looked before the start ended
-                               log::outcome("reading issues", None, None, &rows);
-                               if let Ok(rows) = rows {
-                                   board.set_rows(rows);
-                               }
-                           }
-                       }
-                   }
-               }
+            event = input.recv() => {
+                let Some(event) = event else { return Ok(()) };
+                let focused = event == Event::FocusGained;
+                if focused || is_input(&event) {
+                    let returned = used.elapsed() >= IN_USE;
+                    if focused || returned {
+                        syncs.soon();
+                        reviews.soon();
+                    }
+                    if returned {
+                        looks.soon();
+                    }
+                    used = Instant::now();
+                }
+                let action = match event {
+                    Event::Key(key) => board.on_key(key),
+                    Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
+                    _ => continue, // a resize just redraws
+                };
+                match action {
+                    Action::Quit => return Ok(()),
+                    Action::Refresh => {
+                        board.refresh(starting.is_some());
+                        syncs.now();
+                        reviews.now();
+                    }
+                    Action::Start(key) => match &starting {
+                        Some(other) if *other != key => {
+                            let busy = format!("busy with {other}; press s again when it finishes");
+                            board.notice = Some(busy);
+                        }
+                        under_way => {
+                            if under_way.is_none() {
+                                waiting = Some(board.starter.clone());
+                            }
+                            board.starting(&key);
+                            starting = Some(key);
+                        }
+                    }
+                    Action::Focus(key) => {
+                        focusing = Some(Box::pin(async move {
+                            let go = async {
+                                let device = rex::device().await?;
+                                let pane = workspace::agent_pane(db, &key).await?;
+                                let shown = rex::show(&pane, &device).await;
+                                shown.with_context(|| format!("cannot go to {key}"))?;
+                                Ok(None)
+                            };
+                            workspace::logged(db, "focus", Some(&key), go).await
+                        }));
+                    }
+                    // Dropping one that is about to open a pane could open a second one.
+                    Action::Refine(_) if focusing.is_some() => {
+                        board.notice = Some("busy; try again in a moment".to_owned());
+                    }
+                    Action::Refine(key) => {
+                        board.notice = Some(match &key {
+                            Some(key) => format!("opening {key} to refine it…"),
+                            None => "opening a pane for your idea…".to_owned(),
+                        });
+                        focusing = Some(Box::pin(async move {
+                            let refine = async {
+                                let device = rex::device().await;
+                                let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
+                                if !was_open {
+                                    if !narrow {
+                                        return Ok(None);
+                                    }
+                                    // A phone does not follow the focus by itself. The operator
+                                    // chose this for a new idea only, see AGENTS.md.
+                                    if key.is_some() {
+                                        return Ok(Some("opened; swipe to its pane".to_owned()));
+                                    }
+                                    let shown = async { rex::show(&pane, &device?).await }.await;
+                                    log::outcome("showing a new pane", None, None, &shown);
+                                    let hidden = |e| format!("opened, but not shown: {e:#}");
+                                    return Ok(shown.err().map(hidden));
+                                }
+                                let shown = rex::show(&pane, &device?).await;
+                                shown.context("cannot go to the refining session")?;
+                                Ok(None)
+                            };
+                            workspace::logged(db, "refine", key.as_deref(), refine).await
+                        }));
+                    }
+                    Action::Open(url) => {
+                        focusing = Some(Box::pin(async move {
+                            workspace::logged(db, "opening a page", None, rex::open(&url)).await?;
+                            Ok(None)
+                        }));
+                    }
+                    Action::None => {}
+                }
+            }
+            // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
+            pane = finished(&mut here) => {
+                here = None;
+                log::outcome("finding the board's pane", None, None, &pane);
+                saved.pane = pane.ok().flatten();
+            }
+            // Without a size the chips stay text, as in any other terminal.
+            cell = finished(&mut measuring) => {
+                measuring = None;
+                log::outcome("measuring the pane", None, None, &cell);
+                board.cell = cell.ok().or(board.cell);
+            }
+            focused = finished(&mut focusing) => {
+                focusing = None;
+                board.notice = match focused {
+                    Ok(message) => message,
+                    Err(e) => Some(format!("{e:#}")),
+                };
+            }
+            _ = ticks.tick(), if polling.is_none() => {
+                measured = false;
+                let here = saved.pane.clone();
+                polling = Some(Box::pin(async move {
+                    let refining = workspace::refining(config, here);
+                    tokio::join!(workspace::activities(config, db), refining).into()
+                }));
+            }
+            () = sleep_until(wake) => {}
+            [agents, refining] = finished(&mut polling) => {
+                polling = None;
+                log::outcome("checking agents", None, None, &agents);
+                log::outcome("checking refining sessions", None, None, &refining);
+                board.set_agents(agents);
+                if board.unblock_finished() {
+                    // If it still finds the pane in use, the next poll asks again.
+                    syncs.soon();
+                }
+                update(&mut board.refining, refining);
+            }
+            found = finished(&mut reviewing) => {
+                reviewing = None;
+                reviews.end(found.as_ref().is_ok_and(|r| r.answered));
+                log::outcome("checking reviews", None, None, &found);
+                board.set_reviews(found.map(|r| r.found));
+            }
+            done = finished(&mut job) => {
+                job = None;
+                match done {
+                    Done::Sync(result) => {
+                        syncs.end(result.as_ref().is_ok_and(|s| s.released.error.is_none()));
+                        if let Ok(synced) = &result {
+                            let found = Some(synced.work());
+                            if found != work {
+                                work = found;
+                                looks.soon();
+                            }
+                        }
+                        board.finish_sync(result);
+                    }
+                    Done::Next(next) => {
+                        looks.end(next.is_ok());
+                        match next {
+                            Ok(None) => {}
+                            // It did not know about the start that waits, so ask again after it.
+                            Ok(Some(_)) if starting.is_some() => looks.soon(),
+                            Ok(Some(key)) => {
+                                starting = Some(key);
+                                waiting = Some(board.starter.clone());
+                            }
+                            Err(e) => {
+                                let failed = "could not look for an issue to start";
+                                board.notice = Some(format!("{failed}: {e:#}"));
+                            }
+                        }
+                    }
+                    Done::Start(message, rows, agents) => {
+                        starting = None;
+                        board.notice = Some(message);
+                        // With the new status, or the issue would seem started by someone else.
+                        board.set_agents(agents);
+                        polling = None; // it may have looked before the start ended
+                        log::outcome("reading issues", None, None, &rows);
+                        if let Ok(rows) = rows {
+                            board.set_rows(rows);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2258,9 +2255,7 @@ launch = { one = ["one"] }
             let message = "no agents are configured";
             screen.shows(5, &[message]).await;
             sent.push(select("client:phone", "window:3"));
-            while screen.0.lock().unwrap().to_string().contains(message) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone(message).await;
             assert_eq!(calls("-C"), sent);
 
             // On a wide screen, opening a new session only moves the focus.
