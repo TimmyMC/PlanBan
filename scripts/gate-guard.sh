@@ -55,7 +55,7 @@ while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     *.spec.ts|*.test.ts|*.test.tsx|*_test.rs) add "deleted test file: $f"; flag "$f" ;;
-    */tests/*|*test*.rs)                       add "deleted test file: $f"; flag "$f" ;;
+    */tests/*|*test*.rs|docs/cli/*.md)         add "deleted test file: $f"; flag "$f" ;;
   esac
 done <<< "$deleted_files"
 

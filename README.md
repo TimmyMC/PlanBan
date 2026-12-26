@@ -74,20 +74,7 @@ workflow needs config changes only, never code (Constitution §11).
 
 ## Commands
 
-```
-clabby sync                               Pull + reconcile issues from the tracker
-clabby status [--watch]                   The overview dashboard
-clabby issue set-status <KEY> <STATUS>    Push a status change to the tracker
-clabby session spawn <KEY> --agent <A>    Spawn + stream a managed agent run
-clabby session attach <KEY> --worktree P  Register an external interactive session
-clabby session list                       List sessions
-clabby worktree add <KEY> [--branch B]    Create a per-issue git worktree
-clabby worktree list                      List recorded worktrees
-clabby logs tail <SESSION_ID>             Recent log lines for a session
-clabby cron run [--once]                  Run scheduled jobs (or each once)
-clabby move <KEY> <STATUS>                Run a gated transition to a new status
-clabby override <KEY> --reason "…"        Override a blocked step (audited) + resume
-```
+See the [command reference](docs/cli/reference.md) for every command and its options.
 
 Config is discovered as `clabby.toml` from the current directory upward, or passed
 with `--config`. See the examples for a documented schema.
@@ -98,10 +85,10 @@ Tests are **black-box first** (Constitution §9): they drive the compiled binary
 assert only on exit codes and stdout/stderr, so the engine can be rewritten without
 touching them.
 
-- `crates/cli/tests/cmd/*.md` — **living documentation** via [`trycmd`]. The markdown
-  transcripts (e.g. the command reference) are executed and checked against real output;
-  if the CLI changes, the docs fail the build. Regenerate after an intentional change:
-  `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
+- `docs/cli/*.md` — **living documentation** via [`trycmd`]. The markdown transcripts
+  (e.g. the [command reference](docs/cli/reference.md)) are executed and checked against
+  real output; if the CLI changes, the docs fail the build. Regenerate after an
+  intentional change: `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
 - `crates/cli/tests/cli_blackbox.rs` — functional + failure-mode coverage with
   [`assert_cmd`] and [`assert_fs`] (sync, divergence, sessions, worktrees, cron, and the
   error paths), each in an isolated temp sandbox.
