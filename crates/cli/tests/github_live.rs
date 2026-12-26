@@ -380,7 +380,7 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
         (
             blocked.clone(),
             json!([approved()]),
-            ("failed: Gate integrity", true),
+            ("failed: Gate integrity, CI complete", true),
         ),
         (
             json!([gate("", 4), ci("FAILURE", 2)]),
@@ -412,7 +412,7 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
         (
             json!([gate("FAILURE", 2), lint("FAILURE"), ci("FAILURE", 2)]),
             json!([approved()]),
-            ("failed: Gate integrity, Lint & test", true),
+            ("failed: Gate integrity, Lint & test, CI complete", true),
         ),
     ] {
         let fields = json!({"headRefOid": "head", "statusCheckRollup": checks, "reviews": reviews});

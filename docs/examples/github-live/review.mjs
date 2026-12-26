@@ -81,19 +81,21 @@ function progress(pull) {
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
   if (pull.mergeable === "CONFLICTING") return ["has conflicts", true];
   const checks = latestChecks(pull);
-  const unsettled = checks.filter((check) => check.name !== SUMMARY && (check.failed || check.running));
-  const failed = checks.filter((check) => check.failed && (check.name !== SUMMARY || !unsettled.length));
-  if (failed.length === 1 && failed[0].name === GATE) {
-    const approved = ownerApproval(pull);
+  const failed = checks.filter((check) => check.failed);
+  const running = checks.some((check) => check.running);
+  const real = failed.filter((check) => check.name !== SUMMARY);
+  if (real.length === 1 && real[0].name === GATE) {
+    const approved = Date.parse(ownerApproval(pull));
     if (!approved) return ["needs your approval", true];
     // GitHub reruns the gate by itself, but only once the other checks are done.
-    const times = [approved, ...checks.map((check) => check.completedAt)];
-    const since = Math.max(...times.map((time) => Date.parse(time) || 0));
-    const expected = checks.some((check) => check.running) || Date.now() - since < RERUN_WAIT;
-    if (approved > failed[0].startedAt && expected) return ["checks running", false];
+    const since = Math.max(approved, ...checks.map((check) => Date.parse(check.completedAt) || 0));
+    const expected = running || Date.now() - since < RERUN_WAIT;
+    if (approved > Date.parse(real[0].startedAt) && expected) return ["checks running", false];
   }
-  if (failed.length) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true];
-  if (checks.some((check) => check.running)) return ["checks running", false];
+  // While the gate reruns, the summary still has its old result.
+  const rerunning = !real.length && checks.some((check) => check.name === GATE && check.running);
+  if (failed.length && !rerunning) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true];
+  if (running) return ["checks running", false];
   // GitHub's own decision: a review job can pass without giving a verdict.
   if (pull.reviewDecision !== "APPROVED") return ["waiting for review", false];
   if (commitsBehind(pull) > 0) return ["behind trunk", false];
