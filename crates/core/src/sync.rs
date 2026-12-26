@@ -18,7 +18,7 @@ use crate::model::Issue;
 use crate::{jsonpath, runner, template, Error, Result};
 
 /// Generous, but a fetch that hangs must not hold up every later one.
-const FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
+const FETCH_LIMIT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Default, Clone)]
 pub struct SyncOutcome {
