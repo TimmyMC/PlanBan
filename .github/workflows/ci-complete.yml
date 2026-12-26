@@ -420,3 +420,18 @@ jobs:
         env:
           JOBS: ${{ toJSON(needs) }}
         run: python3 .github/ci_policy.py <<< "$JOBS"
+
+  # `workflow_run` never fires for a run that a bot started, as after every automatic
+  # merge. A dispatch always works.
+  report-trunk:
+    name: Report trunk's result
+    needs: ci-complete
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/trunk' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run trunk-health.yml --ref trunk -f run="$GITHUB_RUN_ID"
