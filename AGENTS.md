@@ -97,7 +97,7 @@ there (`install-hooks` does this). The pre-commit hook runs `cargo fmt` on stage
 files and Biome `check --write` on staged frontend files, re-staging anything it reformats
 — so the CI fmt/lint gates never fail on formatting alone. The pre-push hook runs the full
 local CI gate (`cargo fmt --check` + `clippy -D warnings` + `cargo test`) so a red push
-never reaches the remote.
+never reaches the remote. If Lychee is installed, it checks Markdown links first.
 
 **Trunk-based development.** `trunk` is the protected default branch — don't push to it
 directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:

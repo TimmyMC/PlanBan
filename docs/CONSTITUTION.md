@@ -71,7 +71,7 @@ verification is a defect.
 ### 9. Regressions are guarded by tests, not vigilance
 Untested behavior is considered broken. Coverage is *machine-enforced*, not remembered:
 deterministic gates fail the build when a use case is added without a test. The test taxonomy
-and the "which gate catches what" map live in [`docs/testing.md`](docs/testing.md). The
+and the "which gate catches what" map live in [`docs/testing.md`](testing.md). The
 strategy is layered:
 
 - **Black-box first.** Every user-facing use case has a test that drives the *compiled
