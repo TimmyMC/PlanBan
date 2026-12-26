@@ -2153,7 +2153,20 @@ launch = { one = ["one"] }
             assert_eq!(calls("run").len(), 3);
             screen.gone("opening").await;
 
-            // If that fails, it says that the pane is open.
+            // One that waits is found beside it, and shown instead of opening another.
+            let mut waiting = used("idle");
+            waiting["block_id"] = json!("block:10");
+            waiting["window_id"] = json!("window:5");
+            rex(json!({"blocks": [agent, used("working"), waiting]}));
+            send('n');
+            sent.push(select("client:phone", "window:5"));
+            while calls("-C") != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(calls("run").len(), 3);
+            screen.gone("opening").await;
+
+            // If a new pane can't be shown, it says that it is open.
             let refuse = "Error: Turn on Remote Control in its Settings.";
             rex(json!({"blocks": [agent, used("done")], "refuse": refuse}));
             send('n');
@@ -2168,7 +2181,7 @@ launch = { one = ["one"] }
             .await
             .expect("every outcome should be reached")
             .unwrap();
-        assert_eq!(calls("-C").len(), 8);
+        assert_eq!(calls("-C").len(), 9);
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.

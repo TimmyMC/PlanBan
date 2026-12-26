@@ -123,7 +123,7 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
     let label = key.unwrap_or(NEW_IDEA);
     let mut open = None;
     for (_, pane) in refining.iter().filter(|(open, _)| open == label) {
-        if key.is_some() || awaits_idea(pane).await {
+        if key.is_some() || awaits_idea(pane).await? {
             open = Some(pane);
             break;
         }
@@ -143,9 +143,9 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
 }
 
 /// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.
-async fn awaits_idea(pane: &Pane) -> bool {
-    let activity = rex::activity(pane).await;
-    matches!(activity, Ok(Activity::Idle | Activity::Unknown))
+async fn awaits_idea(pane: &Pane) -> Result<bool> {
+    let activity = rex::activity(pane).await?;
+    Ok(matches!(activity, Activity::Idle | Activity::Unknown))
 }
 
 /// What every open refining session in this Rex session is doing, by issue key. Read-only.
