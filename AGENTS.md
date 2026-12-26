@@ -2,6 +2,23 @@
 
 Guidance for every coding agent in this repository. `CLAUDE.md` only imports this file, so edit this one.
 
+## Rex Remote Control is strictly navigation only
+
+Deny every Remote Control action except a single navigation I explicitly
+request in chat or trigger by tapping an issue's navigation target in Clabby.
+That authorizes only showing the existing pane or tab I chose, on the intended
+device in that session. Verify the client and destination by full IDs first.
+If either is ambiguous, missing or unsupported, stop and tell me. Never guess,
+cycle through panes, switch other devices or move focus in the background.
+
+For that jump only, use exact server focus and the client's session.select
+with the verified session and window IDs. No other client action is allowed.
+Never use Remote Control to send input, run commands, access the clipboard,
+open links or files, change settings, or create, close or rearrange panes.
+This applies to tests, scripts, hooks and delegated agents too. Never bypass
+these limits through another interface. Enabling Remote Control grants no
+standing permission. A split preference grants no client control.
+
 ## What this is
 
 `clabby/` is **Clabby** — a local, harness-agnostic command center for agent-assisted
