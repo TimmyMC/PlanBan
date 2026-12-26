@@ -120,7 +120,7 @@ and the owner approves protected changes.
    workspace and report why. Never force removal.
 
    After the merge, Clabby closes the pane of an agent it started as soon as its turn ends, and
-   removes the worktree. Finish step 6 before you end that turn. If you need an answer, you must
+   removes the worktree. Finish steps 6 and 7 before you end that turn. If you need an answer, you must
    ask with your question tool, which keeps the pane open. A question in plain text is closed
    unseen. Without such a tool, put the question in a comment on the issue.
 

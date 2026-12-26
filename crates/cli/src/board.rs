@@ -580,7 +580,7 @@ impl Board {
         update(&mut self.agents, agents);
     }
 
-    /// Find cleanups that only waited for a pane that has since closed. Returns whether
+    /// Find cleanups that only waited for an agent that has since finished or gone. Returns whether
     /// there are any, so a sync can finish them. They stay marked in case it fails.
     fn unblock_finished(&mut self) -> bool {
         let mut found = false;
