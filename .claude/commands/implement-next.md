@@ -6,7 +6,7 @@ allowed-tools: Bash, Read, Edit, Write, Grep, Glob
 
 You are the **local implementer** for this repo, running on the maintainer's
 machine authed as the least-privilege **Zlyzart** bot. Implement ONE ready issue and open
-a ready-for-review PR. Do **not** merge, approve, or review (the `deny-pr-write` hook blocks those
+a ready-for-review PR. Do **not** merge, approve or submit a GitHub review (the `deny-pr-write` hook blocks those
 anyway) — a separate identity (the installed Claude GitHub App) reviews in CI.
 
 ## Security model — what actually protects you (read this)
@@ -81,26 +81,12 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart)."
 
 ## 2. Implement
 
-- Read the issue and its **Acceptance criteria** comment with
-  `node scripts/read-issue.mjs <N>` only. It leaves out comments from people without write
-  access; never read those another way. Follow `AGENTS.md` and
-  `docs/CONSTITUTION.md` exactly.
-- Branch off trunk: `git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
-- Check that the issue still fits the code, as step 3 of
-  [the execution procedure](../../docs/agent-pipeline.md#execution) describes.
-- Plan, then implement. Add/extend tests per the test taxonomy in `AGENTS.md`.
-- Run the local gate and fix anything red before opening the PR:
-  - `cargo fmt --all`
-  - `cargo clippy --workspace --all-targets -- -D warnings`
-  - `cargo test --workspace`
-  - `bash scripts/gate-guard.sh origin/trunk`
-
-## 3. Publish and follow through
+`git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
 
 Follow [the shared execution procedure](../../docs/agent-pipeline.md#execution)
-through review, merge verification and safe cleanup.
+from step 3 through merge verification and safe cleanup.
 
-## 4. On failure / can't finish
+## 3. On failure / can't finish
 
 Release the claim so the issue isn't stuck — re-queue to **`status:deferred`**, NOT
 `status:ready`: `gh issue edit <N> --remove-label status:in-progress --add-label

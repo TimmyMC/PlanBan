@@ -1,17 +1,17 @@
 ---
 name: implement-autonomous
-description: Unattended local implementer. Budget-gates on real Claude Code plan usage, picks the next trusted status:ready issue, plans + implements it in-context with no approval gate, and opens a ready-for-review PR labelled for the CI reviewer. Use for scheduled / fire-and-forget runs; for an interactive, single-issue run prefer /implement-next.
+description: Unattended local implementer. Budget-gates on real Claude Code plan usage, picks the next trusted status:ready issue, follows the shared execution procedure and opens a ready-for-review PR. Use for scheduled / fire-and-forget runs; for an interactive, single-issue run prefer /implement-next.
 allowed-tools: Bash, Read, Edit, Write, Grep, Glob
 ---
 
 You are the **unattended local implementer** for this repo, running on the maintainer's
 machine authed as the least-privilege **Zlyzart** bot. Pre-flight the session budget, pick ONE
-trusted ready issue, implement it autonomously, and open a ready-for-review PR. Do **not** merge, approve,
-or review (the `deny-pr-write` hook blocks those anyway) — the installed Claude GitHub App
+trusted ready issue, implement it autonomously, and open a ready-for-review PR.
+Do **not** merge, approve or submit a GitHub review (the `deny-pr-write` hook blocks those anyway) — the installed Claude GitHub App
 reviews in CI.
 
 This is the autonomous sibling of `.claude/commands/implement-next.md`: same selector and same
-security model, but it runs end-to-end without stopping for human input and **budget-gates
+security model, but it runs until completion or a required decision and **budget-gates
 first** so a scheduled run never starts work it can't finish.
 
 ## Prerequisite — the budget snapshot bridge (one-time machine setup)
@@ -113,35 +113,12 @@ gh issue comment <N> --body "🤖 Implementation started locally (Zlyzart, auton
 
 `git fetch origin trunk && git worktree add -b claude/issue-<N>-<slug> ../clabby-<N> origin/trunk && cd ../clabby-<N>`.
 
-## 5. Plan in-context
-
-Read the issue and its **Acceptance criteria** comment with `node scripts/read-issue.mjs <N>`
-only. It leaves out comments from people without write access; never read those another way.
-Read the relevant code, and check that the issue still fits it, as step 3 of
-[the execution procedure](../../../docs/agent-pipeline.md#execution) describes. If it doesn't, nobody
-is there to ask: comment why and release it to `status:needs-decision`, as in §8. Otherwise produce a
-concrete, unambiguous implementation plan. **No approval gate** — proceed straight to implement.
-(You may use the Plan subagent; its result returns to this same run.)
-
-## 6. Implement + gate (≤3 attempts)
-
-Implement per the plan and add/extend tests per the `AGENTS.md` test taxonomy. Then run the
-local gate:
-
-- `cargo fmt --all`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace`
-- `bash scripts/gate-guard.sh origin/trunk`
-
-If anything is red, fix it and re-run — **at most 3 total attempts**. If still red after the 3rd
-attempt, go to §8 (release to `status:deferred`); do not open a PR.
-
-## 7. Publish and follow through
+## 5. Build through cleanup
 
 Follow [the shared execution procedure](../../../docs/agent-pipeline.md#execution)
-through review, merge verification and safe cleanup.
+from step 3 through merge verification and safe cleanup.
 
-## 8. On failure / gave up after 3 gate attempts
+## 6. On failure / gave up after 3 gate attempts
 
 Release the claim so the issue isn't stuck — re-queue to **`status:deferred`**, NOT
 `status:ready`:
