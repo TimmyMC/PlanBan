@@ -18,9 +18,6 @@ use crate::rex::{self, Activity, Pane};
 /// record of it: once closed, nothing is left to resume or clean up.
 const REFINE: &str = "Refine ";
 
-/// Stands in for the issue key in the label of a pane that refines a new idea.
-const NEW_IDEA: &str = "a new idea";
-
 /// Why a workspace is kept while its agent may still use it.
 pub const PANE_OPEN: &str = "its agent pane is still open";
 
@@ -127,7 +124,7 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
             let runs = db.open_runs().await?;
             let agents = runs.iter().filter_map(|r| pane(r).ok()?);
             let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
-            let label = format!("{REFINE}{}", key.unwrap_or(NEW_IDEA));
+            let label = format!("{REFINE}{}", key.unwrap_or("a new idea"));
             let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
             Ok((pane, false))
         }

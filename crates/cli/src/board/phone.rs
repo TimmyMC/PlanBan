@@ -269,24 +269,12 @@ impl Board {
     /// Draw the new idea button at the right of the header, if ideas can be refined. Returns
     /// what is left of the header and what can be tapped.
     pub(super) fn draw_idea(&self, frame: &mut Frame, header: Rect) -> (Rect, Hits) {
-        if !self.ideas {
+        if !self.ideas || !self.narrow {
             return (header, vec![]);
         }
-        let [rest, _, area] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(IDEA_WIDTH),
-        ])
-        .areas(header);
-        if !self.narrow {
-            // Only the phone layout reads the mouse, so show the key instead.
-            frame.render_widget("n new idea", area);
-            return (rest, vec![]);
-        }
-        let area = Rect {
-            height: area.height.min(3),
-            ..area
-        };
+        let columns = [Constraint::Min(0), Constraint::Length(IDEA_WIDTH)];
+        let [rest, mut area] = Layout::horizontal(columns).spacing(1).areas(header);
+        area.height = area.height.min(3);
         let mut text = Paragraph::new("+ Idea").centered();
         if area.height == 3 {
             text = text.block(Block::bordered().border_type(BorderType::Rounded));
@@ -304,7 +292,10 @@ impl Board {
         let message = message.map_or_else(Vec::new, |m| pack(&m.replace('\n', " "), " ", beside));
         let counts = self.counts();
         // Leave the list its room whatever a command had to say.
-        let header = 1 + u16::from(counts.width() > beside) + message.len().clamp(1, 4) as u16;
+        // A word too long for a line, such as a path, wraps onto more of them.
+        let wrapped = |l: &String| l.chars().count().div_ceil(beside.max(1));
+        let rows = message.iter().map(wrapped).sum::<usize>().clamp(1, 5) as u16;
+        let header = 1 + u16::from(counts.width() > beside) + rows;
         let tall = area.height >= 40;
         let chips = match self.selected_row() {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
@@ -320,11 +311,7 @@ impl Board {
             .map_or(1, |chips| chips.rows() + u16::from(git.is_some()));
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
-        let header = if self.ideas {
-            header.max(button)
-        } else {
-            header
-        };
+        let header = header.max(if self.ideas { button } else { 0 });
         let [header, list, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),

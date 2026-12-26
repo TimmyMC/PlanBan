@@ -888,7 +888,22 @@ impl Board {
         .areas(frame.area());
 
         let (header, hits) = self.draw_idea(frame, header);
-        frame.render_widget(Paragraph::new(self.header()), header);
+        let mut lines = Paragraph::new(self.header());
+        if self.narrow {
+            lines = lines.wrap(Wrap { trim: true });
+        }
+        frame.render_widget(lines, header);
+        if self.ideas && !self.narrow {
+            // Only the phone layout reads the mouse, so show the key instead of a button.
+            let top = Rect {
+                height: header.height.min(1),
+                ..header
+            };
+            frame.render_widget(
+                Line::from_iter(["  ".into(), " n ".reversed(), "new idea".into()]).right_aligned(),
+                top,
+            );
+        }
         frame.render_widget(Text::from_iter(help), footer);
         match showing {
             Some((scroll, row)) => {

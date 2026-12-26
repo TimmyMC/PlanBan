@@ -673,14 +673,18 @@ fn a_new_idea_is_one_tap_or_key_away_whatever_is_selected() {
     assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
     assert_eq!(press(&mut b, KeyCode::Char('n')), Action::Refine(None));
 
+    // The button takes no part of a message, even with a path wider than the space beside it.
+    b.notice = Some(format!("no workspace {} so stop here", "path/".repeat(12)));
+    assert!(screen(&b, 57, 30).contains("so stop here"));
     b.set_rows(vec![]);
+    b.notice = Some("opening a pane for your idea…".into());
+    assert!(screen(&b, 57, 30).contains("idea…"));
     assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
     b.set_narrow(false);
-    assert!(screen(&b, 130, 20)
-        .lines()
-        .next()
-        .unwrap()
-        .ends_with("n new idea\""));
+    b.notice = Some("x".repeat(100) + "end");
+    let s = screen(&b, 123, 20);
+    assert!(s.lines().next().unwrap().ends_with("n new idea\""));
+    assert!(s.contains("xend"), "{s}");
 }
 
 #[test]
