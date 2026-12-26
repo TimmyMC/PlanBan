@@ -1447,9 +1447,9 @@ mod tests {
         b.drawn(&drawn);
         let screen = terminal.backend().to_string();
         let lines = screen.lines().map(|l| l.trim_matches('"').trim_end());
-        let lines: Vec<_> = lines.skip(2).map(str::to_owned).collect();
+        let lines: Vec<_> = lines.map(str::to_owned).collect();
         let help = lines.iter().position(|l| l.starts_with("Esc back"));
-        lines[..help.unwrap()].to_vec()
+        lines[2..help.unwrap()].to_vec()
     }
 
     #[test]
