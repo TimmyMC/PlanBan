@@ -183,6 +183,8 @@ async fn hidden_changes(worktree: &Path) -> Result<Vec<String>> {
     // Compare with a second index, which has no marks.
     let index = git_ok(worktree, "rev-parse --git-path index").await?;
     let index = worktree.join(index).with_file_name("index.clabby");
+    // Left by a crash. Nothing else uses it, because releases run one at a time.
+    let _ = std::fs::remove_file(index.with_file_name("index.clabby.lock"));
     let ask = |args: &str| {
         let args = format!(
             "-C \"{}\" -c core.sparseCheckout=false {args}",
