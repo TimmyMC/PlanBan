@@ -105,6 +105,25 @@ fn sync_then_status_succeeds() {
         );
 }
 
+// Regression: `cmd` finds no programs at all when PATH is longer than 8,191 characters.
+// Nested shells and tools often repeat the same folders until it is.
+#[test]
+fn sync_works_when_path_repeats_folders() {
+    let tmp = project();
+    let path = std::env::var_os("PATH").unwrap();
+    let folders: Vec<_> = std::env::split_paths(&path).collect();
+    let repeats = 9000 / path.len() + 1;
+    let long = std::env::join_paths(folders.iter().cycle().take(folders.len() * repeats)).unwrap();
+    assert!(long.len() > 8191);
+    clabby()
+        .current_dir(tmp.path())
+        .env("PATH", long)
+        .arg("sync")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Synced 3 issue(s)"));
+}
+
 #[test]
 fn our_push_reconciles_but_external_change_diverges() {
     let tmp = project();
