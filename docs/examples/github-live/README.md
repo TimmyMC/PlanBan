@@ -99,8 +99,8 @@ For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens
 to save it as a new issue. Pressed again, it returns to the pane that still waits for an idea, or
 opens another once that one has its idea.
 
-On a phone, the board also takes you to a pane that `Refine` or `+ Idea` opened. This needs Remote
-Control too. Without it, the board says to swipe there.
+On a phone, `+ Idea` also takes you to the pane. This needs Remote Control too. Without it, the board
+says to swipe there.
 
 ### Automatic starts
 

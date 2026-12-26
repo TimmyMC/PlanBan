@@ -270,8 +270,11 @@ where
                                     if !narrow {
                                         return Ok(None);
                                     }
-                                    // A phone does not follow the focus by itself. The pane is
-                                    // open either way, so this is no reason to tap again.
+                                    // A phone does not follow the focus by itself. The operator
+                                    // chose this for a new idea only, see AGENTS.md.
+                                    if key.is_some() {
+                                        return Ok(Some("opened; swipe to its pane".to_owned()));
+                                    }
                                     let shown = async { rex::show(&pane, &device?).await }.await;
                                     log::outcome("showing a new pane", None, None, &shown);
                                     let swipe = |e| format!("opened, swipe to its pane: {e:#}");
