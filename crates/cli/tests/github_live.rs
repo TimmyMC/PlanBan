@@ -358,6 +358,11 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
             "submittedAt": format!("2026-01-{day:02}T00:00:00Z")})
     };
     let approved = || by("OWNER", "APPROVED", "head", 3);
+    let just_approved = || {
+        let mut review = approved();
+        review["submittedAt"] = json!(chrono::Utc::now().to_rfc3339());
+        review
+    };
     let needed = ("needs your approval", true);
     let running = ("checks running", false);
     let blocked = json!([gate("FAILURE", 2), ci("FAILURE", 2)]);
@@ -370,7 +375,13 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
             json!([approved()]),
             running,
         ),
-        (blocked.clone(), json!([approved()]), running),
+        (blocked.clone(), json!([just_approved()]), running),
+        // The rerun never came.
+        (
+            blocked.clone(),
+            json!([approved()]),
+            ("failed: Gate integrity", true),
+        ),
         (
             json!([gate("", 4), ci("FAILURE", 2)]),
             json!([approved()]),
