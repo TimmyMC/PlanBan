@@ -2056,10 +2056,15 @@ launch = { one = ["one"] }
             tx.send(Event::Key(KeyEvent::from(KeyCode::Left))).unwrap();
             screen.shows(5, &["> PROJ-12"]).await;
             send('g');
+            // The end of the jump clears this message. Until then `f` would find the board busy.
+            send('t');
+            let message = "no agents are configured";
+            screen.shows(5, &[message]).await;
             sent.push(select("client:phone", "window:3"));
-            while calls("-C") != sent {
+            while screen.0.lock().unwrap().to_string().contains(message) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            assert_eq!(calls("-C"), sent);
 
             // Opening a new session is no jump to an existing pane.
             rex(json!({"blocks": [agent]}));
