@@ -53,6 +53,22 @@ async fn open_pane(run: &Run) -> Result<Option<Pane>> {
 /// Start an agent on an issue, continue an interrupted start, or reopen an agent whose
 /// pane is closed.
 pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> Result<String> {
+    // Continuing a launch that failed is a reopen too: the board shows it as disconnected.
+    let run = db.open_run(key).await?;
+    let reopens = run.is_some_and(|run| run.state != RunState::Claiming);
+    let done = if reopens { "reopened" } else { "started" };
+    try_start(config, db, key, agent, reopens)
+        .await
+        .with_context(|| format!("{key} was not {done}"))
+}
+
+async fn try_start(
+    config: &Config,
+    db: &Db,
+    key: &str,
+    agent: Option<&str>,
+    reopens: bool,
+) -> Result<String> {
     let here = rex::here().await?;
     let here =
         here.context("run this inside a Rex session, so the agent has a pane to open beside")?;
@@ -68,10 +84,6 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
         }
     };
 
-    let done = match run.session_id {
-        Some(_) => "Reopened",
-        None => "Started",
-    };
     // An interrupted launch may have opened a pane without recording it.
     let adopted = open_pane(&run).await?;
     let pane = match adopted {
@@ -89,6 +101,7 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
         }
     };
     start::launched(db, &mut run, serde_json::to_string(&pane)?).await?;
+    let done = if reopens { "Reopened" } else { "Started" };
     Ok(format!(
         "{done} {} on {key} in {}",
         run.agent, run.worktree_path
@@ -148,27 +161,55 @@ pub async fn next(
 }
 
 /// What the agent of every open run is doing right now, by issue key. Read-only.
-pub async fn activities(db: &Db) -> Result<HashMap<String, Activity>> {
+pub async fn activities(config: &Config, db: &Db) -> Result<HashMap<String, Activity>> {
+    let mut runs = db.open_runs().await?;
+    let mut under_way = false;
+    if runs.iter().any(|run| run.state != RunState::Active) {
+        // ponytail: also busy during the start or release of another issue, which shows a
+        // failed launch as unknown until it ends. A start in the instant that this holds the
+        // lock is refused. Save who is starting in the database if either bothers.
+        under_way = start::lock(config).is_err();
+        runs = db.open_runs().await?; // a start may have ended since the first read
+        if !under_way {
+            // The claim failed, so there is no agent to go to or reopen.
+            runs.retain(|run| run.state != RunState::Claiming);
+        }
+    }
     let mut reads = tokio::task::JoinSet::new();
-    for run in db.open_runs().await? {
+    for run in runs {
         reads.spawn(async move {
-            let activity = agent_activity(&run, pane(&run)).await;
+            let activity = match run.state {
+                RunState::Active => agent_activity(&run, pane(&run)).await,
+                _ if under_way => Activity::Unchecked,
+                _ => failed_launch(&run).await,
+            };
             (run.issue_key, activity)
         });
     }
     Ok(reads.join_all().await.into_iter().collect())
 }
 
+/// Whether a launch that ended without recording a pane left one open.
+async fn failed_launch(run: &Run) -> Activity {
+    let open = open_pane(run).await;
+    let (key, worktree) = (&run.issue_key, &run.worktree_path);
+    log::outcome("agent check", Some(key), Some(worktree), &open);
+    match open {
+        Ok(None) => Activity::Disconnected,
+        _ => Activity::Unchecked,
+    }
+}
+
 /// What the agent in the run's `pane` is doing. A failure to find out is logged.
 async fn agent_activity(run: &Run, pane: Result<Option<Pane>>) -> Activity {
     let activity = match pane {
         Ok(Some(pane)) => rex::activity(&pane).await,
-        Ok(None) => Ok(Activity::Unknown),
+        Ok(None) => Ok(Activity::Unchecked),
         Err(e) => Err(e),
     };
     let (key, worktree) = (&run.issue_key, &run.worktree_path);
     log::outcome("agent check", Some(key), Some(worktree), &activity);
-    activity.unwrap_or(Activity::Unknown)
+    activity.unwrap_or(Activity::Unchecked)
 }
 
 /// How far the review of every open run has come, by issue key. Runs without a review

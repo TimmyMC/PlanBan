@@ -192,6 +192,9 @@ fn accepted(out: &std::process::Output) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Activity {
     // Ordered so that the greatest of several records is the one to show.
+    /// Not known, not even whether its pane is open.
+    Unchecked,
+    /// The pane is open, but nothing in it reports a state.
     Unknown,
     Idle,
     TurnFinished,
@@ -213,7 +216,7 @@ impl Activity {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Activity::Unknown => "unknown",
+            Activity::Unchecked | Activity::Unknown => "unknown",
             Activity::Idle => "idle",
             Activity::TurnFinished => "turn finished",
             Activity::Working => "working",
@@ -244,7 +247,7 @@ impl Activity {
 /// Read what the program in this pane reports. Never starts a Rex server.
 pub async fn activity(pane: &Pane) -> Result<Activity> {
     let Some(block) = pane.block.as_deref() else {
-        return Ok(Activity::Unknown); // the launch has not been confirmed
+        return Ok(Activity::Unchecked); // the launch has not been confirmed
     };
     let session = pane.session.as_str();
     let mut args = vec!["block", "call", "-s", session, "-b", block];

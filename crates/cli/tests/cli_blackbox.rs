@@ -992,9 +992,10 @@ launch = ["agent-one", "/refine {{ key }}"]
 
         p.write("check.mjs", "");
         p.set_status(0, "Refined");
-        p.run(&["start", "PROJ-1"])
-            .failure()
-            .stderr(contains("only 'Ready' issues"));
+        p.run(&["start", "PROJ-1"]).failure().stderr(
+            contains("PROJ-1 was not started")
+                .and(contains("it is 'Refined'; only 'Ready' issues")),
+        );
         p.assert_untouched("Refined");
 
         for key in ["PROJ-9", "..\\PROJ-1", "PROJ-1&calc"] {
@@ -1105,11 +1106,11 @@ launch = ["agent-one", "/refine {{ key }}"]
         let refused = |reason: &str| {
             p.run(&["start", "PROJ-1"])
                 .failure()
-                .stderr(contains(reason));
+                .stderr(contains("PROJ-1 was not reopened").and(contains(reason)));
             assert!(p.panes().is_empty());
         };
         p.set_status(0, "Done");
-        refused("moved to 'Done'");
+        refused("it moved to 'Done'");
         p.set_status(0, "In Progress");
         let issues = std::fs::read_to_string(p.path("issues.json")).unwrap();
         p.write("issues.json", "offline");
@@ -1144,7 +1145,7 @@ launch = ["agent-one", "/refine {{ key }}"]
         p.set_rex("fail", Value::Null);
         p.run(&["start", "PROJ-1"])
             .success()
-            .stdout(contains("Started"));
+            .stdout(contains("Reopened"));
         assert_eq!(p.panes().len(), 1, "the unrecorded pane is adopted");
         p.run(&["focus", "PROJ-1"]).success();
     }
