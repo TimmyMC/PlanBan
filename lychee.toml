@@ -1,0 +1,7 @@
+# Local Markdown links only, for CI and the pre-push hook. See docs/testing.md.
+offline = true
+include_fragments = "anchor-only"
+hidden = true # .claude/, but not .git/
+exclude_path = ['(^|[\\/])\.git[\\/]']
+extensions = ["md"]
+no_progress = true

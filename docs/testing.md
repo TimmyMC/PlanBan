@@ -139,6 +139,13 @@ unviable mutants separately. If discovery never finished, report the count as
 unknown. Mark an interrupted run or missing tool as blocked in the PR and
 continue. This local check adds no CI gate.
 
+## Check Markdown links
+
+The `Markdown links` CI job and the pre-push hook check local links and heading anchors in all
+Markdown, with the settings in [`lychee.toml`](../lychee.toml). Web links are not checked.
+Install [Lychee](https://github.com/lycheeverse/lychee) once with
+`winget install lycheeverse.lychee`, then run `lychee .` from the repository root.
+
 ## Running
 
 ```sh
@@ -147,5 +154,6 @@ cargo test -p clabby-core       # the fast inner loop (§8)
 cargo test -p clabby            # black-box CLI (needs node + git on PATH)
 pnpm --dir ui test:cov          # Vitest unit + coverage (includes the UI coverage gate)
 pnpm --dir ui test:e2e          # Playwright UX e2e
+lychee .                        # local Markdown links and heading anchors
 scripts/gate-guard.sh origin/trunk   # the meta-gate, locally, before pushing
 ```
