@@ -76,7 +76,7 @@ header. Press `a` to select the next one, then `g` to go to its pane.
 ### Go to an agent
 
 `g`, or `Go to` on a phone, shows the agent's pane on the device last used in the board's pane.
-Returning to a [refining session](#refine-an-issue) works the same way. Other devices get no
+Returning to an open [refining session](#refine-an-issue) works the same way. Other devices get no
 command. This needs Remote Control, which is off by default in the settings of the Rex app.
 
 If the board cannot tell which device that is, or it does not answer within 3 seconds, the board

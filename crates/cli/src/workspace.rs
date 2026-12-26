@@ -77,8 +77,8 @@ pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> 
     ))
 }
 
-/// The pane to refine an issue in with the operator: its open session, or a new one.
-pub async fn refine(config: &Config, db: &Db, key: &str) -> Result<Pane> {
+/// The pane to refine an issue in with the operator, and whether it was already open.
+pub async fn refine(config: &Config, db: &Db, key: &str) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
         here.context("run this inside a Rex session, so refining has a pane to open beside")?;
@@ -86,13 +86,15 @@ pub async fn refine(config: &Config, db: &Db, key: &str) -> Result<Pane> {
     let _lock = start::lock(config)?;
     let refining = rex::labelled(&here.session, REFINE).await?;
     match refining.iter().find(|(open, _)| open == key) {
-        Some((_, pane)) => Ok(pane.clone()),
+        Some((_, pane)) => Ok((pane.clone(), true)),
         None => {
             let (cwd, argv) = start::refine(db, config, key).await?;
             let runs = db.open_runs().await?;
             let agents = runs.iter().filter_map(|r| pane(r).ok()?);
             let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
-            rex::launch(&here, &beside, &format!("{REFINE}{key}"), &cwd, &argv).await
+            let label = format!("{REFINE}{key}");
+            let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
+            Ok((pane, false))
         }
     }
 }

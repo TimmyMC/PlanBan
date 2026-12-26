@@ -65,7 +65,8 @@ async fn main() -> Result<()> {
         }
         Command::Refine { key } => {
             let (config, db) = load(&cli.config).await?;
-            rex::focus(&workspace::refine(&config, &db, &key).await?).await
+            let (pane, _) = workspace::refine(&config, &db, &key).await?;
+            rex::focus(&pane).await
         }
         Command::Focus { key } => {
             let (config, db) = load(&cli.config).await?;

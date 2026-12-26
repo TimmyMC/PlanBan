@@ -554,6 +554,12 @@ two = ["agent-two"]
             self.rex(state);
         }
 
+        /// Client actions act on the operator's device, which only a tap on the board may do.
+        fn assert_no_device_command(&self) {
+            let calls = std::fs::read_to_string(self.path("rex-calls.log")).unwrap();
+            assert!(!calls.lines().any(|call| call.starts_with("-C")), "{calls}");
+        }
+
         fn panes(&self) -> Vec<Value> {
             self.json("rex.json")["blocks"].as_array().unwrap().clone()
         }
@@ -710,6 +716,7 @@ launch = ["agent-one", "/refine {{ key }}"]
         // Refining claims nothing and leaves no workspace.
         assert_eq!([p.status(0), p.status(1)], ["Idea", "Idea"]);
         assert!(!p.worktree_exists());
+        p.assert_no_device_command();
     }
 
     #[test]
@@ -968,6 +975,7 @@ launch = ["agent-one", "/refine {{ key }}"]
         p.write("repo/.clabby/clabby.board.json", saved);
         p.run(&["focus"]).success();
         assert_eq!(p.json("rex.json")["focused"], "block:board");
+        p.assert_no_device_command();
     }
 
     // ---- release ----------------------------------------------------------------

@@ -175,7 +175,11 @@ pub async fn cell_size(pane: &Pane) -> Result<(u16, u16)> {
 
 /// Open a web page on the device that shows this pane.
 pub async fn open(url: &str) -> Result<()> {
-    let out = rex(&["open", url]).await?;
+    accepted(&rex(&["open", url]).await?)
+}
+
+/// Rex's own message if the device refused. With Remote Control off, it says to turn it on.
+fn accepted(out: &std::process::Output) -> Result<()> {
     if !out.status.success() {
         let error = String::from_utf8_lossy(&out.stderr);
         bail!("{}", error.trim().trim_start_matches("Error: "));
@@ -286,10 +290,8 @@ pub async fn device() -> Result<String> {
     let board = open
         .iter()
         .find(|b| b["block_id"].as_str() == here.block.as_deref());
-    match id(board.map_or(&Value::Null, |b| &b["owner"]), "client:") {
-        Ok(device) => Ok(device),
-        Err(_) => bail!("Rex does not say which device you are using; swipe to the pane"),
-    }
+    let owner = board.and_then(|b| id(&b["owner"], "client:").ok());
+    owner.context("Rex does not say which device you are using; swipe to the pane")
 }
 
 /// Focus exactly this pane and show it on `device`. Only call this when the operator asks:
@@ -321,13 +323,7 @@ pub async fn show(pane: &Pane, device: &str) -> Result<()> {
     let Ok(out) = tokio::time::timeout(Duration::from_secs(3), rex(&args)).await else {
         bail!("your device did not answer; swipe to the pane");
     };
-    let out = out?;
-    if !out.status.success() {
-        // With Remote Control off, Rex's own message says where to turn it on.
-        let error = String::from_utf8_lossy(&out.stderr);
-        bail!("{}", error.trim().trim_start_matches("Error: "));
-    }
-    Ok(())
+    accepted(&out?)
 }
 
 #[cfg(test)]

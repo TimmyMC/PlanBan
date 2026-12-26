@@ -236,9 +236,12 @@ where
                     Action::Refine(key) => {
                         board.notice = Some(format!("opening {key} to refine it…"));
                         focusing = Some(Box::pin(async move {
-                            // Opening a pane takes a while; the tap says which device to use.
                             let device = rex::device().await;
-                            let pane = workspace::refine(config, db, &key).await?;
+                            let (pane, was_open) = workspace::refine(config, db, &key).await?;
+                            if !was_open {
+                                // The operator chose no existing pane, so their device stays put.
+                                return rex::focus(&pane).await;
+                            }
                             let shown = rex::show(&pane, &device?).await;
                             shown.with_context(|| format!("cannot go to {key}"))
                         }));
@@ -1878,7 +1881,7 @@ launch = { one = ["one"] }
         std::env::set_var("REX_BLOCK", "block:board");
         let file = tmp.path().join("clabby.toml");
         let mut text = std::fs::read_to_string(&file).unwrap();
-        text.push_str("\n[refine]\nfrom = [\"none\"]\ncwd = \".\"\nlaunch = [\"one\"]\n");
+        text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\n");
         std::fs::write(&file, text).unwrap();
         let config = Config::load(&file).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
@@ -1947,7 +1950,6 @@ launch = { one = ["one"] }
                 app("client:laptop", "session:1"),
                 app("client:phone", "session:2")
             ]);
-            let gone = json!([app("client:laptop", "session:1")]);
             let mut offline = both.clone();
             offline[1]["connection_state"] = json!("disconnected");
             let mut cli = both.clone();
@@ -1957,13 +1959,11 @@ launch = { one = ["one"] }
                 (json!({"owner": null}), "does not say which device"),
                 (json!({"clients": away}), not_connected),
                 (json!({"blocks": [refining]}), "no longer open"),
-                (json!({"clients": gone}), not_connected),
+                (json!({"clients": offline}), not_connected),
                 (
                     json!({"blocks": [{"block_id": "block:1"}, refining]}),
                     "in no Rex window",
                 ),
-                (json!({"clients": offline}), not_connected),
-                (json!({"owner": null}), "does not say which device"),
                 (json!({"clients": cli}), not_connected),
             ] {
                 rex(change);
@@ -1994,6 +1994,13 @@ launch = { one = ["one"] }
             while calls("-C") != sent {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+
+            // Opening a new session is no jump to an existing pane.
+            rex(json!({"blocks": [agent]}));
+            send('f');
+            while calls("focus").last().unwrap() != "focus -s session:1 block:101" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             send('q');
         };
         let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
@@ -2002,6 +2009,7 @@ launch = { one = ["one"] }
             .await
             .expect("every outcome should be reached")
             .unwrap();
+        assert_eq!(calls("-C").len(), 5);
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.
