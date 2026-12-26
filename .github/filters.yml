@@ -8,12 +8,13 @@
 #   --------------------------------------|-----------|----------|----------|---------|---------------
 #   crates/**, Cargo.*, diesel.toml       |    run    |   run    |    -     |   run   |     run
 #   rust-toolchain.toml                   |    run    |   run    |    -     |   run   |     run
+#   docs/cli/** (tested transcripts)      |    run    |   run    |    -     |   run   |     run
 #   ui/**                                 |    -      |    -     |   run    |   run   |     run
 #   src-tauri/**                          |    -      |    -     |    -     |   run   |     run
 #   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run   |     run
 #     coverage-thresholds.json (= &ci)    |           |          |          |         |
 #   scripts/**, other .github/**, uc.md   |    -      |    -     |    -     |    -    |     run
-#   docs/** (incl. examples), other *.md  |    -      |    -     |    -     |    -    |      -
+#   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -    |      -
 #
 # The `ci-complete` aggregator always runs and is the single required status check, so a
 # PR that skips every job above still reports green.
@@ -33,9 +34,11 @@ ci: &ci
 
 # The workspace: the crates plus the root files Cargo/rustup force to live at the repo
 # root (manifest, lockfile, toolchain). diesel.toml lives under crates/core, so crates/**
-# already covers it. `&toolchain` is shared with the desktop crate below.
+# already covers it. docs/cli holds the transcripts that `cli_docs.rs` runs. `&toolchain`
+# is shared with the desktop crate below.
 rust: &rust
   - 'crates/**'
+  - 'docs/cli/**'
   - 'Cargo.toml'
   - 'Cargo.lock'
   - &toolchain 'rust-toolchain.toml'
