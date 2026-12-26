@@ -3,8 +3,8 @@
 ## Product
 
 - **Tracker** — External source of truth for issues. Clabby keeps a local mirror.
-- **Divergence** — A conflict between the local mirror and the tracker. Clabby
-  surfaces the conflict and gives the tracker precedence.
+- **Divergence** — Someone changed a status in the tracker that Clabby had set. Clabby
+  takes over the new status and marks the issue until its status changes again.
 - **Workflow** — Project configuration defining statuses, transitions and steps.
 - **Transition** — A requested move between statuses that runs the configured steps.
 - **Gate** — A required check that blocks progress when it fails.

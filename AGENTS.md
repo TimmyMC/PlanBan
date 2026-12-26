@@ -169,7 +169,8 @@ and §11 (generic core, workflow in config):
   Jira/Azure/Claude. Key modules:
   - `config.rs` — parses `clabby.toml`; the *entire workflow* lives here, not in code.
   - `sync.rs` — tracker pull/push + the **divergence rule** (`reconcile`): the tracker
-    always wins on value; a change is flagged `diverged` only when it wasn't our own push.
+    always wins on value; an issue is flagged `diverged` when someone else changes a status
+    we pushed, until its status changes again.
   - `runner.rs` — the one place we shell out. Every external action is a rendered command
     template run via the platform shell. **Windows note:** commands go through
     `cmd /C "<line>"` with the whole line wrapped in one quote pair (see `shell()`); this

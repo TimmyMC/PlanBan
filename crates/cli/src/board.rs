@@ -517,7 +517,7 @@ impl Synced {
     fn work(&self) -> (Vec<Issue>, BTreeSet<String>) {
         let issues = self.rows.iter().map(|r| Issue {
             last_synced: None,
-            diverged: false, // about this machine, and gone after one more sync
+            diverged: false, // about this machine
             ..r.issue.clone()
         });
         let blocked = &self.released.blocked;
