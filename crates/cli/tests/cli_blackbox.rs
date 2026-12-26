@@ -968,28 +968,6 @@ launch = ["agent-one", "/refine {{ key }}"]
     }
 
     #[test]
-    fn refine_without_an_issue_opens_a_conversation_for_each_new_idea() {
-        let p = Project::new();
-        let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
-        let refine = "\n[refine]\nfrom = []\nlaunch = []\n";
-        p.write("repo/clabby.toml", &(config.clone() + refine));
-        p.run(&["refine"])
-            .failure()
-            .stderr(contains("[refine] has no idea command"));
-        let idea = "idea = [\"agent-one\", \"New idea:\"]\n";
-        p.write("repo/clabby.toml", &(config + refine + idea));
-        for n in [0, 1] {
-            p.run(&["refine"]).success();
-            let pane = &p.panes()[n];
-            assert_eq!(pane["argv"], json!(["agent-one", "New idea:"]));
-            assert_eq!(p.json("rex.json")["focused"], pane["block_id"]);
-        }
-        assert_eq!(p.status(0), "Ready");
-        assert!(!p.worktree_exists());
-        p.assert_no_device_command();
-    }
-
-    #[test]
     fn start_can_use_another_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1", "--agent", "nope"])

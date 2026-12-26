@@ -663,13 +663,16 @@ fn the_pr_dot_is_colored_and_only_on_the_first_line() {
 fn a_new_idea_is_one_tap_or_key_away_whatever_is_selected() {
     let mut b = phone();
     assert!(!screen(&b, CLOSED.0, CLOSED.1).contains("+ Idea"));
+    assert_eq!(press(&mut b, KeyCode::Char('n')), Action::None);
     b.ideas = true;
     for size in [CLOSED, KEYBOARD, (40, 30), (57, 18), (10, 6)] {
         screen(&b, size.0, size.1); // must not panic
     }
     // The counts keep their place on a phone, and wrap on anything narrower.
     assert!(screen(&b, 57, 30).contains("1 need you   1 in progress   2 ready"));
-    assert!(screen(&b, 40, 30).contains("2 ready"));
+    b.syncing = true;
+    let s = screen(&b, 40, 30);
+    assert!(s.contains("2 ready") && s.contains("syncing…"), "{s}");
     assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
     assert_eq!(press(&mut b, KeyCode::Char('n')), Action::Refine(None));
 

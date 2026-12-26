@@ -294,7 +294,13 @@ impl Board {
         // Leave the list its room whatever a command had to say.
         // A word too long for a line, such as a path, wraps onto more of them.
         let wrapped = |l: &String| l.chars().count().div_ceil(beside.max(1));
-        let rows = message.iter().map(wrapped).sum::<usize>().clamp(1, 5) as u16;
+        let state = [self.sync_state()];
+        let below = if message.is_empty() {
+            &state[..]
+        } else {
+            &message
+        };
+        let rows = below.iter().map(wrapped).sum::<usize>().clamp(1, 5) as u16;
         let header = 1 + u16::from(counts.width() > beside) + rows;
         let tall = area.height >= 40;
         let chips = match self.selected_row() {

@@ -779,7 +779,7 @@ impl Board {
                 let key = self.selected.clone();
                 return key.map_or(Action::None, |key| Action::Refine(Some(key)));
             }
-            KeyCode::Char('n') => return Action::Refine(None),
+            KeyCode::Char('n') if self.ideas => return Action::Refine(None),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
@@ -881,7 +881,7 @@ impl Board {
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
-            Constraint::Length(if self.narrow && self.ideas { 3 } else { 2 }),
+            Constraint::Length(if self.narrow && self.ideas { 5 } else { 2 }),
             Constraint::Min(0),
             Constraint::Length(help.len() as u16),
         ])
