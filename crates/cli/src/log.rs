@@ -104,12 +104,11 @@ pub fn outcome<T>(
     result: &anyhow::Result<T>,
 ) {
     match result {
-        Ok(_) => tracing::debug!(target: LOG_ONLY, recovered = true, check, issue),
-        Err(e) if e.is::<Expected>() => {}
-        Err(e) => {
+        Err(e) if !e.is::<Expected>() => {
             let error: &(dyn Error + 'static) = e.as_ref();
             tracing::error!(target: LOG_ONLY, check, issue, worktree, error, "{check} failed");
         }
+        _ => tracing::debug!(target: LOG_ONLY, recovered = true, check, issue),
     }
 }
 

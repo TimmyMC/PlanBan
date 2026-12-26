@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Error, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -179,7 +179,7 @@ pub async fn cell_size(pane: &Pane) -> Result<(u16, u16)> {
     let args = ["block", "call", "-s", &pane.session, "-b", block, "size"];
     let out = rex(&args).await?;
     if out.status.code() == Some(NOT_FOUND) {
-        return Err(Error::msg(closed()));
+        bail!(closed());
     }
     let size = parse(&args, &out)?;
     let pixels = |name: &str| {
@@ -304,7 +304,7 @@ pub async fn focus(pane: &Pane) -> Result<()> {
     let out = rex(&["focus", "-s", &pane.session, block]).await?;
     match out.status.code() {
         Some(0) => Ok(()),
-        Some(NOT_FOUND) => Err(Error::msg(closed())),
+        Some(NOT_FOUND) => bail!(closed()),
         _ => bail!("rex focus: {}", String::from_utf8_lossy(&out.stderr).trim()),
     }
 }
@@ -312,12 +312,15 @@ pub async fn focus(pane: &Pane) -> Result<()> {
 /// The full ID of the client last used in the pane this process runs in. Read it at every
 /// tap, because the operator can switch devices.
 pub async fn device() -> Result<String> {
-    let here = here().await?.context("open the board in Rex to do this")?;
+    let here = here().await?;
+    let here = here.with_context(|| Expected("open the board in Rex to do this".to_owned()))?;
     let open = blocks(&here.session).await?;
     let board = open
         .iter()
         .find(|b| b["block_id"].as_str() == here.block.as_deref());
-    let owner = board.and_then(|b| id(&b["owner"], "client:").ok());
+    let board =
+        board.with_context(|| Expected("the board's pane is not open in Rex".to_owned()))?;
+    let owner = id(&board["owner"], "client:").ok();
     owner.context("Rex does not say which device you are using; swipe to the pane")
 }
 
@@ -340,7 +343,8 @@ pub async fn show(pane: &Pane, device: &str) -> Result<()> {
             && sessions.any(|s| s == pane.session.as_str())
     });
     if !connected {
-        bail!("the device you are using is not connected to its Rex session");
+        let away = "the device you are using is not connected to its Rex session";
+        bail!(Expected(away.to_owned()));
     }
 
     focus(pane).await?;

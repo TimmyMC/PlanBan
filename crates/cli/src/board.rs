@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 
-use crate::log;
+use crate::log::{self, Expected};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
 use crate::workspace::{self, Released, Reviews};
@@ -345,7 +345,6 @@ where
                                 let device = rex::device().await;
                                 let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
                                 if !was_open {
-                                    rex::focus(&pane).await?;
                                     // The operator chose no existing pane, so their device stays
                                     // put. A phone does not follow the focus by itself.
                                     return Ok(narrow.then_some("opened; swipe to its pane"));
@@ -614,7 +613,7 @@ fn save(path: &Path, saved: &Saved) -> Result<()> {
 /// Focus the pane the board was last opened in.
 pub async fn focus(config: &Config) -> Result<()> {
     let pane = load_saved(&saved_file(config)).pane;
-    let pane = pane.context("the board has not been opened in Rex")?;
+    let pane = pane.with_context(|| Expected("the board has not been opened in Rex".to_owned()))?;
     rex::focus(&pane).await.context("cannot focus the board")
 }
 
@@ -2551,16 +2550,29 @@ launch = { one = ["one"] }
         db.update_run(&run).await.unwrap();
         assert!(go().await.contains("no longer open"));
         assert!(measured().await.is_err());
+        rex_is(
+            json!({"blocks": [{"block_id": "block:1", "window_id": "window:1"}], "clients": []}),
+        );
+        assert!(go().await.contains("not connected"));
+        let released = workspace::release(&config, &db, "PROJ-12").await;
+        log::outcome("release", None, None, &released);
+        assert!(format!("{:#}", released.unwrap_err()).contains(workspace::PANE_OPEN));
         let logged = log::tests::entries(&config);
         assert!(logged.is_empty(), "{logged:?}");
 
         rex_is(json!({"blocks": [{"block_id": "block:1"}]}));
         assert_eq!(measured().await.unwrap(), (20, 36));
 
-        rex_is(json!({"blocks": [], "fail": "all"}));
-        go().await;
-        assert!(measured().await.is_err());
-        assert_eq!(log::tests::entries(&config).len(), 2);
+        // An outage is news again once Rex has answered, whatever it said.
+        for entries in [2, 4] {
+            rex_is(json!({"blocks": [], "fail": "all"}));
+            go().await;
+            assert!(measured().await.is_err());
+            assert_eq!(log::tests::entries(&config).len(), entries);
+            rex_is(json!({"blocks": []}));
+            go().await;
+            assert!(measured().await.is_err());
+        }
     }
 
     /// The real loop with a review command that fails, prints nonsense and hangs.

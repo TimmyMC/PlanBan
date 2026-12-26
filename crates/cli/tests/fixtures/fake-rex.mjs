@@ -3,6 +3,7 @@
 // `clients` replaces the one connected device, and `owner` is the device last used on the board.
 // `refuse` is the error a device answers a client action with, and `silent` leaves it unanswered.
 // `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
+// With "vanish" a new pane closes at once.
 // Every call is appended to rex-calls.log. Only `run`, `focus` and `block close` change the state.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -34,7 +35,7 @@ if (args[0] === "-C") {
   const argv = args.slice(args.indexOf("--") + 1);
   const split = args.find((a) => a.startsWith("--split="))?.slice(8);
   const placed = { block_id, window_id: "window:1", split, beside: option("-b") };
-  state.blocks.push({ ...placed, label: option("--label"), cwd: option("-c"), argv });
+  if (state.fail !== "vanish") state.blocks.push({ ...placed, label: option("--label"), cwd: option("-c"), argv });
   if (state.fail === "after-run") stop(1, "connection lost");
   print({ window_id: "window:1", block_ids: [block_id] });
 } else if (args[0] === "block" && args[1] === "ls") {
