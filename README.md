@@ -17,7 +17,7 @@ every change.
 ![The Clabby board — Tauri + React (M3)](docs/board.png)
 
 > The board: columns are tracker statuses; each card surfaces the issue's live
-> session, git, and worktree state, and an out-of-band tracker change is flagged as
+> session, git, and worktree state, and a change to a status that Clabby set is flagged as
 > **diverged**. Shown with the offline demo data — regenerate with
 > `pnpm --dir ui screenshot`.
 
@@ -26,8 +26,8 @@ every change.
 Working today, fully headless via the CLI:
 
 - **Tracker sync** — pull issues via a configurable command (your `acli`/`jira`/`gh`),
-  with the tracker as the source of truth. External changes are detected and flagged
-  as **diverged** rather than silently overwritten; your own pushes reconcile cleanly.
+  with the tracker as the source of truth. If someone changes a status that Clabby set,
+  the issue is flagged as **diverged** until its status changes again.
 - **Sessions** — *managed* runs that Clabby spawns and streams, plus *external*
   interactive sessions you run yourself and attach for the overview.
 - **Worktrees** — create per-issue git worktrees and surface their live git state.
@@ -63,9 +63,9 @@ cd docs/examples/jira
 ../../../target/debug/clabby session spawn PROJ-12 --agent echo
 
 # Simulate someone else changing the tracker, then re-sync to see divergence
-node ../tracker.mjs issues.json transition PROJ-44 "Done"
+node ../tracker.mjs issues.json transition PROJ-12 "Done"
 ../../../target/debug/clabby sync
-../../../target/debug/clabby status        # PROJ-44 shows "! diverged(->Done)"
+../../../target/debug/clabby status        # PROJ-12 shows "! diverged(->Done)"
 ```
 
 `docs/examples/github/` is the **same engine** driven by a deliberately different tracker

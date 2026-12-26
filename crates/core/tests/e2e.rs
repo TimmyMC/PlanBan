@@ -132,13 +132,18 @@ async fn full_pipeline() {
     assert_eq!(out.diverged, 0);
     assert!(!db.get_issue("PROJ-1").await.unwrap().unwrap().diverged);
 
-    // --- divergence: someone else moves PROJ-2 to Done ----------------------
-    std::fs::write(&issues_file, jira_json("In Review", "Done")).unwrap();
-    let out = sync::sync(&db, &config, &bus).await.unwrap();
-    assert_eq!(out.diverged, 1);
+    // --- divergence: someone else moves both, but Clabby only set PROJ-1 -----
+    std::fs::write(&issues_file, jira_json("To Do", "Done")).unwrap();
+    for _ in 0..2 {
+        let out = sync::sync(&db, &config, &bus).await.unwrap();
+        assert_eq!(out.diverged_keys, ["PROJ-1"]);
+    }
+    let p1 = db.get_issue("PROJ-1").await.unwrap().unwrap();
+    assert!(p1.diverged);
+    assert_eq!(p1.local_status, "To Do"); // tracker wins (§4)
     let p2 = db.get_issue("PROJ-2").await.unwrap().unwrap();
-    assert!(p2.diverged);
-    assert_eq!(p2.local_status, "Done"); // tracker wins (§4)
+    assert!(!p2.diverged);
+    assert_eq!(p2.local_status, "Done");
 
     // --- git worktree + managed session ------------------------------------
     init_git_repo(root).await;

@@ -169,13 +169,17 @@ pub async fn push_status(db: &Db, config: &Config, key: &str, target: &str) -> R
 }
 
 /// The reconciliation rule (§4). The tracker always wins on the *value*; the only
-/// question is whether the change was ours (reconciled) or external (diverged).
+/// question is whether someone else changed a status that Clabby had set (diverged). That
+/// stays marked until the status changes again. Other changes are normal tracker work.
 fn reconcile(existing: Option<Issue>, mut incoming: Issue) -> Issue {
     incoming.last_synced = Some(Utc::now());
     if let Some(previous) = existing {
         incoming.last_pushed_status = previous.last_pushed_status;
-        incoming.diverged = incoming.tracker_status != previous.local_status
-            && incoming.last_pushed_status.as_deref() != Some(incoming.tracker_status.as_str());
+        incoming.diverged = if incoming.tracker_status == previous.local_status {
+            previous.diverged
+        } else {
+            incoming.last_pushed_status.as_ref() == Some(&previous.local_status)
+        };
     }
     incoming
 }
@@ -257,5 +261,29 @@ mod tests {
         assert!(i.diverged);
         assert_eq!(i.local_status, "Done");
         assert_eq!(i.tracker_status, "Done");
+
+        // It stays marked until the status changes again.
+        let i = reconcile(Some(i), seen("P-1", "Done"));
+        assert!(i.diverged);
+        let i = reconcile(Some(i), seen("P-1", "Closed"));
+        assert!(!i.diverged);
+        let i = reconcile(Some(i), seen("P-1", "Closed"));
+        assert!(!i.diverged);
+    }
+
+    #[test]
+    fn changing_it_back_to_what_we_pushed_ends_the_divergence() {
+        let mut existing = seen("P-1", "In Progress");
+        existing.last_pushed_status = Some("In Progress".into());
+        let i = reconcile(Some(existing), seen("P-1", "Done"));
+        let i = reconcile(Some(i), seen("P-1", "In Progress"));
+        assert!(!i.diverged);
+    }
+
+    #[test]
+    fn a_change_to_a_status_we_never_set_is_not_diverged() {
+        let i = reconcile(Some(seen("P-1", "To Do")), seen("P-1", "Done"));
+        assert!(!i.diverged);
+        assert_eq!(i.local_status, "Done");
     }
 }

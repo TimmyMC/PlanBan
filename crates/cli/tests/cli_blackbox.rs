@@ -140,19 +140,33 @@ fn our_push_reconciles_but_external_change_diverges() {
         .assert()
         .success();
 
-    // Someone else edits the tracker directly (external change to PROJ-44).
-    let mut data: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&issues).unwrap()).unwrap();
-    data[2]["fields"]["status"]["name"] = serde_json::json!("Done");
-    std::fs::write(&issues, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+    // Someone else edits an issue in the tracker directly.
+    let change = |key: &str| {
+        let mut data: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&issues).unwrap()).unwrap();
+        let mut all = data.as_array_mut().unwrap().iter_mut();
+        let issue = all.find(|issue| issue["key"] == key).unwrap();
+        issue["fields"]["status"]["name"] = serde_json::json!("Done");
+        std::fs::write(&issues, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+    };
+    let sync = || {
+        let sync = clabby().current_dir(tmp.path()).arg("sync").assert();
+        sync.success()
+    };
 
-    // Re-sync: only the external change is flagged (Constitution §4).
-    clabby()
-        .current_dir(tmp.path())
-        .arg("sync")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("1 diverged").and(predicate::str::contains("PROJ-44")));
+    // Clabby never set the status of PROJ-44, and its own push is no surprise either.
+    change("PROJ-44");
+    sync().stdout(predicate::str::contains("0 diverged"));
+
+    // Changing what Clabby set is flagged (Constitution §4), also after another sync.
+    change("PROJ-12");
+    for _ in 0..2 {
+        sync().stdout(
+            predicate::str::contains("1 diverged").and(predicate::str::contains(
+                "! PROJ-12 changed in the tracker since our last push",
+            )),
+        );
+    }
 
     clabby()
         .current_dir(tmp.path())
@@ -160,7 +174,6 @@ fn our_push_reconciles_but_external_change_diverges() {
         .assert()
         .success()
         .stdout(
-            // PROJ-44 flagged; exactly one issue diverged (PROJ-12 reconciled).
             predicate::str::contains("diverged(->Done)")
                 .and(predicate::str::contains("1 diverged")),
         );
