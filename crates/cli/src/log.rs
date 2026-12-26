@@ -7,7 +7,7 @@
 use std::backtrace::Backtrace;
 use std::collections::HashMap;
 use std::error::Error;
-use std::fmt::Debug;
+use std::fmt::{self, Debug, Display, Formatter};
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::panic::{self, PanicHookInfo};
@@ -85,6 +85,17 @@ pub fn install(config: &Config, command: &Command) -> &'static Log {
     log
 }
 
+/// Why something can't be done although nothing is broken, such as a pane that was closed.
+/// The operator still sees it, but the log is for faults.
+#[derive(Debug)]
+pub struct Expected(pub String);
+
+impl Display for Expected {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Log a failed `check` that is shown elsewhere, if at all, or note that it works.
 pub fn outcome<T>(
     check: &str,
@@ -93,11 +104,11 @@ pub fn outcome<T>(
     result: &anyhow::Result<T>,
 ) {
     match result {
-        Ok(_) => tracing::debug!(target: LOG_ONLY, recovered = true, check, issue),
-        Err(e) => {
+        Err(e) if !e.is::<Expected>() => {
             let error: &(dyn Error + 'static) = e.as_ref();
             tracing::error!(target: LOG_ONLY, check, issue, worktree, error, "{check} failed");
         }
+        _ => tracing::debug!(target: LOG_ONLY, recovered = true, check, issue),
     }
 }
 

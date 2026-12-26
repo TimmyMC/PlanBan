@@ -4,11 +4,14 @@
 //! focus, so a missing pane is an error rather than a different pane.
 
 use std::path::Path;
+use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::log::Expected;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
@@ -20,7 +23,11 @@ pub struct Pane {
 /// Rex exits with this code when a session, window or block does not exist.
 const NOT_FOUND: i32 = 3;
 
-async fn rex(args: &[&str]) -> Result<std::process::Output> {
+fn closed() -> Expected {
+    Expected("its pane is no longer open in Rex".to_owned())
+}
+
+async fn rex(args: &[&str]) -> Result<Output> {
     // Tests replace the program; it may carry leading arguments.
     let program = std::env::var("CLABBY_REX").unwrap_or_else(|_| "rex".to_owned());
     let mut words = program.split_whitespace();
@@ -35,6 +42,10 @@ async fn rex(args: &[&str]) -> Result<std::process::Output> {
 
 async fn query(args: &[&str]) -> Result<Value> {
     let out = rex(args).await?;
+    parse(args, &out)
+}
+
+fn parse(args: &[&str], out: &Output) -> Result<Value> {
     if !out.status.success() {
         bail!(
             "rex {}: {}",
@@ -165,7 +176,12 @@ pub async fn launch(
 /// Width and height in pixels of a cell in the pane, on the device that shows it.
 pub async fn cell_size(pane: &Pane) -> Result<(u16, u16)> {
     let block = pane.block.as_deref().context("the pane has no block")?;
-    let size = query(&["block", "call", "-s", &pane.session, "-b", block, "size"]).await?;
+    let args = ["block", "call", "-s", &pane.session, "-b", block, "size"];
+    let out = rex(&args).await?;
+    if out.status.code() == Some(NOT_FOUND) {
+        bail!(closed());
+    }
+    let size = parse(&args, &out)?;
     let pixels = |name: &str| {
         let value = size[name].as_u64().and_then(|n| u16::try_from(n).ok());
         value.with_context(|| format!("Rex returned no {name}"))
@@ -179,7 +195,7 @@ pub async fn open(url: &str) -> Result<()> {
 }
 
 /// Rex's own message if the device refused. With Remote Control off, it says to turn it on.
-fn accepted(out: &std::process::Output) -> Result<()> {
+fn accepted(out: &Output) -> Result<()> {
     if !out.status.success() {
         let error = String::from_utf8_lossy(&out.stderr);
         bail!("{}", error.trim().trim_start_matches("Error: "));
@@ -288,7 +304,7 @@ pub async fn focus(pane: &Pane) -> Result<()> {
     let out = rex(&["focus", "-s", &pane.session, block]).await?;
     match out.status.code() {
         Some(0) => Ok(()),
-        Some(NOT_FOUND) => bail!("its pane is no longer open in Rex"),
+        Some(NOT_FOUND) => bail!(closed()),
         _ => bail!("rex focus: {}", String::from_utf8_lossy(&out.stderr).trim()),
     }
 }
@@ -296,12 +312,15 @@ pub async fn focus(pane: &Pane) -> Result<()> {
 /// The full ID of the client last used in the pane this process runs in. Read it at every
 /// tap, because the operator can switch devices.
 pub async fn device() -> Result<String> {
-    let here = here().await?.context("open the board in Rex to do this")?;
+    let here = here().await?;
+    let here = here.with_context(|| Expected("open the board in Rex to do this".to_owned()))?;
     let open = blocks(&here.session).await?;
     let board = open
         .iter()
         .find(|b| b["block_id"].as_str() == here.block.as_deref());
-    let owner = board.and_then(|b| id(&b["owner"], "client:").ok());
+    let board =
+        board.with_context(|| Expected("the board's pane is not open in Rex".to_owned()))?;
+    let owner = id(&board["owner"], "client:").ok();
     owner.context("Rex does not say which device you are using; swipe to the pane")
 }
 
@@ -311,7 +330,7 @@ pub async fn show(pane: &Pane, device: &str) -> Result<()> {
     let block = pane.block.as_deref().context("no pane was recorded")?;
     let open = blocks(&pane.session).await?;
     let target = open.iter().find(|b| b["block_id"] == block);
-    let target = target.context("its pane is no longer open in Rex")?;
+    let target = target.with_context(closed)?;
     let window = id(&target["window_id"], "window:").context("its pane is in no Rex window")?;
 
     let list = query(&["client", "ls", "--json"]).await?;
@@ -324,7 +343,8 @@ pub async fn show(pane: &Pane, device: &str) -> Result<()> {
             && sessions.any(|s| s == pane.session.as_str())
     });
     if !connected {
-        bail!("the device you are using is not connected to its Rex session");
+        let away = "the device you are using is not connected to its Rex session";
+        bail!(Expected(away.to_owned()));
     }
 
     focus(pane).await?;

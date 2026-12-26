@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 
-use crate::log;
+use crate::log::{self, Expected};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
 use crate::workspace::{self, Released, Reviews};
@@ -345,7 +345,6 @@ where
                                 let device = rex::device().await;
                                 let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
                                 if !was_open {
-                                    rex::focus(&pane).await?;
                                     // The operator chose no existing pane, so their device stays
                                     // put. A phone does not follow the focus by itself.
                                     return Ok(narrow.then_some("opened; swipe to its pane"));
@@ -614,7 +613,7 @@ fn save(path: &Path, saved: &Saved) -> Result<()> {
 /// Focus the pane the board was last opened in.
 pub async fn focus(config: &Config) -> Result<()> {
     let pane = load_saved(&saved_file(config)).pane;
-    let pane = pane.context("the board has not been opened in Rex")?;
+    let pane = pane.with_context(|| Expected("the board has not been opened in Rex".to_owned()))?;
     rex::focus(&pane).await.context("cannot focus the board")
 }
 
@@ -2510,6 +2509,70 @@ launch = { one = ["one"] }
         assert!(!agents.is_empty());
         assert_eq!(agents[0]["issue"], "PROJ-12");
         assert_eq!(agents[0]["worktree"], "wt-12");
+    }
+
+    #[tokio::test]
+    async fn a_pane_that_is_not_there_is_no_failure_but_a_broken_rex_is() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let rex_is = |state: Value| {
+            std::fs::write(tmp.path().join("rex.json"), state.to_string()).unwrap();
+        };
+        let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let _log = log::tests::capture(&config);
+        let go = async || {
+            let work = async {
+                let pane = workspace::agent_pane(&db, "PROJ-12").await?;
+                rex::show(&pane, "client:phone").await.context("cannot go")
+            };
+            let result = workspace::logged(&db, "focus", Some("PROJ-12"), work).await;
+            format!("{:#}", result.unwrap_err())
+        };
+        let measured = async || {
+            let pane = json!({"session": "session:1", "block": "block:1"});
+            let size = measure(serde_json::from_value(pane).unwrap()).await;
+            log::outcome("measuring the pane", None, None, &size);
+            size
+        };
+
+        rex_is(json!({"blocks": []}));
+        assert!(go().await.contains("not been started"));
+        let mut run = db.insert_run("PROJ-12", "one", "b", "wt").await.unwrap();
+        assert!(go().await.contains("no agent pane yet"));
+        run.terminal = Some(json!({"session": "session:1", "block": null}).to_string());
+        db.update_run(&run).await.unwrap();
+        assert!(go().await.contains("no agent pane yet"), "still launching");
+        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+        db.update_run(&run).await.unwrap();
+        assert!(go().await.contains("no longer open"));
+        assert!(measured().await.is_err());
+        rex_is(
+            json!({"blocks": [{"block_id": "block:1", "window_id": "window:1"}], "clients": []}),
+        );
+        assert!(go().await.contains("not connected"));
+        let released = workspace::release(&config, &db, "PROJ-12").await;
+        log::outcome("release", None, None, &released);
+        assert!(format!("{:#}", released.unwrap_err()).contains(workspace::PANE_OPEN));
+        let logged = log::tests::entries(&config);
+        assert!(logged.is_empty(), "{logged:?}");
+
+        rex_is(json!({"blocks": [{"block_id": "block:1"}]}));
+        assert_eq!(measured().await.unwrap(), (20, 36));
+
+        // An outage is news again once Rex has answered, whatever it said.
+        for entries in [2, 4] {
+            rex_is(json!({"blocks": [], "fail": "all"}));
+            go().await;
+            assert!(measured().await.is_err());
+            assert_eq!(log::tests::entries(&config).len(), entries);
+            rex_is(json!({"blocks": []}));
+            go().await;
+            assert!(measured().await.is_err());
+        }
     }
 
     /// The real loop with a review command that fails, prints nonsense and hangs.

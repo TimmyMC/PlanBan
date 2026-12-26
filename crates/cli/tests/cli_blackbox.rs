@@ -964,6 +964,14 @@ launch = ["agent-one", "/refine {{ key }}"]
 
         p.run(&["refine", "PROJ-2"]).success();
         assert_eq!(p.panes()[1]["split"], "below");
+        // A conversation that ends at once is a failure, unlike a pane the operator closed.
+        p.set_rex("blocks", json!([]));
+        p.set_rex("fail", json!("vanish"));
+        let before = super::log_entries(&p.path("repo")).len();
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("no longer open"));
+        assert_eq!(super::log_entries(&p.path("repo")).len(), before + 1);
         // Refining claims nothing and leaves no workspace.
         assert_eq!([p.status(0), p.status(1)], ["Idea", "Idea"]);
         assert!(!p.worktree_exists());
@@ -1222,6 +1230,8 @@ launch = ["agent-one", "/refine {{ key }}"]
             .failure()
             .stderr(contains("no longer open"));
         assert_eq!(p.json("rex.json")["focused"], "elsewhere");
+        let logged = super::log_entries(&p.path("repo"));
+        assert!(logged.is_empty(), "nothing is broken: {logged:?}");
 
         let saved = r#"{"selected":null,"pane":{"session":"session:1","block":"block:board"}}"#;
         p.write("repo/.clabby/clabby.board.json", saved);

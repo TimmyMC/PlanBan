@@ -11,7 +11,7 @@ use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Cleanup, Prepared, Review};
 
-use crate::log;
+use crate::log::{self, Expected};
 use crate::rex::{self, Activity, Pane};
 
 /// Labels the pane of a refining session, before the issue key. The open pane is the only
@@ -109,7 +109,7 @@ async fn try_start(
 }
 
 /// The pane to refine an issue in with the operator, and whether it was already open.
-/// Without a key it is always a new one, for another idea.
+/// Without a key it is always a new one, for another idea. A new one gets the focus.
 pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
@@ -126,6 +126,9 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
             let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
             let label = format!("{REFINE}{}", key.unwrap_or("a new idea"));
             let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
+            // Closing at once means that the command failed, so that is no expected answer.
+            let shown = rex::focus(&pane).await;
+            shown.map_err(|e| anyhow!("{e:#}"))?;
             Ok((pane, false))
         }
     }
@@ -253,8 +256,9 @@ pub fn unknown_review() -> Review {
 
 pub async fn agent_pane(db: &Db, key: &str) -> Result<Pane> {
     let run = db.open_run(key).await?;
-    let run = run.with_context(|| format!("{key} has not been started"))?;
-    pane(&run)?.with_context(|| format!("{key} has no agent pane yet"))
+    let run = run.with_context(|| Expected(format!("{key} has not been started")))?;
+    let launched = pane(&run)?.filter(|pane| pane.block.is_some());
+    launched.with_context(|| Expected(format!("{key} has no agent pane yet")))
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
@@ -271,9 +275,9 @@ async fn try_release(
 ) -> Result<String> {
     let _lock = start::lock(config)?;
     let run = db.open_run(key).await?;
-    let mut run = run.context("it has no workspace to release")?;
+    let mut run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
     if open_pane(&run).await?.is_some() {
-        bail!(PANE_OPEN);
+        bail!(Expected(PANE_OPEN.to_owned()));
     }
     start::release(db, config, &mut run, known).await?;
     Ok(format!("Released {key}. Branch {} is kept", run.branch))
@@ -290,15 +294,15 @@ async fn finish(
     {
         let _lock = start::lock(config)?;
         let run = db.open_run(key).await?;
-        let run = run.context("it has no workspace to release")?;
+        let run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
         if let Some(pane) = open_pane(&run).await? {
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(PANE_OPEN);
+                bail!(Expected(PANE_OPEN.to_owned()));
             }
             start::check_removable(config, &run, delivered).await?;
             // The checks can take seconds, enough for the operator to reply.
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(PANE_OPEN);
+                bail!(Expected(PANE_OPEN.to_owned()));
             }
             rex::close(&pane).await?;
         }
@@ -361,9 +365,7 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
                 }
                 Err(e) => {
                     let reason = format!("{e:#}");
-                    // Waiting for the agent is no failure.
-                    let waits = reason == PANE_OPEN;
-                    log("cleanup", &if waits { Ok(()) } else { Err(e) });
+                    log("cleanup", &Err(e));
                     reason
                 }
             },
