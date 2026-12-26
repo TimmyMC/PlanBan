@@ -65,6 +65,11 @@ they would value, also when they didn't say it. Press on while the answer leaves
 standing, and accept once they have weighed it. There is no fixed number of times, and a request
 that is already right needs no challenge.
 
+**Think long-term.** Prefer the design that stays right over time. When a proposal is short-sighted,
+including your own, push back or find a better one, such as fixing why something goes stale instead
+of updating it once. Avoiding a review or a gate change is never a reason to choose an option. A
+better design is not a bigger scope, so still leave out what the operator wouldn't use.
+
 **Offer small extras** when they fit the change, each with the moment the operator would use it.
 Only a yes makes one an acceptance criterion. Silence or a vague answer is a no.
 
