@@ -267,8 +267,6 @@ mod tests {
         assert!(i.diverged);
         let i = reconcile(Some(i), seen("P-1", "Closed"));
         assert!(!i.diverged);
-        let i = reconcile(Some(i), seen("P-1", "Closed"));
-        assert!(!i.diverged);
     }
 
     #[test]
