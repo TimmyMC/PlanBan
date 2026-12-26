@@ -67,7 +67,7 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 | `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
 | `turn finished` | The agent stopped after a turn. It may be done or asking you something |
 | `idle` | The agent is waiting for input |
-| `disconnected` | The pane is no longer open. Press `s` to reopen the agent |
+| `disconnected` | No pane is open: it was closed, or the agent could not be opened. Press `s` to reopen the agent |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
 `turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the

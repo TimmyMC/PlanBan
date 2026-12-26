@@ -157,19 +157,19 @@ pub async fn prepare(
     let issue = db.get_issue(key).await?;
     let issue = issue
         .filter(|i| i.last_synced.is_some_and(|seen| seen >= began))
-        .ok_or_else(|| Error::not_found(format!("the tracker did not return issue '{key}'")))?;
+        .ok_or_else(|| Error::not_found("the tracker did not return it"))?;
     let status = issue.tracker_status.as_str();
 
     let mut run = match db.open_run(key).await? {
         Some(run) if run.state == RunState::Active => return Ok(Prepared::Running(run)),
         Some(run) if run.state == RunState::Claiming && status == start.claim => {
             return Err(Error::other(format!(
-                "{key} is '{status}', but an earlier start never confirmed the claim was \
+                "it is '{status}', but an earlier start never confirmed the claim was \
                  Clabby's. Check the tracker, then run `clabby release {key}` to discard it"
             )));
         }
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
-            return Err(moved(key, status));
+            return Err(moved(status));
         }
         existing => {
             if existing
@@ -178,12 +178,12 @@ pub async fn prepare(
             {
                 if status != start.from {
                     return Err(Error::other(format!(
-                        "{key} is '{status}'; only '{}' issues can be started",
+                        "it is '{status}'; only '{}' issues can be started",
                         start.from
                     )));
                 }
-                let what = format!("{key} is not eligible");
-                command(config, &what, &start.check, &json!({ "key": key })).await?;
+                let what = "it is not eligible";
+                command(config, what, &start.check, &json!({ "key": key })).await?;
             }
             match existing {
                 Some(run) => run,
@@ -212,11 +212,10 @@ pub async fn prepare(
 /// the command to launch in its workspace. Call after [`prepare`], with [`lock`] held.
 pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> {
     let start = settings(config)?;
-    let key = &run.issue_key;
-    let issue = db.get_issue(key).await?;
+    let issue = db.get_issue(&run.issue_key).await?;
     let status = issue.map(|i| i.tracker_status).unwrap_or_default();
     if status != start.claim {
-        return Err(moved(key, &status));
+        return Err(moved(&status));
     }
     check_workspace(config, run).await?;
     let argv = argv(start, run)?;
@@ -224,9 +223,9 @@ pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> 
     Ok(argv)
 }
 
-fn moved(key: &str, status: &str) -> Error {
+fn moved(status: &str) -> Error {
     Error::other(format!(
-        "{key} moved to '{status}' in the tracker after Clabby claimed it"
+        "it moved to '{status}' in the tracker after Clabby claimed it"
     ))
 }
 
