@@ -48,6 +48,8 @@ Confirmed on the phone with a prototype on the `claude/board-phone-prototype` br
 - **A native link (OSC 8) opens a GitHub issue in the GitHub app.** `rex open` fails
   unless Remote Control is on in the phone's Rex settings. Ratatui skips cells that did not
   change, so clear the screen when a link goes away or its area stays a link.
+- **Rex on the phone does not follow `rex focus`.** The board also asks the app that owns its pane to
+  show the window, with `session.select`. This needs Remote Control too.
 
 ## Measure again
 

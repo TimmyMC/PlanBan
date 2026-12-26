@@ -101,9 +101,14 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             println!("{message}");
             Ok(())
         }
-        Command::Refine { key } => workspace::refine(config, db, &key).await,
+        Command::Refine { key } => {
+            let (pane, _) = workspace::refine(config, db, &key).await?;
+            rex::focus(&pane).await
+        }
         Command::Focus { key } => match key {
-            Some(key) => workspace::focus_agent(db, &key).await,
+            Some(key) => rex::focus(&workspace::agent_pane(db, &key).await?)
+                .await
+                .with_context(|| format!("cannot focus {key}")),
             None => board::focus(config).await,
         },
         Command::Release { key: Some(key) } => {
