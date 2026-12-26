@@ -57,6 +57,8 @@ there without repeating finished steps. Leave removing this worktree to Clabby."
 from = ["unclassified", "unrefined", "needs-decision", "refined"]
 cwd = "../../.."
 launch = ["claude", "/refine-issue {{ key | replace('GH-', '') }}"]
+# For a new idea: opens with this typed, so you finish the line. Claude drops a space at its end.
+idea = ["claude", "--prefill", "/refine-issue New idea:"]
 
 [[states]]
 name = "unclassified"

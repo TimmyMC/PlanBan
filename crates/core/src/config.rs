@@ -166,6 +166,9 @@ pub struct RefineConfig {
     pub from: Vec<String>,
     /// Interactive program as an argument-list template that sees only `key`.
     pub launch: Vec<String>,
+    /// The same for a new idea, which has no `key` yet. Off when empty.
+    #[serde(default)]
+    pub idea: Vec<String>,
     /// Directory to run it in, relative to the config file.
     #[serde(default)]
     pub cwd: String,
