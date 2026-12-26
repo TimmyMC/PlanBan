@@ -63,6 +63,10 @@ async fn main() -> Result<()> {
             println!("{message}");
             Ok(())
         }
+        Command::Refine { key } => {
+            let (config, db) = load(&cli.config).await?;
+            workspace::refine(&config, &db, &key).await
+        }
         Command::Focus { key } => {
             let (config, db) = load(&cli.config).await?;
             match key {
@@ -77,8 +81,12 @@ async fn main() -> Result<()> {
         }
         Command::Release { key: None } => {
             let (config, db) = load(&cli.config).await?;
-            for message in workspace::release_delivered(&config, &db).await? {
+            let outcome = workspace::release_delivered(&config, &db).await?;
+            for message in outcome.messages {
                 println!("{message}");
+            }
+            for (key, reason) in outcome.blocked {
+                println!("{key} was not released: {reason}");
             }
             Ok(())
         }

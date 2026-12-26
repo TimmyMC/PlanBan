@@ -1,138 +1,190 @@
 ---
 name: refine-issue
-description: Refine a Clabby GitHub issue with the operator, validate its metadata and stop before human authorization.
+description: Grill the operator on an idea or a Clabby GitHub issue, save their intent in a refined issue and stop before human authorization.
+argument-hint: "[idea | issue number]"
 disable-model-invocation: true
 ---
 
 # Skill: refine-issue
 
-Read [tracker conventions](../../../docs/agents/issue-tracker.md) and
-[label roles](../../../docs/agents/triage-labels.md) first. Use this procedure
-for an explicitly requested local refinement. Draft only unless GitHub edits
-are authorized. A planning skill may propose a brief without changing GitHub.
+Read [tracker conventions](../../../docs/agents/issue-tracker.md),
+[label roles](../../../docs/agents/triage-labels.md) and
+[the operator's taste](../../../docs/taste.md) first.
 
-Pick the next unrefined issue and grill the user with clarifying questions
-until the issue is ready to hand to an agent. The final rewrite must contain zero
-alternatives or open decisions — just the minimal, focused, final description.
+The operator spends their time on the grilling, and the rest should run by itself. The result is
+one issue that an agent can build without asking again, and that says why it is wanted. GitHub
+stays unchanged until the operator approves the final text. That approval covers saving the issue
+and its labels.
 
-## 1. Fetch the issue
+## 1. Find the subject
 
-For a supplied number, fetch that issue. Otherwise run
-`.claude/skills/refine-issue/pick-issue.sh`. Stop if no issue is found.
-For either path, confirm the issue is open and its only status is
-`status:unrefined`. Read all comments before evaluating. The caller cannot see
-the script's output, so **immediately announce which issue was picked** — lead with
-`#<N> — <title>` plus a one-clause note on what it is — before any evaluation or questions.
+- **An idea:** search the open issues for it first. If one already covers it, say so and continue
+  with that issue when it is unrefined. Otherwise there is no issue until §6.
+- **An issue number:** fetch that issue.
+- **Nothing:** run `.claude/skills/refine-issue/pick-issue.sh`. If it finds no issue, go to §7.
 
-## 2. Critical evaluation — do this before asking the user anything
+An existing issue must be open. Its only status is `status:unrefined`, `status:needs-decision` or
+`status:refined`, or it has none. Read all its comments. For `status:needs-decision`, start with the
+question it records. For `status:refined`, ask what the operator wants to change, and say that
+saving a change cancels an approval already given.
+The operator can't see the script's output, so **immediately announce which issue was picked**:
+lead with `#<N> — <title>` and a one-clause note on what it is.
 
-Read the issue and the relevant code. Then ask yourself:
+## 2. Find the problem
 
-- **Is this the right problem?** Does the issue address a real gap, or is it already
-  handled elsewhere in the codebase?
-- **Is there a better solution?** Would a more idiomatic, testable, or maintainable
-  approach solve the same problem with less surface area?
-- **Is the scope right?** Is the issue too broad (should be split) or too narrow
-  (misses an obvious related case that will be filed next week anyway)?
+Read the relevant code before asking anything. Then work out the problem behind the request: what
+goes wrong for the operator today, and when. A request usually arrives as a solution, so ask when
+the problem isn't clear. Agree on the problem before you discuss solutions, and check:
 
-If a clearly superior alternative exists, **propose it to the user first** — one
-concrete counter-proposal with a brief rationale (2–3 sentences max). Ask whether
-to proceed with the original or the alternative before continuing. Do not propose
-alternatives just to have something to say; only raise one if it is genuinely better.
+- **Is it the right one to solve?** It may already be handled, or be a symptom of something else.
+- **Is the scope right?** It may be too broad, or miss a case that will be filed next week.
 
-**If evaluation changes the issue's shape, confirm the move, then:**
+If this changes the issue's shape, confirm the move, then:
 
-- **Already handled / redundant →** close it instead of refining:
+- **Already handled →** close an existing issue:
   `gh issue close <N> --reason "not planned" --comment "<why, + where the work now lives>"`.
-- **Too broad → split.** Draft each sibling with the metadata from §5.
-  Follow the tracker guide for publication, parent links and blockers.
-  Start every new sibling at `status:unrefined`.
+  For an idea, say where it is handled and stop.
+- **Too broad → split.** Follow the tracker guide for parent links and blockers. A sibling that you
+  grilled to the end is saved like any other grilled issue. The rest start at `status:unrefined`.
 - **Too narrow →** fold the missing case in, or note the related issue it pairs with.
 
-## 3. Grill the user
+## 3. Grill the operator
 
-Use the plugin's `grilling` skill when available. For design decisions consult
-the shared glossary. With or without the plugin, read the
-code first and ask only about unresolved decisions. Cover these questions:
+Use the plugin's `grilling` skill when available, and the shared glossary for design decisions.
+Ask only what the code can't answer. By the end you know what changes, what is out of scope, any
+constraints, and how a reviewer verifies it in 10 seconds.
 
-- What exact behavior changes? (inputs → outputs, or acceptance criteria)
-- Which files / modules are in scope?
-- What is explicitly out of scope?
-- Any constraints (performance, compat, API shape)?
-- What does "done" look like — how would a reviewer verify it in 10 seconds?
+**Push back with judgment.** Challenge a request when you see a simpler version, and name what
+would be lost with it. Challenge it too when you doubt that the operator would use it. Judge what
+they would value, also when they didn't say it. Press on while the answer leaves your doubt
+standing, and accept once they have weighed it. There is no fixed number of times, and a request
+that is already right needs no challenge.
+
+**Offer small extras** when they fit the change, each with the moment the operator would use it.
+Only a yes makes one an acceptance criterion. Silence or a vague answer is a no.
+
+**Confirm an example.** Describe one concrete case: what the operator does, and what they then see.
+For work nobody sees directly, describe how they can tell that it worked. Correct it until they
+confirm it.
+
+Keep track of the operator's own words about why they want this, and of each simpler version or
+extra they decline and why. When they show a clear new like or dislike, ask whether to add it to
+[their taste](../../../docs/taste.md), and save it with the PR for that work.
 
 Don't move on until you'd be confident writing an unambiguous PR yourself.
 
-## 4. Rewrite the issue
+## 4. Write the issue
 
-Produce the final issue body with:
-- One-paragraph **Summary** (what + why, no alternatives)
-- **Acceptance criteria** — a tight checklist, each item verifiable
-- **Out of scope** — explicit list of what this issue does NOT cover
-- **Files in scope** — concrete paths or modules
+- **Summary:** one paragraph with the problem first, then the chosen solution as a separate step.
+- **Intent:** the operator's goal, close to their own words, and the example they confirmed.
+- **Acceptance criteria:** a tight checklist, each item verifiable.
+- **Rejected options:** simpler versions and extras they declined, and why. Write "None" if there
+  were none.
+- **Out of scope:** what this issue does not cover.
+- **Likely files:** under the exact heading `## Likely files`, list the paths the change will
+  probably touch, in backticks. End a folder with `/`. It is a best guess that decides what may
+  start in parallel, not a boundary. Use a native blocker only when one issue needs the result of
+  another, not because they share files.
 
-No "option A / option B". No "we could also…". One path only.
+Outside **Rejected options** there is one path only, without alternatives or open decisions.
 
-## 5. Set labels (required)
+## 5. Choose labels and get approval
 
 Require exactly one `priority:*`, at least one `area:*`, and exactly one `type:*` label.
 
-**Confirm priority with the user.** Propose a priority with a one-line rationale.
-Confirm it before applying it, even if the issue already has a priority.
+- `priority:` — `low` (nice-to-have), `medium` (normal queue), `high` (next cycle), `critical`
+  (crash or data loss). Propose one with a one-line rationale, even if the issue already has one.
+- `area:` and `type:` — pick these yourself from the code the issue touches. Run `gh label list`
+  if unsure which exist.
 
-- `priority:` — `low` (nice-to-have), `medium` (normal queue), `high` (next cycle), `critical` (crash or data loss).
+Show the operator the title, body, labels and dependencies, and ask them to approve the text and
+the priority. If they only want a draft, stop here.
 
-**`area:` and `type:` — set without asking.** These follow from the code the issue
-touches and its nature; pick them yourself. Run `gh label list` if unsure which
-`area:*`/`type:*` values exist.
+## 6. Save it as refined
 
-In draft mode, return the proposed body, labels and dependencies here and stop.
-For authorized edits, fetch the current issue again. Stop if its state, body or
-labels changed during refinement. Apply only the label differences.
-**Never put the same label in both
-`--remove-label` and `--add-label` in one call — they cancel and the label ends up
-unset.**
+Saving ends at `status:refined`. Authorizing the work stays with a human, so never add
+`status:ready` or a reaction.
 
-```bash
-gh issue edit <N> --add-label "priority:<x>" \
-  --add-label "area:<z>" --add-label "type:<t>"
-```
-
-## 6. Update GitHub
-
-Only after the body is final **and** all three label classes are set. Pass the body via
-stdin (`--body-file -`) with a heredoc — inline `--body "…"` forces fragile backtick
-escaping:
+Run the commands in Bash and stop on any failure. Pass the body through a quoted heredoc, because
+inline `--body "…"` needs fragile escaping. Both paths end with this check:
 
 ```bash
-gh issue edit <N> --body-file - <<'EOF'
-<final body>
-EOF
+check_issue() { # NUMBER STATUS
+  result=$(gh issue view "$1" --json state,labels --jq '
+    def names($prefix): [.labels[].name | select(startswith($prefix))];
+    select(.state == "OPEN" and
+      (names("priority:") | length == 1) and
+      (names("area:") | length >= 1) and
+      (names("type:") | length == 1))
+    | names("status:") | join(",")')
+  test "$result" = "$2"
+}
 ```
 
-Never apply `status:ready` — that's the human's go decision, not the refiner's.
-
-Re-read the issue and check the saved body and dependency links. Replace
-`<N>` with the issue number. Run the following in Bash. Stop on any failure
-and report it. Only proceed from a single unrefined status.
+**A new issue** is created with all its labels in one call. The CI refiner runs on
+`status:unrefined`, so a grilled issue must never have that label. Add `--parent` or
+`--blocked-by` when needed. If a later step fails, repair this issue instead of creating another.
 
 ```bash
 (
   set -euo pipefail
-  issue='<N>'
-  [[ $issue =~ ^[1-9][0-9]*$ ]] || exit 1
-  check_issue() {
-    result=$(gh issue view "$issue" --json state,labels --jq '
-      def names($prefix): [.labels[].name | select(startswith($prefix))];
-      select(.state == "OPEN" and
-        (names("priority:") | length == 1) and
-        (names("area:") | length >= 1) and
-        (names("type:") | length == 1))
-      | names("status:") | join(",")')
-    test "$result" = "$1"
-  }
-  check_issue status:unrefined
-  gh issue edit "$issue" --remove-label status:unrefined --add-label status:refined
-  check_issue status:refined
+  # paste check_issue here
+  url=$(gh issue create --title '<title>' --label status:refined \
+    --label 'priority:<x>' --label 'area:<z>' --label 'type:<t>' --body-file - <<'EOF'
+<final body>
+EOF
+  )
+  echo "$url"
+  check_issue "${url##*/}" status:refined
+)
+```
+
+**An existing issue:** fetch it again first. Stop if its state, body or labels changed during the
+session. `<status>` below is the status it has now, such as `status:unrefined`. Without a status,
+leave out `--remove-label` and check for an empty one. If it is already `status:refined`, leave out
+the last `gh issue edit`. Apply only the label differences. **Never put the same label in both `--remove-label` and
+`--add-label` in one call — they cancel and the label ends up unset.**
+
+```bash
+(
+  set -euo pipefail
+  # paste check_issue here
+  gh issue edit <N> --add-label 'priority:<x>' --add-label 'area:<z>' --add-label 'type:<t>'
+  gh issue edit <N> --body-file - <<'EOF'
+<final body>
+EOF
+  check_issue <N> '<status>'
+  gh issue edit <N> --remove-label '<status>' --add-label status:refined
+  check_issue <N> status:refined
+)
+```
+
+Then re-read the issue, check the saved body and dependency links, and give the operator its link.
+
+## 7. Offer the waiting suggestions
+
+[#274](https://github.com/TimmyMC/PlanBan/issues/274) collects ideas that agents had while working.
+Read it with `node scripts/read-issue.mjs 274`, which leaves out comments from people without write
+access. When enough ideas are waiting to be worth the operator's time, offer once to go through
+them. Otherwise finish without mentioning it.
+
+Take the ideas one at a time, and say when the operator would use each:
+
+- **Yes →** grill it from §2 and save it as a refined issue. Then delete its comment, so it isn't
+  offered again.
+- **No →** delete its comment.
+- **Undecided →** leave it.
+
+`read-issue.mjs` prints no comment IDs. Find the ID by author and opening words, and delete only
+when exactly one comment matches:
+
+```bash
+(
+  set -euo pipefail
+  ids=$(AUTHOR='<login>' OPENING='<first words, exactly as printed>' gh api --paginate \
+    'repos/{owner}/{repo}/issues/274/comments' \
+    --jq '.[] | select(.user.login == env.AUTHOR and (.body | startswith(env.OPENING))) | .id')
+  [[ $ids =~ ^[0-9]+$ ]] || { echo "expected one comment, found: ${ids:-none}"; exit 1; }
+  gh api -X DELETE "repos/{owner}/{repo}/issues/comments/$ids"
 )
 ```

@@ -64,7 +64,7 @@ fn rocketed(number: u32, login: &str, at: &str) -> Value {
     let mut issue = issue(number, &["status:refined"]);
     issue["labeled"] = json!({"nodes": [
         {"createdAt": "2026-01-02T00:00:00Z", "label": {"name": "status:refined"}}]});
-    issue["reactions"] = json!({"nodes": [{"createdAt": at, "user": {"login": login}}]});
+    issue["rockets"] = json!({"nodes": [{"createdAt": at, "user": {"login": login}}]});
     issue
 }
 
@@ -93,7 +93,7 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
     let mut unrefined = good.clone();
     unrefined["labels"]["nodes"] = json!([{"name": "status:unrefined"}]);
     let mut deleted_user = good.clone();
-    deleted_user["reactions"]["nodes"][0]["user"] = json!(null);
+    deleted_user["rockets"]["nodes"][0]["user"] = json!(null);
     for bad in [
         edited,
         renamed,
@@ -117,6 +117,33 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
     select(&[blocked], &["1"])
         .code(1)
         .stderr(predicate::str::contains("blocked by"));
+}
+
+#[test]
+fn thumbs_up_approves_and_only_a_rocket_starts_by_itself() {
+    let at = "2026-01-03T00:00:00Z";
+    let mut thumbs = rocketed(1, "boss", at);
+    thumbs["thumbs"] = thumbs["rockets"].take();
+    let one = std::slice::from_ref(&thumbs);
+    select(one, &[]).success().stdout("1\n");
+    select(one, &["--auto"]).success().stdout("");
+
+    let rocket = rocketed(2, "boss", at);
+    let mut urgent = rocketed(3, "boss", at);
+    urgent["labels"]["nodes"] = json!([{"name": "status:refined"}, {"name": "priority:high"}]);
+    let labelled = ready(4);
+    let all = [thumbs, rocket, urgent.clone(), labelled];
+    select(&all, &["--auto"]).success().stdout("GH-3\n");
+    select(&all[..2], &["--auto"]).success().stdout("GH-2\n");
+    for bad in [
+        rocketed(5, "dev", at),
+        rocketed(5, "boss", "2026-01-01T00:00:00Z"),
+        ready(5),
+    ] {
+        select(&[bad], &["--auto"]).success().stdout("");
+    }
+    urgent["blockedBy"]["nodes"] = json!([{"state": "OPEN", "number": 7}]);
+    select(&[urgent], &["--auto"]).success().stdout("");
 }
 
 #[test]
@@ -183,4 +210,126 @@ fn incomplete_or_unreadable_data_never_selects_an_issue() {
     select(&[refined], &["1"])
         .code(1)
         .stderr(predicate::str::contains("not status:ready"));
+}
+
+/// A repository whose work is ahead of `origin/trunk` by one committed and one untracked file.
+fn worktree() -> assert_fs::TempDir {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let git = |args: &str| {
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args.split(' '))
+            .assert()
+            .success();
+    };
+    git("init -q");
+    git("commit -q --allow-empty -m base");
+    git("update-ref refs/remotes/origin/trunk HEAD");
+    tmp.child("src/committed.rs").touch().unwrap();
+    git("add .");
+    git("commit -q -m work");
+    tmp.child("src/new.rs").touch().unwrap();
+    tmp
+}
+
+const LISTED: &str = "## Likely files\n\n- `docs/a.md`, `lib/`\n\n## Notes\n\n`other.rs`";
+
+/// Offer a rocketed issue #2 with `body` while GH-1 runs, listing `running`.
+fn beside(running: &str, body: &str, open_pull: bool, path: &str) -> assert_cmd::assert::Assert {
+    let at = "2026-01-03T00:00:00Z";
+    let data = json!({
+        "repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss"],
+        "openPulls": if open_pull { vec!["work/1"] } else { vec![] },
+        "issues": [
+            with_body(issue(1, &["status:in-progress"]), running),
+            with_body(rocketed(2, "boss", at), body),
+        ],
+    });
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let fixture = tmp.child("github.json");
+    fixture.write_str(&data.to_string()).unwrap();
+    Command::new("node")
+        .args([SCRIPT, "--auto", "--running", "GH-1", "work/1", path])
+        .arg("--fixture")
+        .arg(fixture.path())
+        .assert()
+        .success()
+}
+
+#[test]
+fn an_issue_starts_beside_another_only_when_their_files_do_not_overlap() {
+    let tree = worktree();
+    let path = tree.path().to_str().unwrap();
+    let waits = |running: &str, body: &str, open_pull, reason: &str| {
+        beside(running, body, open_pull, path)
+            .stdout("")
+            .stderr(predicate::str::contains(format!("skipped #2: {reason}")));
+    };
+    let starts = |running: &str, body: &str, open_pull| {
+        beside(running, body, open_pull, path).stdout("GH-2\n");
+    };
+
+    // Only paths in the section count, under either heading.
+    starts(LISTED, "## Likely files\n- `docs/b.md`, `other.rs`", false);
+    for heading in ["Likely files", "Files in scope"] {
+        let body = format!("## {heading}\r\n\r\n- `x.rs`, `docs/a.md`: why\r\n");
+        waits(LISTED, &body, false, "shares docs/a.md with running GH-1.");
+        waits(&body, LISTED, false, "shares docs/a.md with running GH-1.");
+    }
+
+    // A folder covers what is below it, in both directions, but not its namesakes.
+    let below = "## Likely files\n`lib/deep/x.rs`";
+    waits(LISTED, below, false, "shares lib/deep/x.rs with");
+    waits(below, LISTED, false, "shares lib/deep/x.rs with");
+    starts(LISTED, "## Likely files\n`library/x.rs`", false);
+
+    // Changed files count although nobody listed them, committed or not.
+    for file in ["src/committed.rs", "src/new.rs"] {
+        let body = format!("## Likely files\n`{file}`");
+        for open_pull in [false, true] {
+            waits(LISTED, &body, open_pull, &format!("shares {file} with"));
+        }
+    }
+
+    // Once the pull request is open, a listed file it left alone is free.
+    starts(LISTED, "## Likely files\n`docs/a.md`", true);
+
+    // Without a list, an issue runs alone.
+    waits(LISTED, "See `docs/b.md`", false, "lists no likely files");
+    waits("", below, false, "running GH-1 lists no likely files");
+}
+
+#[test]
+fn nothing_starts_beside_an_issue_whose_files_cannot_be_read() {
+    // Inside this repository, which must not answer for the missing worktree.
+    for path in ["no-such-worktree", "tests"] {
+        for open_pull in [false, true] {
+            beside(LISTED, "## Likely files\n`x.rs`", open_pull, path)
+                .stdout("")
+                .stderr(predicate::str::contains(
+                    "cannot read the files of running GH-1",
+                ));
+        }
+    }
+}
+
+#[test]
+fn an_overlapping_issue_does_not_hold_up_the_ones_after_it() {
+    let tree = worktree();
+    let at = "2026-01-03T00:00:00Z";
+    let with_files = |mut issue: Value, files: &str, priority: &str| {
+        issue["labels"]["nodes"] = json!([{"name": "status:refined"}, {"name": priority}]);
+        with_body(issue, &format!("## Likely files\n{files}"))
+    };
+    let issues = [
+        with_body(issue(1, &["status:in-progress"]), LISTED),
+        with_files(rocketed(2, "boss", at), "`docs/a.md`", "priority:critical"),
+        with_files(rocketed(3, "boss", at), "`x.rs`", "priority:low"),
+        with_files(rocketed(4, "boss", at), "`x.rs`", "priority:high"),
+    ];
+    let path = tree.path().to_str().unwrap();
+    let args = ["--auto", "--running", "GH-1", "work/1", path];
+    select(&issues, &args).success().stdout("GH-4\n");
+    select(&issues, &["--auto"]).success().stdout("GH-2\n");
 }

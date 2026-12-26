@@ -7,25 +7,54 @@ and the owner approves protected changes.
 ## Execution
 
 1. **Select.** Use the trusted selector. Recheck the live author, human approval
-   (`status:ready` or an admin's 🚀), native dependencies and text blockers before
+   (`status:ready` or an admin's 👍 or 🚀), native dependencies and text blockers before
    claiming the issue. Resolve conflicting claims before creating resources.
-2. **Build.** Use a dedicated worktree from current `origin/trunk`. Record the
-   issue, branch and worktree path. Test the behavior, run `just ci` and the
+2. **Start through Clabby.** Start the issue with the board or `clabby start`, as described in
+   [Start work from the board](examples/github-live/README.md#start-work-from-the-board), so the
+   board shows its agent. Use the `work.toml` of the board that is open, because each checkout
+   has its own database. An open board starts 🚀 issues by itself. The started agent
+   follows the steps below in the worktree it was given; the session that started it is done.
+   Without Rex, claim the issue with `claim.mjs`, create a worktree yourself, and tell the
+   operator that the board cannot open the agent.
+3. **Build.** Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
+   comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
+   issue, branch and worktree path.
+
+   Before you plan, check that the issue still fits the code, because it may have waited a while.
+   Find when it was last refined, or use its creation date if it never was. Then read what changed
+   on `origin/trunk` since, in its `Likely files` and anything else it relies on:
+
+   ```bash
+   gh api --paginate 'repos/{owner}/{repo}/issues/N/timeline' \
+     --jq '.[] | select(.event == "labeled" and .label.name == "status:refined") | .created_at' | tail -1
+   git log --since=DATE origin/trunk -- PATHS
+   ```
+
+   - **Still right:** build it.
+   - **Details changed, same intent and criteria:** adapt, and explain the difference in the PR.
+   - **Already solved, or the intent or a criterion no longer fits:** change nothing. Tell the
+     operator what changed and what you recommend, and wait for their decision.
+
+   Test the behavior, run `just ci` and the
    affected checks in [testing.md](testing.md). Keep the existing retry budget.
-3. **Publish.** Check for an existing PR by repository and branch first. Push
-   as Zlyzart and open one ready-for-review PR into `trunk` with `agent-review`.
+   The issue's `Likely files` are a guess for planning parallel starts, not a limit: edit any file
+   the best solution needs, without asking or updating the issue.
+4. **Publish.** Check for an existing PR by repository and branch first. Push
+   as Zlyzart and open one ready-for-review PR into `trunk`.
    Include evidence and use `Closes #N` only
-   when all acceptance criteria are met. Share the link and continue.
-4. **Follow through.** Watch `gh pr checks N --watch` and check the current
+   when all acceptance criteria are met. Otherwise link the issue and say what is left. A small
+   fix asked for in chat needs no issue: quote the operator's exact words. A new feature does. Share the link and continue.
+5. **Follow through.** Act only on feedback from write collaborators, `claude[bot]`
+   and CI. Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
-   the head after every push. If behind, update the owned branch safely and
-   retest. Never force-push to resolve a conflict.
-5. **Verify.** Leave approval to the independent reviewer and merge to GitHub
+   the head after every push. Update the owned branch only for a conflict, or
+   to fix a red trunk, and retest. Never force-push to resolve a conflict.
+6. **Verify.** Leave approval to the independent reviewer and merge to GitHub
    automation or the owner. Verify the actual review on the current commit.
    On merge, fetch trunk, confirm it contains the squash commit, compare the
    affected files and check the issue disposition.
-6. **Clean up.** At completion, abandonment and restart, reconcile every
+7. **Clean up.** At completion, abandonment and restart, reconcile every
    task-created worktree. Remove it automatically only after verifying ownership,
    inactivity, clean tracked files, no untracked or ignored user data, and
    integration of all work (including squash merges). Preserve any uncertain
@@ -37,14 +66,79 @@ On resumption, re-read GitHub and local state before repeating an operation.
 
 ## Review routing
 
+Claude reviews every ready PR from a branch in this repository, without a label. Only
+collaborators and Dependabot can push one. A PR from a fork needs `agent-review`.
+
 Claude waits for passing CI and CodeQL on the selected commit. When only
-the owner gate is red, Claude can still give advisory feedback. The App uses
-Sonnet for PRs labeled `dependencies` and Opus for other reviews. A valid
+the owner gate is red, Claude can still give advisory feedback. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. For protected paths, the App can
-comment or request changes and a human must approve. Owner-gated CI waits
+comment or request changes and a human must approve. Once it only comments on a newer commit,
+its earlier request for changes is dismissed. Owner-gated CI waits
 for owner approval before retrying the failed gate. If the owner already
 approved, the reviewer skips redundant work.
+
+### What it checks
+
+Dependabot PRs get one light review by Sonnet. Every other PR gets three checks by Opus. Both are
+the newest that the Claude action knows, and `@v1` always runs its newest release. Each check is an
+agent that sees neither the others nor the builder's session. They end in one GitHub review. The exact rules are the prompt in
+[`agent-review.yml`](../.github/workflows/agent-review.yml).
+
+- **Correctness:** defects and regressions.
+- **Intent:** whether this solves the right problem and meets every criterion, with evidence in the
+  diff or tests. It reads the issue and notes the approach it expects before it opens the diff.
+- **Bloat:** whether each addition was asked for, whether simpler code would do, and whether a
+  performance change is measured and worth it.
+
+An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
+be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
+points never do.
+
+### Testing the reviewer
+
+Run `python review-cases/run.py` from the repository root whenever the ordinary
+review instructions or model change. Use a signed-in Claude Code CLI and a
+checkout with the history for the commit pinned as `BASE` in the runner. Budget
+for three independent agents per review and up to three concurrent reviews.
+They read local snapshots in place of GitHub. Results stay local.
+
+When a real defect slips through, add a small, self-contained example to
+[`cases.json`](../review-cases/cases.json). Include the issue and a unified
+diff against that pinned commit. Keep the issue and diff neutral. Run
+`python -B review-cases/test_run.py` to check the patches offline. Set `defect`
+to the specific failure a blocking finding must name, or `null` for an approval.
+A separate model call matches a finding against that key. Inspect the printed
+reviews alongside the totals. Errors, misses and false alarms exit nonzero.
+For a miss or false alarm, improve the general instructions and rerun. After
+three attempts, report any remaining failures to the operator.
+
+## Finding runs that went wrong
+
+`node scripts/unusual-runs.mjs` lists the implementer's runs of the last 7 days that need a closer
+look, why, and which session to read. Use `--days 30` for another period, an issue or PR number
+for one run, and `--json` for agents. It only reads: GitHub, Clabby's database and the Claude logs
+on this machine. A long wait for approval is shown, but is not a reason by itself.
+
+- **Unusual** means far outside the previous 50 runs. With fewer than 10, it says so and uses the
+  other signs.
+- **Unknown** means that the log is missing, damaged or from another agent, or that the session
+  never recorded the PR's branch. The signs from GitHub still count.
+- In a session that made several PRs, only work done while the PR's branch was checked out counts.
+- A failed command hidden by a pipe, such as `cargo test | tail`, is not seen.
+
+## Expiring tokens
+
+Every day `token-health.yml` tests the tokens that the workflows use. If one stopped working, or a
+GitHub token expires within 14 days, it opens an issue for the owner, and closes it once all work.
+Claude logins have no expiry date to read, so those are only reported once they stop working. A
+test fails when a workflow uses a token that isn't checked.
+
+## Healing trunk
+
+If CI fails on `trunk`, `heal-trunk.yml` re-runs the failed jobs once. If they fail again, Claude
+opens one PR with a fix and the owner is asked to review it. The App writes that PR, so it can't
+also approve it.
 
 ## One hard invariant
 
@@ -103,18 +197,16 @@ rides on top of these gates and can never relax them.
    approval from someone other than the last pusher, and dismiss stale approvals.
 
 **Residual risks (named, not hand-waved):**
-- **Untrusted input reaches the refiner — non-collaborators are NOT walled off from the agents.**
-  This is a public repo: anyone can open an issue, and `issue-triage.yml` auto-labels every new one
-  `status:unrefined`, which feeds `agent-refine` — an LLM run over the **raw, attacker-controllable
-  body**. Labels gate the *implementer* (only collaborators can apply `status:*`), but they do not
-  gate the *refiner*; its protection is **containment, not exclusion**. *Contained*: refine holds
-  only the Actions `GITHUB_TOKEN` (`contents: read` + `issues: write`; tools `Bash(gh:*),Read,Grep,
-  Glob`) — ephemeral runner, no code-write, no merge, can't approve or trigger downstream workflows.
-  An injected refiner *could* shuffle labels, including self-applying `status:ready` to the
-  attacker's own issue — but as a `GITHUB_TOKEN` edit that does **not** fire `ready-author-guard`,
-  and the downstream author checks (the implementer's consume-time selector + the reconciler's
-  author re-check, both requiring write access) reject the non-collaborator author, with the
-  least-privilege/​gate floor bounding whatever slips. Worst case is issue/label noise, not code.
+- **Issues from people without write access reach no agent by themselves.** This is a public
+  repo, so anyone can open one. `issue-triage.yml` gives those `status:needs-decision` and
+  `agent-refine` ignores labels they cause, so they use no tokens. A collaborator can send one to
+  the refiner by swapping that label for `status:unrefined`. The refiner then reads the raw text,
+  so it stays *contained*: it holds only the Actions `GITHUB_TOKEN` (`contents: read` +
+  `issues: write`; tools `Bash(gh:*),Read,Grep,Glob`), with no code-write, merge or approval. If it
+  self-applied `status:ready`, the implementer's selector and the reconciler would still reject the
+  author. Worst case is issue/label noise, not code.
+- **Comments** can come from anyone, also on an approved issue. `scripts/read-issue.mjs` gives the
+  implementer only those from write collaborators and the refiner.
 - An injected **reviewer** could approve a PR crafted to inject it → that PR auto-merges. *Contained*:
   the code still passed every deterministic gate, and gate changes still require a human.
   Worst case is "fully-gate-passing malicious code merges," a bounded blast radius — not arbitrary.
@@ -125,10 +217,11 @@ rides on top of these gates and can never relax them.
 
 Triggers are **hooks** (issue/PR events), serialized through one repo-wide `agents-global`
 concurrency group so **at most one model session runs at a time** — the main lever against
-bursting the usage limit. If a run can't finish (usage limit or transient), the implement
+bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
+finished run requests a review for the oldest green PR without one (`agent-next.yml`). If a run can't finish (usage limit or transient), the implement
 workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
 green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
-`status:in-progress`, and nudges the oldest unrefined issue and un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
+`status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
 
 ## Setup (owner, one-time)
 
@@ -188,7 +281,7 @@ Lifecycle: `status:unrefined → status:refined → (human) status:ready → sta
 as off-ramps. The refiner only ever reaches `status:refined`; a human applies `status:ready`,
 which is the gate between refinement and implementation. That is one click: add the label, also to
 several issues at once from the issue list, and the guard removes the earlier status. An admin can
-instead react to a `status:refined` issue with 🚀. The board and the selector then treat it as ready,
+instead react to a `status:refined` issue with 👍, or with 🚀 to also have an open board start it. The board and the selector then treat it as ready,
 unless it was edited or refined again after the reaction
 ([the rule](examples/github-live/approved.mjs)). Routing:
 `agent-review`, `review:{passed,changes-requested}`. Holds:

@@ -4,8 +4,8 @@ version: 2
 # auto-merge cascade tests and lands them together instead of N PRs each forcing a
 # rebase+full-CI of every other open PR (the strict ruleset serializes merges, so N
 # ungrouped PRs cost ~O(N^2) CI runs). Majors are deliberately LEFT OUT of the groups
-# (`update-types: [minor, patch]`) so each major stays its own PR and routes to
-# agent-review individually — one risky major never blocks a batch of safe patches,
+# (`update-types: [minor, patch]`) so each major stays its own PR and is reviewed
+# individually — one risky major never blocks a batch of safe patches,
 # and a safe batch never drags a major in without review.
 #
 # Cooldown: wait after a release before opening a PR, so a version that gets yanked or
@@ -67,7 +67,12 @@ updates:
     # semver in Dependabot's model), so cool all action bumps by a flat default.
     cooldown:
       default-days: 7
-    groups:
-      actions-deps:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
+    # No group: actions don't depend on each other, and one failure would hold back the rest.
+
+  # The Rust version in rust-toolchain.toml, which CI installs too.
+  - package-ecosystem: rust-toolchain
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

@@ -30,9 +30,12 @@ permissions:
 
 # Serialize ALL agent workflows through one repo-wide queue so we never run more
 # than one model session at a time — the main lever that keeps us inside the
-# Claude usage limit. cancel-in-progress:false so a queued run isn't dropped.
+# Claude usage limit. GitHub cancels a waiting run when another joins, so a label event
+# that will be skipped stays out of the queue.
 concurrency:
-  group: agents-global
+  group: >-
+    ${{ (github.event_name != 'issues' || github.event.label.name == 'status:unrefined') &&
+    'agents-global' || format('agents-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -50,8 +53,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_ISSUE: ${{ github.event.issue.number }}
+          SENDER: ${{ github.event.sender.login }}
           INPUT_ISSUE: ${{ github.event.inputs.issue }}
         run: |
+          # An issue template can add the label for anyone, so check who caused it.
+          # Dispatching already needs write access.
+          if [ -n "$EVENT_ISSUE" ] && [ "$(gh api "repos/$GH_REPO/collaborators/$SENDER/permission" \
+               --jq '.user.permissions.push // false' 2>/dev/null || echo false)" != true ]; then
+            echo "@$SENDER lacks write access; no tokens spent."; echo "target=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           n="${INPUT_ISSUE:-$EVENT_ISSUE}"
           if [ -z "$n" ]; then
             # Reconciler/dispatch with no target: take the oldest unrefined issue.
@@ -88,11 +98,11 @@ jobs:
 
       - name: Refine with Claude (Sonnet)
         if: steps.pick.outputs.target != ''
-        uses: anthropics/claude-code-action@v1.0.153
+        uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          claude_args: '--model claude-sonnet-4-6 --allowed-tools "Bash(gh:*),Read,Grep,Glob"'
+          claude_args: '--model sonnet --allowed-tools "Bash(gh:*),Read,Grep,Glob"'
           prompt: |
             You are the REFINEMENT agent for issue #${{ steps.pick.outputs.target }} in
             ${{ github.repository }}. Read it with `gh issue view ${{ steps.pick.outputs.target }}`
@@ -116,3 +126,15 @@ jobs:
 
             Use `gh issue edit --add-label/--remove-label` and `gh issue comment`. Make the
             labels and exactly one comment; then stop.
+
+  next:
+    name: Next review
+    needs: refine
+    if: ${{ !cancelled() && needs.refine.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/agent-next.yml

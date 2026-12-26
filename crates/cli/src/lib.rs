@@ -38,13 +38,15 @@ pub enum Command {
     },
     /// Browse and start issues on a keyboard-driven board.
     Board,
-    /// Start an agent on an issue in its own worktree and Rex window.
+    /// Start an agent on an issue in its own worktree and Rex pane, or reopen it there.
     Start {
         key: String,
-        /// Agent from [start.launch] (default: the configured one).
+        /// Agent from [start.launch] (default: the configured one). A reopened issue keeps its own.
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Refine an issue with an agent in a Rex pane, or go back to that conversation.
+    Refine { key: String },
     /// Focus an issue's agent in Rex, or the board when no issue is given.
     Focus { key: Option<String> },
     /// Remove an issue's workspace if nothing would be lost. Without an issue,

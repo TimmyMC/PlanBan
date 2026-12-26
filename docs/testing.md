@@ -21,6 +21,9 @@ whether or not anyone does.
 | **Frontend UX e2e tests** *(priority)* | real user flows in a browser | `ui/tests/*.spec.ts` | Playwright |
 | **Fitness functions** | architectural invariants + use-case coverage | `crates/core/tests/architecture.rs`, the coverage gates | std test / Vitest |
 
+Put a new test beside the tests of the same behavior. Tests added at the end of a file conflict
+with every other open PR that does the same.
+
 Two deliberate emphases, both from the Constitution:
 
 - **Black-box first (§9).** A user-facing CLI use case is proven by driving the *compiled
@@ -70,7 +73,7 @@ warnings-as-errors or frozen-lockfile enforcement, editing the gate machinery it
 removing a use-case row. The fix is to make the code pass, not to remove the check. A
 *deliberate* gate change is a human decision: an **owner approves the PR with a review**
 (identity-bound — not a label an agent could self-apply). See the "Gate guard" section of
-[`CLAUDE.md`](../CLAUDE.md) for the full rule set and the local run
+[`AGENTS.md`](../AGENTS.md) for the full rule set and the local run
 (`scripts/gate-guard.sh origin/trunk`).
 
 ## The one honest residual

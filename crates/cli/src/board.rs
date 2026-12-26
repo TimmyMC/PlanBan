@@ -5,7 +5,7 @@
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::SessionStatus;
 use clabby_core::overview::{self, OverviewRow};
+use clabby_core::start::Review;
 use clabby_core::sync;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
@@ -28,7 +29,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Text};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use serde::{Deserialize, Serialize};
@@ -37,14 +38,16 @@ use tokio::time::{interval, MissedTickBehavior};
 
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
-use crate::workspace;
+use crate::workspace::{self, Released};
 
 mod phone;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
+const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
 const SYNC: Duration = Duration::from_secs(5 * 60);
+const REVIEW: Duration = Duration::from_secs(60);
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -122,6 +125,9 @@ where
         board.starter = agent.or_else(|| Some(start.agent.clone()));
         board.first = vec![start.claim.clone(), start.from.clone()];
     }
+    if let Some(refine) = &config.refine {
+        board.refinable.clone_from(&refine.from);
+    }
     board.set_rows(overview::build(db).await?);
 
     let mut job: Option<Job> = Some(Box::pin(sync_job(config, db)));
@@ -129,10 +135,13 @@ where
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
     let mut focusing: Option<Task<Result<()>>> = None;
-    let mut polling: Option<Task<Result<HashMap<String, Activity>>>> = None;
+    let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut syncs = interval(SYNC);
+    let mut reviewing: Option<Task<Result<HashMap<String, Review>>>> = None;
+    let mut reviews = interval(REVIEW);
+    reviews.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut linked = None;
     let mut measuring: Option<Task<Result<(u16, u16)>>> = None;
     let mut measured = false;
@@ -199,9 +208,10 @@ where
                 };
                 match action {
                     Action::Quit => return Ok(()),
-                    Action::Refresh if job.is_none() => {
-                        job = Some(Box::pin(sync_job(config, db)));
-                        board.syncing = true;
+                    Action::Refresh => {
+                        if board.refresh(job.is_none()) {
+                            job = Some(Box::pin(sync_job(config, db)));
+                        }
                     }
                     Action::Start(key) if job.is_none() => {
                         board.notice = Some(format!("starting {key}…"));
@@ -216,10 +226,20 @@ where
                             workspace::focus_agent(db, &key).await
                         }));
                     }
+                    // Dropping one that is about to open a pane could open a second one.
+                    Action::Refine(_) if focusing.is_some() => {
+                        board.notice = Some("busy; try again in a moment".to_owned());
+                    }
+                    Action::Refine(key) => {
+                        board.notice = Some(format!("opening {key} to refine it…"));
+                        focusing = Some(Box::pin(async move {
+                            workspace::refine(config, db, &key).await
+                        }));
+                    }
                     Action::Open(url) => {
                         focusing = Some(Box::pin(async move { rex::open(&url).await }));
                     }
-                    Action::Refresh | Action::None => {}
+                    Action::None => {}
                 }
             }
             // Outside Rex, or if Rex fails, the board still works; only focusing it does not.
@@ -238,22 +258,53 @@ where
             }
             _ = ticks.tick(), if polling.is_none() => {
                 measured = false;
-                polling = Some(Box::pin(workspace::activities(db)));
+                let here = saved.pane.clone();
+                polling = Some(Box::pin(async move {
+                    let refining = workspace::refining(config, here);
+                    tokio::join!(workspace::activities(db), refining).into()
+                }));
             }
             _ = syncs.tick(), if job.is_none() => {
                 job = Some(Box::pin(sync_job(config, db)));
                 board.syncing = true;
             }
-            agents = finished(&mut polling) => {
+            [agents, refining] = finished(&mut polling) => {
                 polling = None;
                 board.set_agents(agents);
+                if board.unblock_closed() {
+                    // A sync under way cancels this. If it still finds the pane open, the
+                    // next poll asks again.
+                    syncs.reset_immediately();
+                }
+                update(&mut board.refining, refining);
+            }
+            _ = reviews.tick(), if reviewing.is_none() => {
+                reviewing = Some(Box::pin(workspace::reviews(config, db)));
+            }
+            found = finished(&mut reviewing) => {
+                reviewing = None;
+                board.set_reviews(found);
             }
             done = finished(&mut job) => {
                 job = None;
                 match done {
                     Done::Sync(result) => {
+                        let synced = result.is_ok();
                         syncs.reset(); // so the next one is a full wait away
+                        reviews.reset_immediately(); // waits for a round under way
                         board.finish_sync(result);
+                        if synced && config.start.as_ref().is_some_and(|s| s.next.is_some()) {
+                            job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
+                        }
+                    }
+                    Done::Next(Ok(None)) => {}
+                    Done::Next(Ok(Some(key))) => {
+                        board.notice = Some(format!("starting {key}…"));
+                        let agent = board.starter.clone();
+                        job = Some(Box::pin(start_job(config, db, key, agent, board.synced_from)));
+                    }
+                    Done::Next(Err(e)) => {
+                        board.notice = Some(format!("could not look for an issue to start: {e:#}"));
                     }
                     Done::Start(message, rows) => {
                         board.notice = Some(message);
@@ -266,6 +317,9 @@ where
         }
     }
 }
+
+/// Live states by issue key.
+type Activities = HashMap<String, Activity>;
 
 type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -286,6 +340,8 @@ async fn finished<T>(task: &mut Option<Task<'_, T>>) -> T {
 
 enum Done {
     Sync(Result<Synced>),
+    /// The issue to start without asking, if any.
+    Next(Result<Option<String>>),
     Start(String, clabby_core::Result<Vec<OverviewRow>>),
 }
 
@@ -293,12 +349,15 @@ struct Synced {
     synced_from: Option<DateTime<Utc>>,
     skipped: usize,
     rows: Vec<OverviewRow>,
-    /// Outcomes of releasing delivered workspaces.
-    released: Vec<String>,
+    released: Released,
 }
 
 async fn sync_job(config: &Config, db: &Db) -> Done {
     Done::Sync(refresh(config, db).await)
+}
+
+async fn next_job(config: &Config, db: &Db, blocked: BTreeMap<String, String>) -> Done {
+    Done::Next(workspace::next(config, db, &blocked).await)
 }
 
 async fn start_job(
@@ -309,7 +368,7 @@ async fn start_job(
     synced_from: Option<DateTime<Utc>>,
 ) -> Done {
     let result = workspace::start(config, db, &key, agent.as_deref()).await;
-    let message = result.unwrap_or_else(|e| format!("{e:#}"));
+    let message = result.unwrap_or_else(|e| format!("{key} was not started: {e:#}"));
     Done::Start(message, current_rows(db, synced_from).await)
 }
 
@@ -387,6 +446,8 @@ enum Action {
     Refresh,
     Start(String),
     Focus(String),
+    /// Open or return to the conversation that refines an issue.
+    Refine(String),
     /// Open a web page.
     Open(String),
     Quit,
@@ -398,6 +459,14 @@ struct Board {
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
+    /// Live state of each open refining session by issue key; never saved.
+    refining: HashMap<String, Activity>,
+    /// The statuses an issue can be refined from.
+    refinable: Vec<String>,
+    /// Progress of each open run's PR by issue key, if it has one; never saved.
+    reviews: HashMap<String, Review>,
+    /// Why the last sync could not clean up a workspace, by issue key; never saved.
+    blocked: BTreeMap<String, String>,
     /// Agents that can be started, and the one `s` uses.
     starters: Vec<String>,
     starter: Option<String>,
@@ -432,6 +501,10 @@ impl Board {
             states,
             rows: Vec::new(),
             agents: HashMap::new(),
+            refining: HashMap::new(),
+            refinable: Vec::new(),
+            reviews: HashMap::new(),
+            blocked: BTreeMap::new(),
             starters: Vec::new(),
             starter: None,
             selected: None,
@@ -504,19 +577,43 @@ impl Board {
     }
 
     fn set_agents(&mut self, agents: Result<HashMap<String, Activity>>) {
-        match agents {
-            Ok(agents) => self.agents = agents,
+        update(&mut self.agents, agents);
+    }
+
+    /// Find cleanups that only waited for a pane that has since closed. Returns whether
+    /// there are any, so a sync can finish them. They stay marked in case it fails.
+    fn unblock_closed(&mut self) -> bool {
+        let mut found = false;
+        for (key, reason) in &mut self.blocked {
+            let closed = self.agents.get(key) == Some(&Activity::Disconnected);
+            if closed && reason == workspace::PANE_OPEN {
+                *reason = "waiting for a sync".to_owned();
+                found = true;
+            }
+        }
+        found
+    }
+
+    fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
+        match reviews {
+            Ok(reviews) => self.reviews = reviews,
             // An old state must not pass for a current one.
             Err(_) => self
-                .agents
+                .reviews
                 .values_mut()
-                .for_each(|a| *a = Activity::Unknown),
+                .for_each(|r| *r = workspace::unknown_review()),
         }
     }
 
     fn needs_attention(&self, row: &OverviewRow) -> bool {
         let agent = self.agents.get(&row.issue.key);
-        needs_attention(row) || agent.is_some_and(|a| a.needs_operator())
+        let refining = self.refining.get(&row.issue.key);
+        let review = self.reviews.get(&row.issue.key);
+        needs_attention(row)
+            || agent.is_some_and(|a| a.needs_operator())
+            || refining.is_some_and(|a| a.needs_operator())
+            || review.is_some_and(|r| r.attention)
+            || self.blocked.contains_key(&row.issue.key)
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -543,6 +640,17 @@ impl Board {
         }
     }
 
+    /// The operator asked for a sync. An old message would cover its progress on a
+    /// phone, so clear it. During a start nothing changes. Returns whether to sync.
+    fn refresh(&mut self, idle: bool) -> bool {
+        self.syncing |= idle;
+        if self.syncing {
+            self.error = None;
+            self.notice = None;
+        }
+        idle
+    }
+
     fn finish_sync(&mut self, result: Result<Synced>) {
         self.syncing = false;
         self.fresh = result.is_ok();
@@ -552,8 +660,9 @@ impl Board {
                 self.synced_from = synced.synced_from;
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
-                if !synced.released.is_empty() {
-                    self.notice = Some(synced.released.join("; "));
+                self.blocked = synced.released.blocked;
+                if !synced.released.messages.is_empty() {
+                    self.notice = Some(synced.released.messages.join("; "));
                 }
             }
             Err(e) => self.error = Some(format!("sync failed: {e}")),
@@ -578,10 +687,24 @@ impl Board {
             KeyCode::Char('r') => return Action::Refresh,
             KeyCode::Char('a') => self.next_attention(),
             KeyCode::Char('t') => self.toggle_starter(),
+            KeyCode::Char('f') => {
+                return self.selected.clone().map_or(Action::None, Action::Refine);
+            }
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
                     return Action::None;
                 };
+                let refining = self.refining.contains_key(&key) && !self.agents.contains_key(&key);
+                if c == 'g' && refining {
+                    return Action::Refine(key);
+                }
+                let outside = self.selected_row().is_some_and(|r| self.started_outside(r));
+                if c == 'g' && outside {
+                    self.notice = Some(format!(
+                        "{key} was {OUTSIDE}, so its agent cannot be opened"
+                    ));
+                    return Action::None;
+                }
                 return if c == 's' {
                     Action::Start(key)
                 } else {
@@ -662,9 +785,9 @@ impl Board {
         }
         let showing = self.details.zip(self.selected_row());
         let help = if showing.is_some() {
-            "Esc back  ↑↓ scroll  a attention  s start  t agent  g go to  r refresh  q quit"
+            "Esc back  ↑↓ scroll  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         } else {
-            "←↑↓→ move  Enter open  a attention  s start  t agent  g go to  r refresh  q quit"
+            "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
@@ -770,7 +893,7 @@ impl Board {
         }
     }
 
-    fn card<'a>(&self, row: &'a OverviewRow) -> ListItem<'a> {
+    fn card<'a>(&'a self, row: &'a OverviewRow) -> ListItem<'a> {
         let key = if self.needs_attention(row) {
             Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
         } else {
@@ -781,8 +904,21 @@ impl Board {
             Line::from(row.issue.summary.as_str()),
             Line::from(self.agent_state(row)).dim(),
         ];
+        let review = self.reviews.get(&row.issue.key);
+        lines.extend(review.map(|r| {
+            let dot = dot(r).map(|color| format!("{DOT} ").fg(color));
+            Line::from_iter(dot.into_iter().chain([r.text.as_str().dim()]))
+        }));
+        lines.extend(self.cleanup_blocked(&row.issue.key).map(Line::from));
         lines.extend(self.warnings(row).into_iter().map(Line::from));
         ListItem::new(Text::from(lines))
+    }
+
+    /// Claimed, but not by a start of ours: there is no agent we know of.
+    fn started_outside(&self, row: &OverviewRow) -> bool {
+        self.first.first() == Some(&row.issue.local_status)
+            && row.sessions.is_empty()
+            && !self.agents.contains_key(&row.issue.key)
     }
 
     fn agent_state(&self, row: &OverviewRow) -> String {
@@ -790,9 +926,18 @@ impl Board {
         let name = name.unwrap_or("agent");
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
+            None if self.refining.contains_key(&row.issue.key) => {
+                format!("refining, {}", self.refining[&row.issue.key].as_str())
+            }
+            None if self.started_outside(row) => OUTSIDE.to_owned(),
             None if row.sessions.is_empty() => NO_AGENT.to_owned(),
             None => format!("{name} {}", session_cell(&row.sessions)),
         }
+    }
+
+    fn cleanup_blocked(&self, key: &str) -> Option<String> {
+        let reason = self.blocked.get(key)?;
+        Some(format!("cleanup blocked: {reason}"))
     }
 
     fn warnings(&self, row: &OverviewRow) -> Vec<&'static str> {
@@ -830,12 +975,44 @@ impl Board {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
         }
         lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
+        if let Some(review) = self.reviews.get(&issue.key) {
+            let dot = dot(review).map(|color| format!("{DOT} ").fg(color));
+            let text = Span::from(review.text.clone());
+            let label = Span::from("PR:       ");
+            lines.push(Line::from_iter(
+                [label].into_iter().chain(dot).chain([text]),
+            ));
+        }
+        if let Some(blocked) = self.cleanup_blocked(&issue.key) {
+            lines.push(Line::from(format!("Warning:  {blocked}")).fg(Color::Yellow));
+        }
         for s in row.sessions.iter().rev() {
             let agent = s.agent.as_deref().unwrap_or("external");
             lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
         }
         lines
     }
+}
+
+/// Take over new live states. When they cannot be read, an old one must not pass for
+/// a current one.
+fn update(states: &mut Activities, new: Result<Activities>) {
+    match new {
+        Ok(new) => *states = new,
+        Err(_) => states.values_mut().for_each(|a| *a = Activity::Unknown),
+    }
+}
+
+/// Marks the review of an issue in the color its command chose.
+const DOT: &str = "●";
+
+/// The color of a review's dot. Anything but six hex digits means no dot.
+fn dot(review: &Review) -> Option<Color> {
+    let hex = review.color.as_deref()?;
+    let valid = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| valid)?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Some(Color::Rgb(r, g, b))
 }
 
 /// Break text into lines of at most `width`, only at separators.
@@ -1094,6 +1271,119 @@ mod tests {
         press(&mut Board::new("Demo", vec![]), KeyCode::Char('a')); // must not panic
     }
 
+    pub(super) fn review(text: &str, attention: bool) -> Review {
+        let text = text.to_owned();
+        Review {
+            text,
+            attention,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn pr_progress_is_shown_and_marks_issues_that_need_help() {
+        let mut b = board();
+        assert!(!screen(&b, 130, 20).contains("PR"));
+        let reviews = [
+            ("A-2", review("#7 checks running", false)),
+            ("A-3", review("#8 has conflicts", true)),
+        ];
+        b.set_reviews(Ok(reviews.map(|(k, r)| (k.to_owned(), r)).into()));
+        let s = screen(&b, 130, 20);
+        for text in ["1 need attention", "! A-3", "#7 checks running"] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        assert!(!s.contains("! A-2"), "{s}");
+        let line = |text| s.lines().position(|l| l.contains(text)).unwrap();
+        assert_eq!(line("#8 has conflicts"), line("! A-3") + 3, "{s}");
+
+        press(&mut b, KeyCode::Enter);
+        assert!(!screen(&b, 80, 20).contains("PR:"), "A-1 has no PR");
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-3"));
+        assert!(screen(&b, 80, 20).contains("PR:       #8 has conflicts"));
+
+        b.set_reviews(Err(anyhow::anyhow!("database is locked")));
+        press(&mut b, KeyCode::Esc);
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches("PR state unknown").count(), 2, "{s}");
+        assert!(s.contains("0 need attention"), "{s}");
+    }
+
+    #[test]
+    fn a_review_color_shows_a_dot_and_anything_else_changes_nothing() {
+        let mut b = board();
+        press(&mut b, KeyCode::Down);
+        let mut show = |color: Option<&str>| {
+            let mut merged = review("#7 merged", false);
+            merged.color = color.map(str::to_owned);
+            b.set_reviews(Ok([("A-2".to_owned(), merged)].into()));
+            b.details = None;
+            let card = screen(&b, 130, 20);
+            b.details = Some(0);
+            (card, screen(&b, 80, 20))
+        };
+        let (card, details) = show(Some("a371f7"));
+        assert!(card.contains("● #7 merged"), "{card}");
+        assert!(details.contains("PR:       ● #7 merged"), "{details}");
+        let plain = show(None);
+        assert!(plain.0.contains("#7 merged") && !plain.0.contains('●'));
+        for bad in ["", "a371f", "a371f70", "+371f7", "purple", "é71f7"] {
+            assert_eq!(show(Some(bad)), plain, "{bad}");
+        }
+
+        let mut colored = review("", false);
+        colored.color = Some("A371f7".to_owned());
+        assert_eq!(dot(&colored), Some(Color::Rgb(0xa3, 0x71, 0xf7)));
+        assert!(workspace::unknown_review().color.is_none());
+    }
+
+    pub(super) fn synced(board: &Board, blocked: &[(&str, &str)]) -> Synced {
+        let blocked = blocked.iter().map(|(k, r)| ((*k).into(), (*r).into()));
+        Synced {
+            synced_from: None,
+            skipped: 0,
+            rows: board.rows.clone(),
+            released: Released {
+                messages: vec![],
+                blocked: blocked.collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn blocked_cleanup_stays_on_the_issue_until_a_sync_no_longer_finds_it() {
+        let mut b = board();
+        let blocked = synced(&b, &[("A-3", "its agent pane is still open")]);
+        b.finish_sync(Ok(blocked));
+        let s = screen(&b, 200, 20);
+        for text in [
+            "1 need attention",
+            "! A-3",
+            "cleanup blocked: its agent pane",
+        ] {
+            assert!(s.contains(text), "missing {text}:\n{s}");
+        }
+        press(&mut b, KeyCode::Char('a'));
+        assert_eq!(b.selected.as_deref(), Some("A-3"));
+        press(&mut b, KeyCode::Enter);
+        let s = screen(&b, 80, 20);
+        assert!(
+            s.contains("cleanup blocked: its agent pane is still open"),
+            "{s}"
+        );
+
+        b.finish_sync(Err(anyhow::anyhow!("offline")));
+        assert!(screen(&b, 80, 20).contains("cleanup blocked"));
+        let clean = synced(&b, &[]);
+        b.finish_sync(Ok(clean));
+        let s = screen(&b, 80, 20);
+        assert!(
+            !s.contains("cleanup blocked") && s.contains("0 need"),
+            "{s}"
+        );
+    }
+
     #[test]
     fn failed_sync_keeps_cached_rows_and_success_marks_missing_issues() {
         let mut b = board();
@@ -1118,12 +1408,41 @@ mod tests {
             synced_from: Some(started),
             skipped: 0,
             rows: vec![gone, seen],
-            released: vec![],
+            released: Released::default(),
         }));
         let s = screen(&b, 130, 20);
         assert!(!s.contains("cached") && !s.contains("offline"), "{s}");
         assert_eq!(s.matches("not in last sync").count(), 1, "{s}");
         assert!(s.contains("> A-2"), "selection follows the issue: {s}");
+    }
+
+    #[test]
+    fn a_claimed_issue_without_an_agent_was_started_outside() {
+        let outside = "started outside Clabby";
+        let mut b = board();
+        b.selected = Some("A-3".into());
+        let focus = || Action::Focus("A-3".into());
+        assert!(!screen(&b, 130, 20).contains(outside), "no [start]");
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
+
+        b.first = vec!["Done".into(), "To do".into()];
+        let s = screen(&b, 130, 20);
+        assert_eq!(s.matches(outside).count(), 1, "{s}");
+        assert_eq!(s.matches("no agent").count(), 3, "{s}");
+        assert_eq!(press(&mut b, KeyCode::Char('g')), Action::None);
+        let s = screen(&b, 130, 20);
+        assert!(s.contains("A-3 was started outside Clabby"), "{s}");
+        press(&mut b, KeyCode::Enter);
+        let s = screen(&b, 130, 20);
+        assert!(s.contains("Agent:    started outside Clabby"), "{s}");
+
+        // An agent we started, whether or not its session is recorded yet.
+        b.set_agents(Ok([("A-3".to_owned(), Activity::Unknown)].into()));
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
+        b.set_agents(Ok(HashMap::new()));
+        let row = b.rows.iter_mut().find(|r| r.issue.key == "A-3").unwrap();
+        *row = with_session(row.clone(), SessionStatus::Running);
+        assert_eq!(press(&mut b, KeyCode::Char('g')), focus());
     }
 
     #[test]
@@ -1324,12 +1643,101 @@ mod tests {
             .unwrap();
     }
 
+    /// Held by tests that choose the Rex for the whole process.
+    static REX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn only_a_closed_pane_unblocks_a_cleanup_that_waited_for_it() {
+        let mut b = board();
+        let reasons = [("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")];
+        let blocked = synced(&b, &reasons);
+        b.finish_sync(Ok(blocked));
+        for activity in [Activity::Idle, Activity::Unknown] {
+            b.set_agents(Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into()));
+            assert!(!b.unblock_closed(), "{activity:?}");
+        }
+        let closed = ["A-2", "A-3"].map(|k| (k.to_owned(), Activity::Disconnected));
+        b.set_agents(Ok(closed.into()));
+        assert!(b.unblock_closed());
+        assert_eq!(b.blocked["A-2"], "waiting for a sync");
+        assert_eq!(b.blocked["A-3"], "3 file(s)");
+        assert!(!b.unblock_closed(), "one sync per closed pane");
+    }
+
+    /// The real loop: the cleanup must not wait for the next regular sync.
+    #[tokio::test]
+    async fn closing_the_pane_finishes_a_blocked_cleanup() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(tmp.path())
+            .status();
+        assert!(git.unwrap().success());
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        // Its folder is already gone, so only the open pane holds the cleanup back.
+        let gone = tmp.path().join("wt").join("PROJ-12");
+        let mut run = db
+            .insert_run("PROJ-12", "one", "b", &gone.to_string_lossy())
+            .await
+            .unwrap();
+        run.state = RunState::Active;
+        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+        db.update_run(&run).await.unwrap();
+        let panes = |blocks: Value| {
+            let next = tmp.path().join("rex.next");
+            std::fs::write(&next, json!({ "blocks": blocks }).to_string()).unwrap();
+            // Windows refuses the rename while the fake has the file open.
+            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        panes(json!([{"block_id": "block:1"}]));
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(20, &["cleanup blocked: its agent pane"]).await;
+            panes(json!([]));
+            screen.shows(20, &["Released PROJ-12"]).await;
+            tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                .unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("the cleanup should finish without a key")
+            .unwrap();
+        assert!(db.open_runs().await.unwrap().is_empty());
+    }
+
     /// The real loop polling a fake Rex, through every way a report can change.
     #[tokio::test]
     async fn agent_states_follow_rex_without_a_sync_or_blocking_input() {
+        let _rex = REX.lock().await;
         let tmp = assert_fs::TempDir::new().unwrap();
         tmp.copy_from("tests/fixtures", &["*"]).unwrap();
-        // Process-wide, but no other unit test depends on which Rex it reaches.
         let fake = tmp.path().join("fake-rex.mjs");
         std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
         let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
@@ -1438,6 +1846,207 @@ mod tests {
         let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
         assert_eq!(after, tracker, "reading states never changes the tracker");
         assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+    }
+
+    /// The real loop: a sync looks for approved work and tries to start it.
+    #[tokio::test]
+    async fn an_open_board_starts_the_next_issue_only_when_no_other_is_under_way() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        // Refused by every check, so no test can launch an agent.
+        text.push_str(
+            r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+next = "node next.mjs"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        );
+        std::fs::write(&file, &text).unwrap();
+        let next = |script: &str| std::fs::write(tmp.path().join("next.mjs"), script).unwrap();
+        next("console.log('PROJ-12')");
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(30, &["PROJ-12 was not started"]).await;
+            next("console.error('no network'); process.exit(1)");
+            let key = |c| tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+            key('r').unwrap();
+            let failed = ["could not look for an issue to start", "no network"];
+            screen.shows(30, &failed).await;
+            key('q').unwrap();
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("the outcome should reach the screen")
+            .unwrap();
+
+        let none = BTreeMap::new();
+        next("");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        next("console.log('../evil')");
+        assert!(workspace::next(&config, &db, &none).await.is_err());
+        next("console.log('PROJ-12')");
+        let found = Some("PROJ-12".to_owned());
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        db.insert_run("PROJ-31", "one", "b", "w").await.unwrap();
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        let delivered = [("PROJ-31".to_owned(), "pane is open".to_owned())].into();
+        let after = workspace::next(&config, &db, &delivered).await.unwrap();
+        assert_eq!(after, found);
+
+        // With a higher limit the command decides, knowing the work under way.
+        let two = text.replace(
+            r#"next = "node next.mjs""#,
+            r#"max_parallel = 2
+next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.worktree_path }}{% endfor %}""#,
+        );
+        std::fs::write(&file, two).unwrap();
+        let config = Config::load(&file).unwrap();
+        next("if (process.argv.slice(2).join() === 'PROJ-31,b,w') console.log('PROJ-12')");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        db.insert_run("PROJ-44", "one", "b2", "w2").await.unwrap();
+        next("console.log('PROJ-12')");
+        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+    }
+
+    /// The real loop with a review command that fails, prints nonsense and hangs.
+    #[tokio::test]
+    async fn pr_progress_refreshes_in_rounds_that_never_overlap_or_block_input() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+[start]
+from = "To Do"
+claim = "In Progress"
+check = "exit 0"
+base = "HEAD"
+branch = "work/{{ key }}"
+agent = "one"
+review = "node review.mjs {{ key }} {{ branch }}"
+[start.launch]
+one = ["one"]
+"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        // Each call is logged, then runs the current answer for its issue.
+        let script = r#"
+import { appendFileSync, readFileSync } from "node:fs";
+const [key, branch] = process.argv.slice(2);
+appendFileSync("calls.log", `${key} ${branch}\n`);
+const answer = readFileSync(`${key}.txt`, "utf8");
+if (answer === "fail") process.exit(1);
+if (answer === "hang") setTimeout(() => {}, 60_000);
+else {
+  const mine = readFileSync("calls.log", "utf8").split(`${key} `).length - 1;
+  process.stdout.write(answer.replace("ROUND", mine));
+}
+"#;
+        std::fs::write(tmp.path().join("review.mjs"), script).unwrap();
+        let answer = |key: &str, text: &str| {
+            std::fs::write(tmp.path().join(format!("{key}.txt")), text).unwrap();
+        };
+        let calls = || {
+            let log = std::fs::read_to_string(tmp.path().join("calls.log"));
+            log.unwrap_or_default().lines().count()
+        };
+
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        refresh(&config, &db).await.unwrap();
+        for key in ["PROJ-12", "PROJ-31", "PROJ-44"] {
+            let branch = format!("work/{key}");
+            db.insert_run(key, "one", &branch, key).await.unwrap();
+        }
+        answer(
+            "PROJ-12",
+            r##"{"text": "#1 has conflicts", "attention": true}"##,
+        );
+        answer(
+            "PROJ-31",
+            r##"{"text": "#2 round ROUND", "attention": false}"##,
+        );
+        answer("PROJ-44", "");
+
+        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
+        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |c: char| {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            tx.send(Event::Key(key)).unwrap();
+        };
+        let wait = async |calls_wanted: usize| {
+            while calls() < calls_wanted {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let skip = async |time: Duration| {
+            tokio::time::pause();
+            tokio::time::advance(time).await;
+            tokio::time::resume();
+        };
+        let script = async {
+            let first = ["1 need attention", "! PROJ-12", "#1 has conflicts"];
+            screen.shows(20, &first).await;
+            // One round at startup and one after the opening sync. It must be over before
+            // the clock jumps, or the jump would exceed its limit.
+            screen.shows(20, &["#2 round 2"]).await;
+            let shown = screen.0.lock().unwrap().to_string();
+            assert!(!shown.contains("PR state unknown"), "{shown}");
+            let log = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
+            assert!(log.contains("PROJ-12 work/PROJ-12"), "{log}");
+
+            // The third round comes from the clock alone.
+            answer("PROJ-12", "fail");
+            answer("PROJ-31", r#"{"text": 3}"#);
+            skip(REVIEW).await;
+            screen.shows(20, &["0 need attention"]).await;
+            let shown = screen.0.lock().unwrap().to_string();
+            assert_eq!(shown.matches("PR state unknown").count(), 2, "{shown}");
+            assert_eq!(calls(), 9);
+
+            // While a round hangs, keys work and another sync starts no second round.
+            answer("PROJ-12", r##"{"text": "#1 merged", "attention": false}"##);
+            answer("PROJ-31", "hang");
+            skip(REVIEW).await;
+            wait(12).await;
+            send('t');
+            send('r');
+            screen.shows(5, &["syncing"]).await;
+            while screen.0.lock().unwrap().to_string().contains("syncing") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(calls(), 12);
+
+            // The limit ends the round, and the one the sync asked for follows.
+            skip(Duration::from_secs(30)).await;
+            screen.shows(20, &["#1 merged", "PR state unknown"]).await;
+            wait(15).await;
+            send('q');
+        };
+        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
+        let both = async { tokio::join!(run, script).0 };
+        tokio::time::timeout(Duration::from_secs(300), both)
+            .await
+            .expect("every state should reach the screen")
+            .unwrap();
     }
 
     #[tokio::test]

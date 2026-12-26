@@ -91,7 +91,7 @@
 # ── Pipeline mechanics (on PRs) ─────────────────────────────────────────────────
 - name: "agent-review"
   color: "0052cc"
-  description: "Routes a PR through the agent review + auto-merge path — applied by the implementer to its own PRs, or by triage to a routed PR (e.g. a major dependency bump)."
+  description: "Requires an approval. Sends a PR from a fork to the reviewer; others go there anyway."
 - name: "review:passed"
   color: "2e7d32"
   description: "Agent reviewer approved (mirrors the GitHub review state)."
@@ -122,3 +122,9 @@
 - name: "rust"
   color: "000000"
   description: "Pull requests that update rust code."
+- name: "github_actions"
+  color: "000000"
+  description: "Pull requests that update GitHub Actions code"
+- name: "javascript"
+  color: "168700"
+  description: "Pull requests that update javascript code"

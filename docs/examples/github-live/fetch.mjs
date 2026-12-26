@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { APPROVAL_FIELDS, approved, hasRocket } from "./approved.mjs";
+import { APPROVAL_FIELDS, approved, hasReaction } from "./approved.mjs";
 
 const query = `
   query($endCursor: String) {
@@ -49,12 +49,15 @@ function normalize(issue) {
   }
   if (names.includes("roadmap") && statuses.length === 0) return [];
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
-  if (status === "refined" && hasRocket(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
+  if (status === "refined" && hasReaction(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
   // The existing tracker map supports labels but has no dependency field.
   for (const blocker of issue.blockedBy.nodes) {
     if (blocker.state === "CLOSED") continue;
     if (blocker.state !== "OPEN" || !blocker.url) throw new Error(`Unknown blocker on ${key}`);
-    labels.push(`clabby:blocked-by:${blocker.url}`);
+    const ref = blocker.url
+      .replace("https://github.com/TimmyMC/PlanBan/issues/", "GH-")
+      .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
+    labels.push(`blocked by ${ref}`);
   }
   return [{
     key,

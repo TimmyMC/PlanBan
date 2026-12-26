@@ -6,7 +6,7 @@ name: Agent · reconciler
 #   * status:deferred → status:ready   (re-queues a run that hit the usage limit;
 #                                        the local implementer routine polls ready)
 #   * stale status:in-progress with no PR → re-queued (a run that died mid-flight)
-#   * nudges the oldest status:unrefined issue + the oldest un-reviewed agent PR
+#   * nudges the oldest status:unrefined issue, or else the oldest un-reviewed agent PR
 #
 # Serialized with the agent workflows via agents-global so a nudge can't run a
 # second model session concurrently.
@@ -38,6 +38,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Re-queue deferred issues
         run: |
           set -euo pipefail
@@ -99,14 +103,22 @@ jobs:
             gh workflow run agent-refine.yml -f issue="$n" || true
           fi
 
-      - name: Nudge the oldest un-reviewed agent PR
+      # Resolving the last review thread, for one, starts no workflow. automerge.yml
+      # decides which PRs may merge.
+      - name: Retry PRs that have not merged
         run: |
           set -euo pipefail
-          pr=$(gh pr list --state open --label agent-review \
-                 --json number,labels,createdAt --jq '
-                   map(select([.labels[].name] | (index("review:passed") or index("review:changes-requested")) | not))
-                   | sort_by(.createdAt) | .[0].number // empty')
-          if [ -n "${pr:-}" ]; then
-            echo "Dispatching review for oldest un-reviewed agent PR #$pr"
-            gh workflow run agent-review.yml -f pr="$pr" || true
-          fi
+          gh pr list --state open --base trunk --draft=false --limit 100 --json number --jq '.[].number' |
+            while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr" || true; done
+
+  next:
+    name: Next review
+    needs: reconcile
+    if: ${{ !cancelled() && needs.reconcile.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/agent-next.yml

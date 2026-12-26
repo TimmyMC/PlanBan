@@ -18,7 +18,7 @@ mod chips;
 use chips::Chips;
 pub(super) use chips::{remove_picture, Picture};
 
-use super::{pack, Action, Activity, Board, OverviewRow, NO_AGENT};
+use super::{dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
 use crate::render::git_cell;
 
 /// Narrower screens get this layout. A phone in portrait is 57 columns.
@@ -27,7 +27,6 @@ pub(super) const BELOW_WIDTH: u16 = 80;
 const NEEDS_YOU: &str = "Needs you";
 const IN_PROGRESS: &str = "In progress";
 const READY: &str = "Ready";
-const LATER: &str = "Later";
 
 /// What a tap on part of the screen does.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,20 +52,24 @@ enum Button {
     Go,
     Start,
     SwitchAgent,
+    Refine,
     Issue,
 }
 
 impl Board {
-    /// Regroup the status columns by what the operator can do. Without a configured
-    /// start the statuses mean nothing to us, so they stay as they are.
+    /// Put what the operator can act on before the other statuses. Without a configured
+    /// start the statuses mean nothing to us, so only what needs the operator moves.
+    /// With one, the statuses that lead up to ready come closest first.
     pub(super) fn phone_groups<'a>(
         &self,
-        columns: Vec<(&'a str, Vec<usize>)>,
+        mut columns: Vec<(&'a str, Vec<usize>)>,
     ) -> Vec<(&'a str, Vec<usize>)> {
         let mut groups: Vec<(&str, Vec<usize>)> = vec![(NEEDS_YOU, vec![])];
         let start = <&[String; 2]>::try_from(self.first.as_slice()).ok();
-        if start.is_some() {
-            groups.extend([IN_PROGRESS, READY, LATER].map(|name| (name, vec![])));
+        if let Some([_, ready]) = start {
+            let before = columns.iter().position(|(status, _)| status == ready);
+            columns[..before.unwrap_or(0)].reverse();
+            groups.extend([IN_PROGRESS, READY].map(|name| (name, vec![])));
         }
         for (status, rows) in columns {
             let (attention, rest): (Vec<_>, Vec<_>) = rows
@@ -77,18 +80,30 @@ impl Board {
                 groups.push((status, rest));
                 continue;
             };
+            let mut others = vec![];
             for i in rest {
-                let started = self.agents.contains_key(&self.rows[i].issue.key);
-                let group = match status {
-                    _ if started || status == claimed => 1,
-                    _ if status == ready => 2,
-                    _ => 3,
-                };
-                groups[group].1.push(i);
+                let key = &self.rows[i].issue.key;
+                let started = self.agents.contains_key(key) || self.refining.contains_key(key);
+                match status {
+                    _ if started || status == claimed => groups[1].1.push(i),
+                    _ if status == ready => groups[2].1.push(i),
+                    _ => others.push(i),
+                }
             }
+            groups.push((status, others));
         }
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
+    }
+
+    /// The three statuses that lead up to ready have a color, by how close they are.
+    fn color_before_ready(&self, status: &str) -> Option<Color> {
+        let ready = self.first.get(1)?;
+        let before = self.states.iter().position(|s| s == ready)?;
+        let mut closest = self.states[..before].iter().rev();
+        let distance = closest.position(|s| s == status)?;
+        let colors = [Color::Cyan, Color::Yellow, Color::Magenta];
+        colors.get(distance).copied()
     }
 
     fn buttons(&self) -> Vec<(String, Button)> {
@@ -97,24 +112,35 @@ impl Board {
         };
         let mut buttons = vec![];
         let key = &row.issue.key;
-        match (self.agents.get(key), &self.starter) {
-            (Some(Activity::Disconnected), _) => {}
-            (Some(_), _) => {
-                let agent = row.sessions.last().and_then(|s| s.agent.as_deref());
-                buttons.push((format!("Go to {}", agent.unwrap_or("agent")), Button::Go));
+        let started = row.sessions.last().and_then(|s| s.agent.as_deref());
+        let started = started.unwrap_or("agent");
+        let or_confirm = |label: String| {
+            if self.armed.as_ref() == Some(key) {
+                "Tap to confirm".to_owned()
+            } else {
+                label
             }
-            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
-                let label = if self.armed.as_ref() == Some(key) {
-                    "Tap to confirm".to_owned()
-                } else {
-                    format!("Start {agent}")
-                };
+        };
+        match (self.agents.get(key), &self.starter) {
+            (Some(Activity::Disconnected), None) => {}
+            (Some(Activity::Disconnected), Some(_)) => {
+                let label = or_confirm(format!("Reopen {started}"));
                 buttons.push((label, Button::Start));
+            }
+            (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
+            (None, Some(agent)) if self.first.get(1) == Some(&row.issue.local_status) => {
+                buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
                 if let Some(other) = self.next_starter().filter(|other| *other != agent) {
                     buttons.push((format!("Use {other}"), Button::SwitchAgent));
                 }
             }
             _ => {}
+        }
+        if self.refining.contains_key(key) {
+            buttons.push(("Go to refining".to_owned(), Button::Refine));
+        } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
+        {
+            buttons.push(("Refine".to_owned(), Button::Refine));
         }
         if web_page(row).is_some() {
             buttons.push(("Issue ↗".to_owned(), Button::Issue));
@@ -129,6 +155,8 @@ impl Board {
         };
         match button {
             Button::Go => Action::Focus(key),
+            // One tap: it claims nothing, and closing its pane undoes it.
+            Button::Refine => Action::Refine(key),
             Button::Start if armed.as_ref() == Some(&key) => Action::Start(key),
             Button::Start => {
                 // One stray tap must not start an agent.
@@ -222,9 +250,14 @@ impl Board {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
             _ => None,
         };
+        let git = self.selected_row().filter(|row| row.git.is_some());
+        let git = git.map(|row| git_cell(&row.git));
+        let git = git.filter(|git| git != "clean");
         let button = if area.height >= 20 { 3 } else { 1 };
         // A rule and the facts. Tall buttons start half a row down, which is their margin.
-        let facts = 1 + chips.as_ref().map_or(0, Chips::rows);
+        let facts = chips
+            .as_ref()
+            .map_or(1, |chips| chips.rows() + u16::from(git.is_some()));
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
         let [header, list, bar] = Layout::vertical([
@@ -253,30 +286,29 @@ impl Board {
         let title = format!("─ {} {} ", row.issue.key, row.issue.local_status);
         let rule = "─".repeat(width.saturating_sub(title.chars().count()));
         let mut lines = vec![Line::from(title + &rule).dim()];
-        let git = match &row.git {
-            Some(_) => git_cell(&row.git),
-            None => "no worktree".to_owned(),
-        };
         // On a tall screen the chips have their own rows, else they follow the git status.
-        let (mut line, chips, at) = match chips {
-            Some(chips) => (Line::from(git), chips, (0, 2)),
+        let (chips, at) = match chips {
+            Some(chips) => (chips, (0, 1 + u16::from(git.is_some()))),
             None => {
-                let line = Line::from(git + "  ");
-                let left = line.width().min(width);
-                (line, Chips::new(row, width - left, 1), (left as u16, 1))
+                let left = git.as_ref().map_or(0, |git| Line::raw(git).width() + 2);
+                let left = left.min(width);
+                (Chips::new(row, width - left, 1), (left as u16, 1))
             }
         };
         let picture = self.cell.and_then(|cell| {
             let chips = chips.clone();
-            chips.picture(bar.x + at.0, bar.y + at.1, cell)
+            chips.picture(bar.x + at.0, bar.y + at.1, cell, tall)
         });
         // Never draw outside a screen too small for all of this.
         let picture = picture.filter(|p| area.intersection(p.area) == p.area);
         let mut chips = chips.lines(picture.is_some());
-        if !tall {
-            line.spans.append(&mut chips.remove(0).spans);
+        if let Some(git) = git {
+            if tall {
+                lines.push(git.into());
+            } else {
+                chips[0].spans.insert(0, (git + "  ").into());
+            }
         }
-        lines.push(line);
         lines.extend(chips);
         frame.render_widget(Paragraph::new(lines), bar);
 
@@ -340,8 +372,7 @@ impl Board {
     }
 
     /// The whole list, with the issue each line belongs to, and the selected lines.
-    /// `short` gives issues that can wait one line each, without a gap.
-    fn group_lines(&self, width: usize, short: bool) -> (CardLines<'_>, Range<usize>) {
+    fn group_lines(&self, width: usize) -> (CardLines<'_>, Range<usize>) {
         let mut lines: CardLines = vec![];
         let mut selected = 0..0;
         for (name, rows) in self.columns() {
@@ -349,11 +380,11 @@ impl Board {
                 NEEDS_YOU => Color::Red,
                 IN_PROGRESS => Color::Blue,
                 READY => Color::Green,
-                _ => Color::Reset,
+                _ => self.color_before_ready(name).unwrap_or(Color::Reset),
             };
-            let brief = short && name == LATER;
-            let rule = "─".repeat(width.saturating_sub(name.chars().count() + 1));
-            let heading = vec![name.to_owned().bold().fg(color), format!(" {rule}").dim()];
+            let title = heading(name);
+            let rule = "─".repeat(width.saturating_sub(title.chars().count() + 1));
+            let heading = vec![title.bold().fg(color), format!(" {rule}").dim()];
             lines.push((heading.into(), None));
             for row in rows.into_iter().map(|i| &self.rows[i]) {
                 let key = row.issue.key.as_str();
@@ -361,28 +392,46 @@ impl Board {
                 let edge = || Span::from(if current { "▌ " } else { "  " }).fg(color);
                 let from = lines.len();
                 let mut first = vec![edge(), key.bold()];
-                if brief {
-                    let left = width.saturating_sub(key.chars().count() + 3);
-                    first.push(format!(" {}", clip(&row.issue.summary, left)).into());
+                let agent = self.agent_state(row);
+                let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
+                let notes: Vec<&str> = agent.into_iter().chain(self.warnings(row)).collect();
+                let notes = format!("  {}", notes.join(", "));
+                first.push(if name == NEEDS_YOU {
+                    notes.fg(color)
                 } else {
-                    let agent = self.agent_state(row);
-                    let agent = Some(agent.as_str()).filter(|a| *a != NO_AGENT);
-                    // Only this group mixes statuses that nothing else tells apart.
-                    let status = Some(row.issue.local_status.as_str()).filter(|_| name == LATER);
-                    let notes = status.into_iter().chain(agent).chain(self.warnings(row));
-                    let notes: Vec<&str> = notes.collect();
-                    let notes = format!("  {}", notes.join(", "));
-                    first.push(if name == NEEDS_YOU {
-                        notes.fg(color)
-                    } else {
-                        notes.dim()
-                    });
-                }
+                    notes.dim()
+                });
                 lines.push((first.into(), Some(key)));
-                if !brief {
-                    for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
-                        lines.push((vec![edge(), text.into()].into(), Some(key)));
+                if let Some(review) = self.reviews.get(key) {
+                    let mut dot = dot(review);
+                    let text = match dot {
+                        Some(_) => format!("{DOT} {}", review.text),
+                        None => review.text.clone(),
+                    };
+                    for text in pack(&text, " ", width.saturating_sub(2)) {
+                        // Only the first line starts with the dot.
+                        let dot = dot.take().map(|color| DOT.fg(color));
+                        let text = match dot {
+                            Some(_) => text.trim_start_matches(DOT).to_owned(),
+                            None => text,
+                        };
+                        let text = Span::from(text);
+                        let text = if review.attention {
+                            text.fg(color)
+                        } else {
+                            text.dim()
+                        };
+                        let line = [edge()].into_iter().chain(dot).chain([text]);
+                        lines.push((Line::from_iter(line), Some(key)));
                     }
+                }
+                if let Some(blocked) = self.cleanup_blocked(key) {
+                    for text in pack(&blocked, " ", width.saturating_sub(2)) {
+                        lines.push((vec![edge(), text.fg(color)].into(), Some(key)));
+                    }
+                }
+                for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
+                    lines.push((vec![edge(), text.into()].into(), Some(key)));
                 }
                 if current {
                     selected = from..lines.len();
@@ -390,9 +439,7 @@ impl Board {
                         line.style = line.style.bold();
                     }
                 }
-                if !brief {
-                    lines.push((Line::default(), None));
-                }
+                lines.push((Line::default(), None));
             }
         }
         (lines, selected)
@@ -400,10 +447,7 @@ impl Board {
 
     fn draw_groups(&self, frame: &mut Frame, area: Rect) -> Hits {
         let (width, height) = (usize::from(area.width), usize::from(area.height));
-        let (mut lines, mut selected) = self.group_lines(width, false);
-        if lines.len() > height {
-            (lines, selected) = self.group_lines(width, true);
-        }
+        let (mut lines, selected) = self.group_lines(width);
         // Keep the start of the next issue in view while scrolling.
         let top = (selected.end + 2)
             .min(lines.len())
@@ -469,6 +513,13 @@ fn clip(text: &str, width: usize) -> String {
     }
     let start: String = text.chars().take(width.saturating_sub(1)).collect();
     format!("{}…", start.trim_end())
+}
+
+/// A group's name as a heading: `needs-decision` becomes `Needs decision`.
+fn heading(name: &str) -> String {
+    let mut letters = name.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect::<String>().replace('-', " ")
 }
 
 #[cfg(test)]

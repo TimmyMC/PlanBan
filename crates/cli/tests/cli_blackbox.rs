@@ -438,6 +438,7 @@ mod managed_starts {
     use assert_cmd::assert::Assert;
     use assert_cmd::Command;
     use assert_fs::prelude::*;
+    use predicates::prelude::*;
     use predicates::str::contains;
     use serde_json::{json, Value};
 
@@ -640,6 +641,78 @@ two = ["agent-two"]
     }
 
     #[test]
+    fn agents_open_beside_the_board_and_then_below_each_other() {
+        let placed = |p: &Project, n: usize| {
+            let pane = &p.panes()[n];
+            [&pane["split"], &pane["beside"]].map(|v| v.as_str().unwrap().to_owned())
+        };
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(placed(&p, 0), ["right", "block:board"]);
+        p.run(&["start", "PROJ-2"]).success();
+        assert_eq!(placed(&p, 1), ["below", "block:100"]);
+
+        // An agent in another window is out of sight of the board.
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let mut panes = p.panes();
+        panes[0]["window_id"] = json!("window:2");
+        p.set_rex("blocks", json!(panes));
+        p.run(&["start", "PROJ-2"]).success();
+        assert_eq!(placed(&p, 1), ["right", "block:board"]);
+    }
+
+    #[test]
+    fn refine_opens_one_conversation_and_returns_to_it() {
+        let p = Project::new();
+        p.run(&["sync"]).success();
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("[refine] is not configured"));
+        let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
+        let refine = r#"
+[refine]
+from = ["Idea"]
+cwd = ".."
+launch = ["agent-one", "/refine {{ key }}"]
+"#;
+        p.write("repo/clabby.toml", &(config + refine));
+        p.run(&["refine", "PROJ-1"])
+            .failure()
+            .stderr(contains("PROJ-1 is 'Ready'; only 'Idea' issues"));
+        p.assert_untouched("Ready");
+
+        for index in [0, 1] {
+            p.set_status(index, "Idea");
+        }
+        p.run(&["sync"]).success();
+        p.command(&["refine", "PROJ-1"])
+            .env_remove("REX_BLOCK")
+            .assert()
+            .failure()
+            .stderr(contains("inside a Rex session"));
+        p.run(&["refine", "PROJ-1"]).success();
+        p.set_rex("focused", json!("elsewhere"));
+        p.run(&["refine", "PROJ-1"]).success();
+        let panes = p.panes();
+        assert_eq!(panes.len(), 1, "the second call returns to the first pane");
+        assert_eq!(p.json("rex.json")["focused"], panes[0]["block_id"]);
+        assert_eq!(panes[0]["argv"], json!(["agent-one", "/refine PROJ-1"]));
+        assert_eq!(panes[0]["split"], "right");
+        let cwd = PathBuf::from(panes[0]["cwd"].as_str().unwrap());
+        assert_eq!(
+            cwd.canonicalize().unwrap(),
+            p.path("").canonicalize().unwrap()
+        );
+
+        p.run(&["refine", "PROJ-2"]).success();
+        assert_eq!(p.panes()[1]["split"], "below");
+        // Refining claims nothing and leaves no workspace.
+        assert_eq!([p.status(0), p.status(1)], ["Idea", "Idea"]);
+        assert!(!p.worktree_exists());
+    }
+
+    #[test]
     fn start_can_use_another_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1", "--agent", "nope"])
@@ -708,13 +781,93 @@ two = ["agent-two"]
             .success()
             .stdout(contains("already running"));
         p.set_rex("blocks", json!([]));
+        p.run(&["release"]).success();
+        assert!(p.panes().is_empty(), "nothing reopens by itself");
         p.run(&["start", "PROJ-1"])
             .success()
-            .stdout(contains("pane is closed"));
-        assert!(
-            p.panes().is_empty(),
-            "a closed pane is never silently replaced"
+            .stdout(contains("Reopened one on PROJ-1"));
+        assert_eq!(p.panes().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_agent_is_reopened_in_its_workspace() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let first = p.panes()[0].clone();
+        p.commit("wt/PROJ-1", "half done");
+        p.write("wt/PROJ-1/notes.txt", "draft");
+        let head = p.git("wt/PROJ-1", &["rev-parse", "HEAD"]);
+        // A pane of another program, so the new pane gets another ID.
+        p.set_rex("blocks", json!([{"block_id": "block:7", "label": "other"}]));
+        // Neither the eligibility check nor the base is needed again.
+        p.write("check.mjs", "process.exit(1)");
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+
+        p.run(&["start", "PROJ-1", "--agent", "two"])
+            .success()
+            .stdout(contains("Reopened one on PROJ-1"));
+        let pane = p.panes()[1].clone();
+        assert_eq!(
+            [&pane["argv"], &pane["cwd"]],
+            [&first["argv"], &first["cwd"]]
         );
+        p.run(&["focus", "PROJ-1"]).success();
+        assert_eq!(p.json("rex.json")["focused"], pane["block_id"]);
+        assert_eq!(p.git("wt/PROJ-1", &["rev-parse", "HEAD"]), head);
+        assert!(p.path("wt/PROJ-1/notes.txt").exists());
+        assert_eq!(p.status(0), "In Progress");
+        p.run(&["session", "list"]).success().stdout(
+            contains("exited")
+                .count(1)
+                .and(contains("running").count(1)),
+        );
+    }
+
+    #[test]
+    fn an_interrupted_reopen_is_continued_with_one_agent() {
+        for (fail, opened) in [("before-run", 0), ("after-run", 1)] {
+            let p = Project::new();
+            p.run(&["start", "PROJ-1"]).success();
+            p.rex(json!({"blocks": [], "fail": fail}));
+            p.run(&["start", "PROJ-1"]).failure();
+            assert_eq!(p.panes().len(), opened);
+            p.set_rex("fail", Value::Null);
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| p.command(&["start", "PROJ-1"]).output().unwrap());
+                }
+            });
+            assert_eq!(p.panes().len(), 1, "{fail}");
+            p.run(&["focus", "PROJ-1"]).success();
+        }
+    }
+
+    #[test]
+    fn an_agent_is_not_reopened_without_its_workspace_or_claim() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        let refused = |reason: &str| {
+            p.run(&["start", "PROJ-1"])
+                .failure()
+                .stderr(contains(reason));
+            assert!(p.panes().is_empty());
+        };
+        p.set_status(0, "Done");
+        refused("moved to 'Done'");
+        p.set_status(0, "In Progress");
+        let issues = std::fs::read_to_string(p.path("issues.json")).unwrap();
+        p.write("issues.json", "offline");
+        refused("");
+        p.write("issues.json", &issues);
+
+        std::fs::rename(p.path("wt/PROJ-1"), p.path("moved")).unwrap();
+        refused("PROJ-1 is missing");
+        p.write("wt/PROJ-1/file", "not a worktree");
+        refused("PROJ-1 is not a worktree of this repository");
+        std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
+        std::fs::rename(p.path("moved"), p.path("wt/PROJ-1")).unwrap();
+        p.run(&["start", "PROJ-1"]).success();
     }
 
     #[test]
@@ -891,5 +1044,247 @@ two = ["agent-two"]
         let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
         p.write("repo/clabby.toml", config.split("[start]").next().unwrap());
         p.run(&["release"]).success().stdout("");
+    }
+
+    /// A started issue whose agent pane is closed and whose work can be released.
+    fn finished() -> Project {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        p
+    }
+
+    #[test]
+    fn a_released_issue_can_be_started_again_on_a_fresh_branch() {
+        let p = Project::new();
+        let restart = || {
+            p.rex(json!({"blocks": []}));
+            p.run(&["release", "PROJ-1"]).success();
+            p.set_status(0, "Ready");
+        };
+        p.run(&["start", "PROJ-1"]).success();
+        p.commit("wt/PROJ-1", "first attempt");
+        p.git("wt/PROJ-1", &["push", "-q", "origin", "work/PROJ-1"]);
+        restart();
+
+        // The new name is saved, so an interrupted start keeps it.
+        p.set_rex("fail", json!("before-run"));
+        p.run(&["start", "PROJ-1"]).failure();
+        p.set_rex("fail", Value::Null);
+        p.run(&["start", "PROJ-1"]).success();
+        let current = || p.git("wt/PROJ-1", &["branch", "--show-current"]);
+        assert_eq!(current(), "work/PROJ-1-2");
+        let prompt = p.panes()[0]["argv"][1].clone();
+        assert!(prompt.as_str().unwrap().contains("on work/PROJ-1-2,"));
+        let subject = |rev: &str| p.git("repo", &["log", "-1", "--pretty=%s", rev]);
+        assert_eq!(subject("work/PROJ-1-2"), "seed");
+        assert_eq!(subject("work/PROJ-1"), "first attempt");
+
+        restart();
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(current(), "work/PROJ-1-3");
+    }
+
+    const ASIDE: &str = "wt/PROJ-1~releasing";
+
+    impl Project {
+        fn worktrees(&self) -> String {
+            self.git("repo", &["worktree", "list", "--porcelain"])
+        }
+
+        fn releases(&self) -> i64 {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                let file = self.path("repo/.clabby/clabby.db");
+                let db = clabby_core::db::Db::connect(file).await.unwrap();
+                db.count_audit("release").await.unwrap()
+            })
+        }
+
+        fn assert_released(&self) {
+            assert!(!self.worktree_exists() && !self.path(ASIDE).exists());
+            assert!(!self.worktrees().contains("PROJ-1"));
+            assert_eq!(self.releases(), 1);
+            self.run(&["release", "PROJ-1"])
+                .failure()
+                .stderr(contains("no workspace"));
+        }
+
+        fn refuse(&self, reason: &str) {
+            self.run(&["release", "PROJ-1"])
+                .failure()
+                .stderr(contains(reason));
+            assert_eq!(self.releases(), 0);
+        }
+    }
+
+    #[test]
+    fn release_never_follows_a_link_out_of_the_workspace() {
+        let p = finished();
+        p.write("outside/keep.txt", "precious");
+        p.write("wt/PROJ-1/target/app", "build output");
+        let link = p.path("wt").join("PROJ-1").join("target").join("link");
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(p.path("outside"))
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(p.path("outside"), &link).unwrap();
+        assert!(link.join("keep.txt").exists());
+
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+        assert!(p.path("outside/keep.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_workspace_in_use_is_kept_whole_and_released_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = finished();
+        p.write("wt/PROJ-1/target/a", "a");
+        p.write("wt/PROJ-1/target/log", "log");
+        let mut options = std::fs::OpenOptions::new();
+        let open = options.read(true).share_mode(3); // others may read and write
+        let open = open.open(p.path("wt/PROJ-1/target/log")).unwrap();
+        p.refuse("a program may be using its folder");
+        for file in [".git", ".gitignore", "target/a", "target/log"] {
+            assert!(p.path("wt/PROJ-1").join(file).exists(), "{file} is gone");
+        }
+        assert!(p.worktrees().contains("wt/PROJ-1\n"));
+        drop(open);
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+    }
+
+    #[test]
+    fn an_interrupted_release_is_finished() {
+        let rename = |p: &Project| std::fs::rename(p.path("wt/PROJ-1"), p.path(ASIDE)).unwrap();
+        let set_aside = |p: &Project| {
+            let (from, to) = (p.path("wt/PROJ-1"), p.path(ASIDE));
+            let paths = [from.to_str().unwrap(), to.to_str().unwrap()];
+            p.git("repo", &["worktree", "move", paths[0], paths[1]]);
+        };
+        let delete = |p: &Project| std::fs::remove_dir_all(p.path(ASIDE)).unwrap();
+        type Interrupt<'a> = &'a (dyn Fn(&Project) + Sync);
+        let states: [(&str, Interrupt); 5] = [
+            ("moved, but listed under the old path", &rename),
+            ("moved", &set_aside),
+            ("partly deleted", &|p| {
+                set_aside(p);
+                std::fs::remove_file(p.path(ASIDE).join(".git")).unwrap();
+            }),
+            ("deleted, but listed", &|p| {
+                set_aside(p);
+                delete(p);
+            }),
+            ("deleted", &|p| {
+                set_aside(p);
+                delete(p);
+                p.git("repo", &["worktree", "prune"]);
+            }),
+        ];
+        std::thread::scope(|scope| {
+            for (state, interrupt) in states {
+                scope.spawn(move || {
+                    for args in [&["release"][..], &["release", "PROJ-1"]] {
+                        let p = finished();
+                        interrupt(&p);
+                        let released = p.run(args).success();
+                        released.stdout(contains("Released PROJ-1"));
+                        println!("{state}: released with {args:?}");
+                        p.assert_released();
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_folder_someone_else_removed_is_not_taken_for_released_work() {
+        let p = finished();
+        std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
+        p.run(&["release"])
+            .success()
+            .stdout(contains("PROJ-1 was not released: its folder is missing"));
+        assert_eq!(p.releases(), 0);
+        // The same if the whole drive is gone.
+        std::fs::rename(p.path("wt"), p.path("elsewhere")).unwrap();
+        p.run(&["release"])
+            .success()
+            .stdout(contains("folder is missing"));
+        p.run(&["release", "PROJ-1"]).success();
+        assert_eq!(p.releases(), 1);
+        assert!(p.worktrees().contains("PROJ-1"), "left for the operator");
+    }
+
+    #[test]
+    fn a_workspace_that_was_never_created_can_be_released() {
+        let p = Project::new();
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+        p.run(&["start", "PROJ-1"]).failure();
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+    }
+
+    #[test]
+    fn release_keeps_what_it_cannot_identify_or_git_protects() {
+        let p = finished();
+        p.write("wt/PROJ-1~releasing/file", "unknown");
+        p.refuse("PROJ-1~releasing exist");
+        assert!(p.worktree_exists() && p.path(ASIDE).join("file").exists());
+        std::fs::remove_dir_all(p.path(ASIDE)).unwrap();
+
+        let path = p.path("wt/PROJ-1");
+        let path = path.to_str().unwrap();
+        p.git("repo", &["worktree", "lock", path]);
+        p.refuse("locked");
+        p.git("repo", &["worktree", "unlock", path]);
+
+        p.git(".", &["clone", "-q", "origin.git", "module"]);
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        let module = p.path("module");
+        let add = [&add[..], &[module.to_str().unwrap(), "module"]].concat();
+        p.git("wt/PROJ-1", &add);
+        p.commit("wt/PROJ-1", "submodule");
+        p.git("wt/PROJ-1", &["push", "-q", "origin", "work/PROJ-1"]);
+        p.refuse("submodules");
+        assert!(p.worktree_exists());
+    }
+
+    #[test]
+    fn an_interrupted_launch_without_its_folder_is_not_continued() {
+        let p = Project::new();
+        p.set_rex("fail", json!("before-run"));
+        p.run(&["start", "PROJ-1"]).failure();
+        p.set_rex("fail", Value::Null);
+        std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains("clabby release PROJ-1"));
+        assert!(p.panes().is_empty());
+    }
+
+    #[test]
+    fn only_delivered_work_is_reported_as_blocked() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let blocked = "PROJ-1 was not released";
+        p.set_rex("fail", json!("all"));
+        let out = p.run(&["release"]).success();
+        let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        assert!(!out.contains(blocked), "{out}");
+
+        p.set_rex("fail", Value::Null);
+        p.write("delivered.mjs", "");
+        p.run(&["release"])
+            .success()
+            .stdout(contains(blocked).and(contains("pane is still open")));
+        assert!(p.worktree_exists());
     }
 }

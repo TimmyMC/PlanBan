@@ -18,8 +18,9 @@ items without a workflow status. It keeps issues that also have a
 when a work item has no status. Multiple status labels fail the fetch.
 
 Run `node docs/examples/github-live/fetch.mjs` to see the full JSON, including
-titles, URLs and labels. The helper adds `clabby:blocked-by:<URL>` to the
-local label list for each open native blocker. That metadata is informational.
+titles, URLs and labels. The helper adds `blocked by GH-<number>` to the
+local label list for each open native blocker, or `blocked by owner/repo#<number>`
+for one in another repository. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
 The `status` table shows only keys and status from this data. Open an issue's
 details in `board` to see its title, URL and labels.
@@ -34,8 +35,9 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 | Key | Command | Effect |
 | --- | --- | --- |
-| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a new Rex window |
+| `s` | `start KEY` | Claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
+| `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it |
 | `g` | `focus KEY` | Goes to that agent's pane |
 | `a` | | Selects the next issue needing attention |
 | | `focus` | Returns to the board from any pane |
@@ -43,14 +45,17 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 
 An admin must approve the issue first, in either way:
 
-- React to a `status:refined` issue with 🚀. The board shows it as `ready` after the next sync.
-  GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
+- React to a `status:refined` issue with 👍. The board shows it as `ready` after the next sync.
+  With 🚀 instead, an open board also [starts it by itself](#automatic-starts). GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
   again cancels the approval, so remove the reaction and add it again.
 - Apply `status:ready`.
 
 A start also needs a trusted author and no open blockers. The only change it makes on GitHub is
 replacing that status with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
+
+A reopened agent starts a new conversation and first checks what is already done. Nothing
+reopens by itself.
 
 While the board is open, it reads every two seconds what each agent's harness
 reports to Rex. This changes nothing in the tracker or in the agent's pane.
@@ -62,17 +67,74 @@ reports to Rex. This changes nothing in the tracker or in the agent's pane.
 | `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
 | `turn finished` | The agent stopped after a turn. It may be done or asking you something |
 | `idle` | The agent is waiting for input |
-| `disconnected` | The pane is no longer open |
+| `disconnected` | The pane is no longer open. Press `s` to reopen the agent |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
-`turn finished` and the two `needs` states mark the card with `!` and count toward the total in the
+`turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
+
+### Refine an issue
+
+Press `f`, or `Refine` on a phone, on an issue that is not ready yet. Claude opens in a pane beside
+the board and runs [`/refine-issue`](../../../.claude/skills/refine-issue/SKILL.md) on it: it asks
+what you want, and saves that in the issue once you approve the text. It never authorizes work, so
+approve the issue afterwards as described above.
+
+While the pane is open, the board shows `refining` with the agent's state, and marks the issue when
+the agent waits for your answer. `f` and `g` both return to it. Closing the pane ends it, and
+nothing you did not approve is saved.
+
+### Automatic starts
+
+After each sync, a board open in Rex starts the most urgent issue that an admin gave a 🚀, with
+the agent shown in its header. It must pass the same checks as with `s`. Nothing starts while the
+board is closed.
+
+At most two started issues have undelivered work at once, set by `max_parallel` in `work.toml`
+(1 if left out). Work you started yourself counts, but `s` always works. An issue's work is
+usually delivered when its pull request merges.
+
+A second issue starts only if it is unlikely to change the same files. Otherwise it waits, and
+the next one gets its chance:
+
+- Its files are the paths in backticks under `## Likely files`, or `## Files in scope` in older
+  issues. A path ending in `/` covers everything below it. Without paths, an issue runs alone.
+- For a running issue, the files its worktree has really changed count too. Once its pull request
+  is open, only those count. If they can't be read, nothing starts beside it.
+
+The list only decides what starts by itself. An agent may edit any file.
+
+### Pull requests
+
+Below the agent state, the board shows how far the issue's newest pull request has come. It
+looks when it opens, after each sync and every minute. It only reads from GitHub.
+
+| Text | Meaning | `!` |
+| --- | --- | --- |
+| `#231 merged` | | |
+| `#231 merged, but local commits differ` | The merge may lack work from this machine, so the workspace is kept | yes |
+| `#231 closed without merging` | | yes |
+| `#231 changes requested` | A reviewer wants changes | yes |
+| `#231 has conflicts` | It conflicts with trunk | yes |
+| `#231 failed: Lint & test` | These checks failed | yes |
+| `#231 checks running` | | |
+| `#231 waiting for review` | GitHub does not count the current commit as approved, even if a review job passed | |
+| `#231 behind trunk` | Approved, but trunk has newer commits | |
+| `#231 approved` | Approved and up to date | |
+| `PR state unknown` | `review.mjs` failed or took longer than 30 seconds | |
+
+A dot before the text shows the state in GitHub's colors: green for open, purple for merged
+and red for closed without merging.
+
+The first line that applies is shown. Pull requests from forks are ignored. An issue without a
+pull request has no such line.
 
 ### On a phone
 
 In a pane narrower than 80 columns, the board is one list: issues that need you, work in
-progress, issues ready to start, then the rest. The selected issue's git status, labels and
-buttons stay at the bottom. Everything works without the on-screen keyboard:
+progress, issues ready to start, then the statuses before `ready`, closest first, and the rest.
+The selected issue's git status, labels and buttons stay at the bottom. Everything works
+without the on-screen keyboard:
 
 - Tap an issue or a button, and swipe up or down to move through the list.
 - With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.
@@ -90,8 +152,15 @@ lists ignored directories that may go with it. The local branch is kept. After
 each sync the board does this by itself for commits GitHub reports as merged.
 Closing an agent's pane never means its work succeeded.
 
+If a merged issue's workspace cannot be removed yet, the board marks the issue with `!`
+and shows `cleanup blocked:` with the reason, such as an open agent pane. Closing
+that pane starts a sync at once, and each sync tries again. A workspace is first renamed
+to `<name>~releasing` and then deleted, so an interrupted removal is finished later.
+Links in it are removed, never followed.
+
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
 leaves the issue `in-progress`, because only a person can make it ready again.
+Starting it again uses a fresh branch, such as `clabby/GH-1-2`. The old one is kept.
 
 ## Cache behavior
 

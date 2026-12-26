@@ -7,8 +7,10 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config::{Config, StartConfig};
@@ -23,6 +25,20 @@ pub enum Prepared {
     /// The workspace is ready for `argv` to be launched in it.
     Launch { run: Run, argv: Vec<String> },
 }
+
+/// How far the review of a run's work has come, in the configured command's words.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Review {
+    pub text: String,
+    /// Whether the operator has to act on it.
+    pub attention: bool,
+    /// `RRGGBB` to mark it with. The engine gives it no meaning and does not check it.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// How long the review and next commands may take.
+const READ_LIMIT: Duration = Duration::from_secs(30);
 
 /// Serialize starts and releases across processes. Held until the file is dropped;
 /// the operating system frees it if the process dies.
@@ -73,6 +89,57 @@ async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Re
     Err(Error::command(format!("{what}: {}", detail.trim())))
 }
 
+/// The issue the configured command wants started beside `running`, the runs with
+/// undelivered work, if any.
+pub async fn next(config: &Config, running: &[Run]) -> Result<Option<String>> {
+    let Some(start) = &config.start else {
+        return Ok(None);
+    };
+    let Some(next) = &start.next else {
+        return Ok(None);
+    };
+    if running.len() >= start.max_parallel {
+        return Ok(None);
+    }
+    let running: Vec<_> = running.iter().map(context).collect();
+    let line = template::render(next, &json!({ "running": running }))?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
+    if !out.success() {
+        return Err(Error::command(out.stderr.trim()));
+    }
+    let key = out.stdout.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    check_key(key)?;
+    Ok(Some(key.to_owned()))
+}
+
+/// The command that refines an issue with the operator, and the directory to run it in.
+/// Changes nothing.
+pub async fn refine(db: &Db, config: &Config, key: &str) -> Result<(PathBuf, Vec<String>)> {
+    let missing = || Error::config("[refine] is not configured; cannot refine issues");
+    let refine = config.refine.as_ref().ok_or_else(missing)?;
+    check_key(key)?;
+    let issue = db.get_issue(key).await?;
+    let issue = issue.ok_or_else(|| Error::not_found(format!("unknown issue '{key}'")))?;
+    let status = issue.local_status;
+    if !refine.from.contains(&status) {
+        let from = refine.from.join("', '");
+        return Err(Error::other(format!(
+            "{key} is '{status}'; only '{from}' issues can be refined"
+        )));
+    }
+    if refine.launch.is_empty() {
+        return Err(Error::config("[refine] has no launch command"));
+    }
+    let ctx = json!({ "key": key });
+    let argv = refine.launch.iter().map(|arg| template::render(arg, &ctx));
+    // Absolute, because the terminal does not share this process's directory.
+    let cwd = std::path::absolute(config.root_dir.join(&refine.cwd))?;
+    Ok((cwd, argv.collect::<Result<_>>()?))
+}
+
 /// Claim the issue and create its workspace, continuing any interrupted attempt.
 /// Call with [`lock`] held.
 pub async fn prepare(
@@ -103,9 +170,7 @@ pub async fn prepare(
             )));
         }
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
-            return Err(Error::other(format!(
-                "{key} moved to '{status}' in the tracker after Clabby claimed it"
-            )));
+            return Err(moved(key, status));
         }
         existing => {
             if existing
@@ -129,6 +194,9 @@ pub async fn prepare(
     };
     // Resolve the agent before any effect; a resumed run keeps its original one.
     let argv = argv(start, &run)?;
+    if run.state == RunState::Launching {
+        check_workspace(config, &run).await?;
+    }
 
     if run.state == RunState::Claiming {
         sync::push_status(db, config, key, &start.claim).await?;
@@ -139,6 +207,45 @@ pub async fn prepare(
         create_workspace(db, config, start, &run).await?;
     }
     Ok(Prepared::Launch { run, argv })
+}
+
+/// Check that a run whose terminal is gone can continue where it stopped, and return
+/// the command to launch in its workspace. Call after [`prepare`], with [`lock`] held.
+pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> {
+    let start = settings(config)?;
+    let key = &run.issue_key;
+    let issue = db.get_issue(key).await?;
+    let status = issue.map(|i| i.tracker_status).unwrap_or_default();
+    if status != start.claim {
+        return Err(moved(key, &status));
+    }
+    check_workspace(config, run).await?;
+    let argv = argv(start, run)?;
+    disconnected(db, run).await?;
+    Ok(argv)
+}
+
+fn moved(key: &str, status: &str) -> Error {
+    Error::other(format!(
+        "{key} moved to '{status}' in the tracker after Clabby claimed it"
+    ))
+}
+
+/// An agent must never run in a folder that is not the run's workspace.
+async fn check_workspace(config: &Config, run: &Run) -> Result<()> {
+    let path = Path::new(&run.worktree_path);
+    let problem = if !path.exists() {
+        "is missing"
+    } else if !is_our_worktree(&config.repo_dir(), path, None).await? {
+        "is not a worktree of this repository"
+    } else {
+        return Ok(());
+    };
+    Err(Error::other(format!(
+        "the workspace {} {problem}; `clabby release {}` discards this start",
+        path.display(),
+        run.issue_key
+    )))
 }
 
 async fn new_run(
@@ -154,7 +261,14 @@ async fn new_run(
             "agent '{agent}' is not in [start.launch]"
         )));
     }
-    let branch = template::render(&start.branch, &json!({ "key": key }))?;
+    let name = template::render(&start.branch, &json!({ "key": key }))?;
+    // An earlier start of this issue keeps its branch, so take the next free name.
+    let mut branch = name.clone();
+    let mut attempt = 1;
+    while git::branch_exists(&config.repo_dir(), &branch).await? {
+        attempt += 1;
+        branch = format!("{name}-{attempt}");
+    }
     // Absolute, because the terminal does not share this process's directory.
     let path = std::path::absolute(config.worktrees_dir().join(key))?;
     db.insert_run(key, agent, &branch, &path.display().to_string())
@@ -199,6 +313,10 @@ async fn create_workspace(db: &Db, config: &Config, start: &StartConfig, run: &R
 }
 
 async fn is_our_worktree(repo: &Path, path: &Path, branch: Option<&str>) -> Result<bool> {
+    // Git still lists a worktree after another folder took its place.
+    if !path.join(".git").exists() {
+        return Ok(false);
+    }
     let Ok(path) = path.canonicalize() else {
         return Ok(false);
     };
@@ -265,36 +383,70 @@ pub async fn is_delivered(config: &Config, run: &Run) -> Result<bool> {
     Ok(out.success())
 }
 
+/// Ask the configured command about the review of a run's work. `None` if there is no
+/// review yet or no command is configured.
+pub async fn review(config: &Config, run: &Run) -> Result<Option<Review>> {
+    let Some(review) = config.start.as_ref().and_then(|s| s.review.as_ref()) else {
+        return Ok(None);
+    };
+    let line = template::render(review, &context(run))?;
+    let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
+    if !out.success() {
+        return Err(Error::command(out.stderr.trim()));
+    }
+    if out.stdout.trim().is_empty() {
+        return Ok(None);
+    }
+    let review: Review = serde_json::from_str(&out.stdout)?;
+    if review.text.trim().is_empty() {
+        return Err(Error::other("the review command printed an empty text"));
+    }
+    Ok(Some(review))
+}
+
+/// What a sync can do about the workspace of an active run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    /// Its work is not known to be delivered.
+    NotYet,
+    /// Its work was delivered, or an earlier release was interrupted.
+    Due,
+    /// Its folder is gone, but not because Clabby removed it.
+    Missing,
+}
+
+pub async fn cleanup(config: &Config, run: &Run) -> Result<Cleanup> {
+    let path = Path::new(&run.worktree_path);
+    if path.exists() {
+        let delivered = is_delivered(config, run).await?;
+        return Ok(if delivered {
+            Cleanup::Due
+        } else {
+            Cleanup::NotYet
+        });
+    }
+    if set_aside(path).exists() || !git::is_listed(&config.repo_dir(), path).await? {
+        return Ok(Cleanup::Due);
+    }
+    Ok(Cleanup::Missing)
+}
+
+/// Where a workspace waits to be deleted. Keys cannot contain `~`, so this is never
+/// the workspace of another issue.
+fn set_aside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push("~releasing");
+    name.into()
+}
+
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
-/// change nothing and say why. The local branch is kept. Call with [`lock`] held,
-/// after confirming the agent's terminal is gone.
+/// delete nothing and say why. A repeated call finishes an interrupted one. The local
+/// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
 pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
     let start = settings(config)?;
-    let repo = config.repo_dir();
-    let path = Path::new(&run.worktree_path);
     // An unconfirmed claim never got as far as creating a workspace.
-    let created = run.state != RunState::Claiming;
-    if created && path.exists() {
-        if !is_our_worktree(&repo, path, None).await? {
-            return Err(Error::other(format!(
-                "{} is not a worktree of this repository",
-                path.display()
-            )));
-        }
-        let files = git::files_at_risk(path, &start.disposable).await?;
-        if !files.is_empty() {
-            let shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-            return Err(Error::other(format!(
-                "{} file(s) would be lost, including {shown}",
-                files.len()
-            )));
-        }
-        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
-            return Err(Error::other("its latest commit is not on the remote"));
-        }
-        git::remove_worktree(&repo, path).await?;
-    }
-    if created {
+    if run.state != RunState::Claiming {
+        remove_workspace(config, start, run).await?;
         db.delete_worktree(&run.worktree_path).await?;
     }
     disconnected(db, run).await?;
@@ -307,6 +459,63 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run) -> Result<()> {
         Some(&run.worktree_path),
     )
     .await
+}
+
+async fn remove_workspace(config: &Config, start: &StartConfig, run: &Run) -> Result<()> {
+    let repo = config.repo_dir();
+    let path = Path::new(&run.worktree_path);
+    let aside = set_aside(path);
+    if path.exists() {
+        if aside.exists() {
+            return Err(Error::other(format!(
+                "both {} and {} exist; check them and remove one",
+                path.display(),
+                aside.display()
+            )));
+        }
+        if !is_our_worktree(&repo, path, None).await? {
+            return Err(Error::other(format!(
+                "{} is not a worktree of this repository",
+                path.display()
+            )));
+        }
+        if !git::is_on_remote(path).await? && !is_delivered(config, run).await? {
+            return Err(Error::other("its latest commit is not on the remote"));
+        }
+        // Last, because the checks above can take seconds.
+        let files = git::files_at_risk(path, &start.disposable).await?;
+        if !files.is_empty() {
+            let shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            return Err(Error::other(format!(
+                "{} file(s) would be lost, including {shown}",
+                files.len()
+            )));
+        }
+        // All or nothing, unlike deleting: this fails while a program uses the folder.
+        if let Err(e) = git::move_worktree(&repo, path, &aside).await {
+            let e = e.to_string();
+            let hint = if e.contains("failed to move") {
+                "a program may be using its folder: "
+            } else {
+                ""
+            };
+            return Err(Error::other(format!("{hint}{e}")));
+        }
+    }
+    if aside.exists() {
+        // An interrupted move leaves git listing the old path. Clear that first: without
+        // the folder, it would look as if someone else had deleted the workspace.
+        if git::is_listed(&repo, path).await? {
+            git::forget_worktree(&repo, path).await?;
+        }
+        // Unlike git, this never follows a link out of the folder.
+        let deleted = tokio::fs::remove_dir_all(&aside).await;
+        deleted.map_err(|e| Error::other(format!("could not delete {}: {e}", aside.display())))?;
+    }
+    if git::is_listed(&repo, &aside).await? {
+        git::forget_worktree(&repo, &aside).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

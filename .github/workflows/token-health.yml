@@ -1,0 +1,62 @@
+name: Token health
+
+# Reports tokens that expired or soon will as an issue for the owner, because otherwise the
+# only sign is automation that quietly stops. Closes it once they all work.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: token-health
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report expiring tokens
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/trunk'
+    env:
+      GH_REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      TITLE: Renew expiring tokens
+      SETTINGS: ${{ github.server_url }}/${{ github.repository }}/settings/secrets/actions
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # test_ci_policy.py fails when a workflow uses a token that is missing here.
+      - name: Check every token that a workflow uses
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: python3 .github/check_tokens.py CLAUDE_CODE_OAUTH_TOKEN > "$RUNNER_TEMP/problems.md"
+
+      - name: Update the report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          body="$RUNNER_TEMP/problems.md"
+          if ! grep -q . "$body"; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "All tokens work again."; fi
+            exit 0
+          fi
+          printf '\n%s\n' "Replace each one in the [Actions secrets]($SETTINGS), or delete it if nothing uses it. \`claude setup-token\` makes a new Claude login. This issue closes by itself once they all work." >> "$body"
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --body-file "$body"
+          else
+            gh issue create --title "$TITLE" --assignee "$OWNER" --body-file "$body"
+          fi

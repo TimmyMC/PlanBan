@@ -35,6 +35,10 @@ pub struct Config {
     #[serde(default)]
     pub start: Option<StartConfig>,
 
+    /// How to open a conversation with the operator that refines an issue. Off when absent.
+    #[serde(default)]
+    pub refine: Option<RefineConfig>,
+
     /// Absolute path of the config file's directory. Filled in by [`Config::load`];
     /// not part of the TOML. Relative paths in config resolve against this.
     #[serde(skip)]
@@ -120,6 +124,15 @@ pub struct StartConfig {
     pub claim: String,
     /// Eligibility check. Any non-zero exit refuses the start.
     pub check: String,
+    /// Prints the key of an issue the board should start by itself, or nothing. Sees the
+    /// undelivered work as `running`, a list with `key`, `branch` and `worktree_path`, so
+    /// that it can avoid an issue that would conflict with it.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// `next` is not asked while this many started issues have undelivered work. Starts
+    /// by hand count, but are never refused.
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: usize,
     /// Commit or ref new branches start from.
     pub base: String,
     /// Optional command that updates `base` first.
@@ -134,9 +147,28 @@ pub struct StartConfig {
     /// Exits zero once the commit `head` has been delivered.
     #[serde(default)]
     pub delivered: Option<String>,
+    /// Reports how far the review of the issue's work has come: prints one JSON
+    /// object, `{"text": "...", "attention": false}`, or nothing if there is none.
+    /// An optional `"color": "RRGGBB"` puts a dot in that color before the text.
+    #[serde(default)]
+    pub review: Option<String>,
     /// Ignored directories or files that may be deleted with a workspace.
     #[serde(default)]
     pub disposable: Vec<String>,
+}
+
+/// Refining an issue with the operator before work can start. It claims nothing and
+/// needs no workspace; what changes in the tracker is up to the launched program.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefineConfig {
+    /// Statuses an issue can be refined from.
+    pub from: Vec<String>,
+    /// Interactive program as an argument-list template that sees only `key`.
+    pub launch: Vec<String>,
+    /// Directory to run it in, relative to the config file.
+    #[serde(default)]
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +177,10 @@ pub struct CronConfig {
     pub schedule: String,
     /// A built-in action name the driver knows how to run (e.g. "sync").
     pub action: String,
+}
+
+fn default_max_parallel() -> usize {
+    1
 }
 
 fn default_true() -> bool {

@@ -2,6 +2,7 @@ name: Label sync
 
 # Make the GitHub label set exactly match the version-controlled taxonomy in
 # .github/labels.yml. Runs on push to trunk when that file changes, and on demand.
+# automerge.yml dispatches it, because its own merges don't fire `push`.
 # delete-other-labels is ON: labels.yml is the EXHAUSTIVE single source of truth, so
 # any label not listed there is deleted from the repo. Add/rename/retire labels by
 # editing that file — never in the UI, or the next sync will revert it.

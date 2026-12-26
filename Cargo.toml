@@ -22,3 +22,8 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
+
+# Backtraces keep their line numbers. Full debug data makes each worktree's build
+# almost three times as large. For a debugger, set CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"

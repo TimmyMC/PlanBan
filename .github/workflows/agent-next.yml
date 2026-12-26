@@ -1,0 +1,48 @@
+name: Agent · next review
+
+# Called at the end of every run in the agents-global queue. GitHub keeps only one waiting
+# run per queue and cancels the others, so a finished run looks for a green PR that lost its
+# review and requests one. This job never runs a model or PR code.
+on:
+  workflow_call:
+    inputs:
+      tried:
+        description: "Commits this chain already reviewed or tried, so none is requested twice"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    name: Request the next review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # to dispatch agent-review.yml
+      checks: read
+      pull-requests: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TRIED: ${{ inputs.tried }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Request the oldest green PR without a review
+        run: |
+          set -euo pipefail
+          # A new request would cancel a run that is already waiting. That run ends here too.
+          waiting=$(gh api "repos/$GH_REPO/actions/runs?status=pending&per_page=100" \
+            --jq '[.workflow_runs[] | select(.path | test("/(agent-review|agent-refine|reconciler)\\.yml"))] | length')
+          if [ "$waiting" -gt 0 ]; then echo "Another agent run is waiting."; exit 0; fi
+          next=$(python3 .github/ci_policy.py next "$TRIED")
+          if [ -z "$next" ]; then echo "No green PR is missing a review."; exit 0; fi
+          read -r pr head <<< "$next"
+          echo "Requesting a review of #$pr at $head"
+          gh workflow run agent-review.yml --ref trunk -f pr="$pr" -f tried="$TRIED $head"

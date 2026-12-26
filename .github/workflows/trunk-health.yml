@@ -1,0 +1,58 @@
+name: Trunk health
+
+# Reports a red trunk as an issue for the owner, because nobody is notified about CI that
+# a bot started. When trunk is green again, closes it and merges the PRs that waited.
+on:
+  workflow_run:
+    workflows: ["CI complete"]
+    branches: [trunk]
+    types: [completed]
+
+permissions:
+  actions: write # dispatch automerge.yml
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: trunk-health
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report trunk health
+    runs-on: ubuntu-latest
+    # A fork's branch can also be called trunk.
+    if: github.event.workflow_run.event != 'pull_request'
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      TITLE: Trunk is red
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Find the open report
+        id: open
+        run: |
+          set -euo pipefail
+          n=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          echo "issue=$n" >> "$GITHUB_OUTPUT"
+
+      - name: Report a red trunk
+        if: github.event.workflow_run.conclusion == 'failure' && steps.open.outputs.issue == ''
+        run: |
+          gh issue create --title "$TITLE" --assignee "$OWNER" --body "CI failed on trunk at $SHA: $RUN_URL
+
+          Auto-merge waits until trunk is green. A PR that already contains the current trunk can still merge, so branch the fix from trunk. If the failure is a fluke, re-run the failed jobs."
+
+      - name: Close the report and merge the PRs that waited
+        if: github.event.workflow_run.conclusion == 'success' && steps.open.outputs.issue != ''
+        env:
+          ISSUE: ${{ steps.open.outputs.issue }}
+        run: |
+          set -euo pipefail
+          gh issue close "$ISSUE" --comment "Trunk is green again: $RUN_URL"
+          # automerge.yml decides which of them may merge.
+          gh pr list --state open --base trunk --draft=false --limit 100 --json number --jq '.[].number' |
+            while read -r pr; do gh workflow run automerge.yml --ref trunk -f pr="$pr" || true; done
