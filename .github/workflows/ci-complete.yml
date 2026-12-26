@@ -434,4 +434,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run trunk-health.yml --ref trunk -f run="$GITHUB_RUN_ID"
+        # Failing here would turn a green trunk red.
+        run: |
+          report() { gh workflow run trunk-health.yml --ref trunk -f run="$GITHUB_RUN_ID"; }
+          report || { sleep 30; report; } || echo "::warning::could not report trunk's result"

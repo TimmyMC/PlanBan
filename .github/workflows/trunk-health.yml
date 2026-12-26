@@ -39,11 +39,13 @@ jobs:
           set -euo pipefail
           until status=$(gh run view "$RUN_ID" --json status --jq .status) || exit 1
             [ "$status" = completed ]; do sleep 5; done
+          # Merges in between can make this an old result, and only the newest one counts.
           # A fork's branch can also be called trunk.
-          gh run view "$RUN_ID" --json attempt,conclusion,event,headBranch,headSha,url,workflowName --jq '
-            if .workflowName == "CI complete" and .headBranch == "trunk" and .event != "pull_request"
-            then "attempt=\(.attempt)", "conclusion=\(.conclusion)", "url=\(.url)", "sha=\(.headSha)"
-            else error("not a CI run on trunk") end' >> "$GITHUB_OUTPUT"
+          newest=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 --json databaseId,event \
+            --jq '[.[] | select(.event != "pull_request")][0].databaseId')
+          if [ "$RUN_ID" != "$newest" ]; then echo "Run $newest is newer."; exit 0; fi
+          gh run view "$RUN_ID" --json attempt,conclusion,headSha,url \
+            --jq '"attempt=\(.attempt)", "conclusion=\(.conclusion)", "url=\(.url)", "sha=\(.headSha)"' >> "$GITHUB_OUTPUT"
 
       - name: Find the open report
         id: open
@@ -61,10 +63,10 @@ jobs:
         run: |
           gh issue create --title "$TITLE" --assignee "$OWNER" --body "CI failed on trunk at $SHA: $RUN_URL
 
-          Auto-merge waits until trunk is green. A PR that already contains the current trunk can still merge, so branch the fix from trunk. If the failure is a fluke, re-run the failed jobs."
+          Auto-merge waits until trunk is green. A PR that already contains the current trunk can still merge, so branch the fix from trunk. The failed jobs are re-run once by themselves. If they fail again, Claude tries to propose a fix."
 
       - name: Retry once, then ask for a fix
-        if: steps.ci.outputs.conclusion == 'failure'
+        if: ${{ !cancelled() && steps.ci.outputs.conclusion == 'failure' }} # even without a report
         env:
           ATTEMPT: ${{ steps.ci.outputs.attempt }}
         run: |

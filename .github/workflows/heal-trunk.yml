@@ -46,9 +46,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh run view "$RUN_ID" --json event,headBranch,workflowName --jq '
+          gh run view "$RUN_ID" --json conclusion,event,headBranch,workflowName --jq '
             if .workflowName == "CI complete" and .headBranch == "trunk" and .event != "pull_request"
-            then "CI on trunk" else error("not a CI run on trunk") end'
+              and .conclusion == "failure"
+            then "CI failed on trunk" else error("not a failed CI run on trunk") end'
           open=$(gh pr list --state open --base trunk --limit 100 --json number,headRefName,isCrossRepository \
             --jq '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("claude/heal-trunk-")))][0].number // empty')
           if [ -n "$open" ]; then echo "PR #$open already proposes a fix."; exit 0; fi
