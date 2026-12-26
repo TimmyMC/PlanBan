@@ -5,14 +5,12 @@ description: Capture a reusable, repo-specific learning as a new or updated skil
 
 # Self-improve: turn a hard-won learning into a skill
 
-When the operator runs the optional upstream `retro`, review its findings.
-Bring reusable findings here. Check for an existing upstream skill first and
-keep only Clabby-specific guidance locally. Propose mechanical checks separately
-for owner review. Never edit CI or permissions as a side effect of a retro.
+During a [workflow retro](../../../docs/agent-pipeline.md#retro), keep findings
+on #274. The operator decides in a grilling session. A retro never edits code,
+instructions, skills, CI or permissions.
 
-The point of this loop is that the *next* agent (or you, next session) starts where the
-last one finished. When you've just spent effort figuring something out that isn't
-obvious from the code or `AGENTS.md`, record it as a skill.
+Outside a retro, check existing upstream skills first and keep only
+Clabby-specific guidance locally.
 
 ## When to capture (and when not to)
 
