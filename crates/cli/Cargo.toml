@@ -22,7 +22,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio-cron-scheduler = "0.15.1"
 serde_json = { workspace = true }
 chrono = { workspace = true }
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 serde = { workspace = true }
 fontdue = "0.9"
 png = "0.18.1"

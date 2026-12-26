@@ -257,6 +257,7 @@ where
 
         let mut screen = phone::Drawn::default();
         let mut drawn = terminal.draw(|frame| screen = board.draw(frame))?;
+        board.drawn(&screen);
         let link = board.issue_link(&screen.hits);
         let area = link.map(|(area, _)| area);
         if linked.is_some() && linked != area {
@@ -965,14 +966,17 @@ impl Board {
     }
 
     fn scroll_details(&mut self, code: KeyCode, scroll: u16) {
-        let last = self
-            .selected_row()
-            .map_or(0, |r| self.details_lines(r).len());
         self.details = Some(match code {
             KeyCode::Up => scroll.saturating_sub(1),
-            KeyCode::Down if usize::from(scroll) + 1 < last => scroll + 1,
+            // Drawing stops it at the end, which depends on the size of the screen.
+            KeyCode::Down => scroll.saturating_add(1),
             _ => scroll,
         });
+    }
+
+    /// Keep what only drawing can tell.
+    fn drawn(&mut self, drawn: &phone::Drawn) {
+        self.details = drawn.scroll.or(self.details);
     }
 
     fn move_selection(&mut self, code: KeyCode) {
@@ -1039,16 +1043,23 @@ impl Board {
             );
         }
         frame.render_widget(Text::from_iter(help), footer);
-        match showing {
-            Some((scroll, row)) => {
-                let details = Paragraph::new(self.details_lines(row))
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0));
-                frame.render_widget(details, body);
-            }
-            None => self.draw_columns(frame, body),
+        let scroll = showing.map(|(scroll, row)| {
+            let details = Paragraph::new(self.details_lines(row)).wrap(Wrap { trim: false });
+            let below = details
+                .line_count(body.width)
+                .saturating_sub(body.height.into());
+            let scroll = scroll.min(u16::try_from(below).unwrap_or(u16::MAX));
+            frame.render_widget(details.scroll((scroll, 0)), body);
+            scroll
+        });
+        if scroll.is_none() {
+            self.draw_columns(frame, body);
         }
-        phone::Drawn { hits, chips: None }
+        phone::Drawn {
+            hits,
+            scroll,
+            ..Default::default()
+        }
     }
 
     fn sync_state(&self) -> String {
@@ -1426,6 +1437,55 @@ mod tests {
         assert!(s.contains("cached, never synced"), "{s}");
         b.syncing = true;
         assert!(screen(&b, 60, 8).contains("Syncing"));
+    }
+
+    /// Draw as the event loop does, and return the lines between the header and the help.
+    fn details(b: &mut Board, (width, height): (u16, u16)) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut drawn = phone::Drawn::default();
+        terminal.draw(|f| drawn = b.draw(f)).unwrap();
+        b.drawn(&drawn);
+        let screen = terminal.backend().to_string();
+        let lines = screen.lines().map(|l| l.trim_matches('"').trim_end());
+        let lines: Vec<_> = lines.map(str::to_owned).collect();
+        let help = lines.iter().position(|l| l.starts_with("Esc back"));
+        lines[2..help.unwrap()].to_vec()
+    }
+
+    #[test]
+    fn details_that_fit_do_not_scroll() {
+        let mut b = board();
+        press(&mut b, KeyCode::Enter);
+        let before = details(&mut b, (160, 45));
+        for code in [KeyCode::Down, KeyCode::Down, KeyCode::Up] {
+            press(&mut b, code);
+            assert_eq!(details(&mut b, (160, 45)), before);
+        }
+    }
+
+    #[test]
+    fn details_scroll_until_their_last_line_is_in_view() {
+        let mut b = board();
+        let mut long = row("A-1", "To do");
+        long.issue.summary = format!("{}end of summary", "wrapped words ".repeat(20));
+        b.set_rows(vec![long]);
+        press(&mut b, KeyCode::Enter);
+        let small = (60, 12);
+        for _ in 0..30 {
+            press(&mut b, KeyCode::Down);
+            details(&mut b, small);
+        }
+        let end = details(&mut b, small);
+        assert!(end.last().unwrap().starts_with("Agent:"), "{end:#?}");
+        assert!(end.iter().all(|l| !l.is_empty()), "{end:#?}");
+
+        // One press up moves at once, however often Down was pressed.
+        press(&mut b, KeyCode::Up);
+        let up = details(&mut b, small);
+        assert_eq!(up[1..], end[..end.len() - 1]);
+
+        // A larger pane shows all of it again.
+        assert_eq!(details(&mut b, (160, 45))[0], "A-1");
     }
 
     #[test]

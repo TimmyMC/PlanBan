@@ -47,6 +47,8 @@ pub(super) struct Drawn {
     pub(super) hits: Hits,
     /// The labels, where the terminal can show pictures.
     pub(super) chips: Option<Picture>,
+    /// How far the details are scrolled, if they are open.
+    pub(super) scroll: Option<u16>,
 }
 
 type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
@@ -341,7 +343,10 @@ impl Board {
 
         hits.extend(self.draw_groups(frame, list));
         let Some(row) = self.selected_row() else {
-            return Drawn { hits, chips: None };
+            return Drawn {
+                hits,
+                ..Default::default()
+            };
         };
         let title = format!("─ {} {} ", row.issue.key, row.issue.local_status);
         let rule = "─".repeat(width.saturating_sub(title.chars().count()));
@@ -408,6 +413,7 @@ impl Board {
         Drawn {
             hits,
             chips: picture,
+            scroll: None,
         }
     }
 
