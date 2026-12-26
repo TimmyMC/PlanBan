@@ -164,7 +164,7 @@ where
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
     // Ends with what to tell the operator, if anything.
-    let mut focusing: Option<Task<Result<Option<&str>>>> = None;
+    let mut focusing: Option<Task<Result<Option<String>>>> = None;
     let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -345,9 +345,18 @@ where
                                 let device = rex::device().await;
                                 let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
                                 if !was_open {
-                                    // The operator chose no existing pane, so their device stays
-                                    // put. A phone does not follow the focus by itself.
-                                    return Ok(narrow.then_some("opened; swipe to its pane"));
+                                    if !narrow {
+                                        return Ok(None);
+                                    }
+                                    // A phone does not follow the focus by itself. The operator
+                                    // chose this for a new idea only, see AGENTS.md.
+                                    if key.is_some() {
+                                        return Ok(Some("opened; swipe to its pane".to_owned()));
+                                    }
+                                    let shown = async { rex::show(&pane, &device?).await }.await;
+                                    log::outcome("showing a new pane", None, None, &shown);
+                                    let hidden = |e| format!("opened, but not shown: {e:#}");
+                                    return Ok(shown.err().map(hidden));
                                 }
                                 let shown = rex::show(&pane, &device?).await;
                                 shown.context("cannot go to the refining session")?;
@@ -380,7 +389,7 @@ where
             focused = finished(&mut focusing) => {
                 focusing = None;
                 board.notice = match focused {
-                    Ok(message) => message.map(str::to_owned),
+                    Ok(message) => message,
                     Err(e) => Some(format!("{e:#}")),
                 };
             }
@@ -1852,6 +1861,12 @@ mod tests {
     }
 
     impl SharedScreen {
+        async fn gone(&self, text: &str) {
+            while self.0.lock().unwrap().to_string().contains(text) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
         async fn shows(&self, seconds: u64, wanted: &[&str]) {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
             loop {
@@ -2240,25 +2255,69 @@ launch = { one = ["one"] }
             let message = "no agents are configured";
             screen.shows(5, &[message]).await;
             sent.push(select("client:phone", "window:3"));
-            while screen.0.lock().unwrap().to_string().contains(message) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone(message).await;
             assert_eq!(calls("-C"), sent);
 
-            // Opening a new session is no jump to an existing pane.
+            // On a wide screen, opening a new session only moves the focus.
             rex(json!({"blocks": [agent]}));
             send('f');
             while calls("focus").last().unwrap() != "focus -s session:1 block:101" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            while screen.0.lock().unwrap().to_string().contains("opening") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone("opening").await;
             // Nor is a new idea, which gets its own pane beside that one.
             send('n');
             while calls("focus").last().unwrap() != "focus -s session:1 block:102" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            assert_eq!(calls("-C"), sent);
+            screen.gone("opening").await;
+
+            // Pressed again, it returns to the pane that still waits for its idea.
+            send('n');
+            sent.push(select("client:phone", "window:1"));
+            while calls("-C") != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(calls("run").len(), 2, "no other pane opens");
+            screen.gone("opening").await;
+
+            // A phone goes to a new pane by itself. One that got its idea is left alone.
+            screen.0.lock().unwrap().resize(57, 30);
+            tx.send(Event::Resize(57, 30)).unwrap();
+            screen.shows(5, &["+ Idea"]).await;
+            let used = |state: &str| {
+                json!({"block_id": "block:9", "window_id": "window:4",
+                    "label": "Refine a new idea", "records": [{"state": state}]})
+            };
+            rex(json!({"blocks": [agent, used("working")]}));
+            send('n');
+            sent.push(select("client:phone", "window:1"));
+            while calls("-C") != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(calls("run").len(), 3);
+            screen.gone("opening").await;
+
+            // One that waits is found beside it, and shown instead of opening another.
+            let mut waiting = used("idle");
+            waiting["block_id"] = json!("block:10");
+            waiting["window_id"] = json!("window:5");
+            rex(json!({"blocks": [agent, used("working"), waiting]}));
+            send('n');
+            sent.push(select("client:phone", "window:5"));
+            while calls("-C") != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(calls("run").len(), 3);
+            screen.gone("opening").await;
+
+            // If a new pane can't be shown, it says that it is open.
+            let refuse = "Error: Turn on Remote Control in its Settings.";
+            rex(json!({"blocks": [agent, used("done")], "refuse": refuse}));
+            send('n');
+            sent.push(select("client:phone", "window:1"));
+            screen.shows(10, &["opened, but not shown:"]).await;
             assert_eq!(calls("-C"), sent);
             send('q');
         };
@@ -2268,7 +2327,7 @@ launch = { one = ["one"] }
             .await
             .expect("every outcome should be reached")
             .unwrap();
-        assert_eq!(calls("-C").len(), 5);
+        assert_eq!(calls("-C").len(), 9);
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.
