@@ -102,7 +102,7 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             Ok(())
         }
         Command::Refine { key } => {
-            let (pane, _) = workspace::refine(config, db, &key).await?;
+            let (pane, _) = workspace::refine(config, db, Some(&key)).await?;
             rex::focus(&pane).await
         }
         Command::Focus { key } => match key {

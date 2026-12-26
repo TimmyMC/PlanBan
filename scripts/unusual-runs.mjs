@@ -19,7 +19,7 @@ const PROMPT_MS = 120_000; // a tool that takes longer to start waited for permi
 // These jobs fail until the owner approves, or because another job failed.
 const APPROVAL_JOBS = ["Gate integrity", "CI complete"];
 const FAILED = ["FAILURE", "TIMED_OUT"];
-const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|[^/]+\.(lock|snap))$|(^|\/)(snapshots|gen)\/|\/tests\/cmd\//;
+const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|[^/]+\.(lock|snap))$|(^|\/)(snapshots|gen)\/|^docs\/cli\//;
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 const plural = (n, one) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;

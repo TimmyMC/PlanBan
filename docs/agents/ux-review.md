@@ -16,8 +16,8 @@ and don't ask the builder why. You may read what a user would: `--help` and the
 - Run `clabby` in a Rex session you created, never in your own shell: there, `clabby start` would
   open its pane beside the operator's. Always pass both full IDs to `rex`, and look at the screen
   before you send keys.
-- Never move the focus or act on the operator's device. Don't press `g`, `f`, `Go to`, `Refine` or
-  `Issue ↗`, and don't use `clabby focus`, `clabby refine`, `rex focus`, `rex -C` or `rex open`.
+- Never move the focus or act on the operator's device. Don't press `g`, `f`, `n`, `Go to`,
+  `Refine`, `+ Idea` or `Issue ↗`, and don't use `clabby focus`, `clabby refine`, `rex focus`, `rex -C` or `rex open`.
   Capture an agent's pane to see it, and report these as not tried.
 - Close only the session you created.
 

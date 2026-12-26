@@ -11,7 +11,7 @@ whether or not anyone does.
 
 | Layer | Proves | Lives in | Tooling |
 | --- | --- | --- | --- |
-| **CLI use-case docs** | a command's real input → output, *as a usage example* | `crates/cli/tests/cmd/*.md` | `trycmd` (snapshot) |
+| **CLI use-case docs** | a command's real input → output, *as a usage example* | `docs/cli/*.md` | `trycmd` (snapshot) |
 | **Terminal board layout** | which text is where, per screen size | `crates/cli/src/board/phone/snapshots/*.txt` | `snapbox` on Ratatui's `TestBackend` |
 | **Terminal board looks** | what text can't show: colors, gaps, light and dark; keep these few | `crates/cli/src/board/phone/snapshots/*.png` | a small renderer that imitates Rex on an iPhone |
 | **CLI behavior tests** | flags, edge cases, failure exit codes, filesystem effects | `crates/cli/tests/cli_blackbox.rs` | `assert_cmd` / `assert_fs` |
@@ -43,7 +43,8 @@ check, no ruleset dependency. Each turns a value into deterministic teeth.
   command tree (the single source of truth, exposed via `clabby::use_case_keys()`) and **fails
   the build** if any leaf command or flag is missing a row in
   [`docs/use-cases.md`](./use-cases.md), or if a row names a `cli_blackbox::<fn>` test that no
-  longer exists. A command can't ship undocumented *or* untested.
+  longer exists. It also fails if any command or group lacks its `--help` transcript in the
+  [command reference](./cli/reference.md). A command can't ship undocumented *or* untested.
 - **UI api-method + flow coverage** — `ui/src/use-case-coverage.test.ts` parses the `Api`
   interface in `ui/src/api/index.ts` by brace-matching (not a fragile regex — a `}` inside a
   return type would otherwise truncate the parse and silently pass), and **fails** if any method
@@ -53,7 +54,7 @@ check, no ruleset dependency. Each turns a value into deterministic teeth.
   fails the moment `clabby-core` gains a UI/desktop, network-client, or vendor-SDK dependency or
   `use` import (Constitution §7/§11). The engine shells out through rendered command templates;
   it never links a vendor.
-- **Doc drift** — `trycmd` runs the `crates/cli/tests/cmd/*.md` transcripts as snapshot tests,
+- **Doc drift** — `trycmd` runs the `docs/cli/*.md` transcripts as snapshot tests,
   so the living docs fail the build when command output drifts. Regenerate intentionally with
   `TRYCMD=overwrite cargo test -p clabby --test cli_docs`.
 - **Board drift** — the snapshots of the terminal board fail when its layout or looks change. After

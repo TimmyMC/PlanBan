@@ -111,6 +111,11 @@ While the pane is open, the board shows `refining` with the agent's state, and m
 the agent waits for your answer. `f` and `g` both return to it. Closing the pane ends it, and
 nothing you did not approve is saved.
 
+For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
+`/refine-issue New idea:` typed. Describe the idea behind it and press Enter. Approve the final text
+to save it as a new issue. Each press opens another conversation, so swipe to one that is already
+open.
+
 ### Automatic starts
 
 A board open in Rex starts the most urgent issue that an admin gave a 🚀, with the agent shown in
@@ -145,6 +150,7 @@ looks [as often as you need it](#how-often-it-refreshes), and only reads from Gi
 | `#231 closed without merging` | | yes |
 | `#231 changes requested` | A reviewer wants changes | yes |
 | `#231 has conflicts` | It conflicts with trunk | yes |
+| `#231 needs your approval` | Only `Gate integrity` failed, and the owner clears it by approving. After that, the board shows `checks running` while GitHub gets to the rerun, or the failure if none starts within 10 minutes | yes |
 | `#231 failed: Lint & test` | These checks failed | yes |
 | `#231 checks running` | | |
 | `#231 waiting for review` | GitHub does not count the current commit as approved, even if a review job passed | |

@@ -8,6 +8,12 @@ import { graphql } from "./graphql.mjs";
 
 // GitHub's own colors for each state of a pull request.
 const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
+// The owner clears this check by approving the pull request.
+const GATE = "Gate integrity";
+// This check only repeats the result of the others.
+const SUMMARY = "CI complete";
+// How long GitHub may take to rerun the gate before that needs a look.
+const RERUN_WAIT = 10 * 60_000;
 const PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 
 const args = process.argv.slice(2);
@@ -26,10 +32,13 @@ const pulls = ({ alias, branch }) => `
     nodes {
       number state isCrossRepository mergeable reviewDecision headRefOid
       baseRef { compare(headRef: ${JSON.stringify(branch)}) { behindBy } }
+      reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+        nodes { authorAssociation state submittedAt commit { oid } }
+      }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
-          ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
+          ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
           ... on StatusContext { context state createdAt }
         }
       } } } } }
@@ -65,8 +74,18 @@ function latestChecks(pull) {
   return [...latest.values()].map((check) => {
     const done = check.context ? !["PENDING", "EXPECTED"].includes(check.state) : check.status === "COMPLETED";
     const passed = PASSED.includes(check.context ? check.state : check.conclusion);
-    return { name: check.name ?? check.context, running: !done, failed: done && !passed };
+    const { startedAt, completedAt } = check;
+    return { name: check.name ?? check.context, running: !done, failed: done && !passed, startedAt, completedAt };
   });
+}
+
+// When the owner approved the current commit, or nothing if that is not their latest decision.
+function ownerApproval(pull) {
+  const decisions = (pull.reviews?.nodes ?? []).filter(
+    (review) => review.authorAssociation === "OWNER" && review.commit?.oid === pull.headRefOid,
+  );
+  const last = decisions.at(-1);
+  return last?.state === "APPROVED" ? last.submittedAt : undefined;
 }
 
 function progress(pull, branch) {
@@ -79,9 +98,21 @@ function progress(pull, branch) {
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
   if (pull.mergeable === "CONFLICTING") return ["has conflicts", true];
   const checks = latestChecks(pull);
-  const failed = checks.filter((check) => check.failed).map((check) => check.name);
-  if (failed.length) return [`failed: ${failed.join(", ")}`, true];
-  if (checks.some((check) => check.running)) return ["checks running", false];
+  const failed = checks.filter((check) => check.failed);
+  const running = checks.some((check) => check.running);
+  const real = failed.filter((check) => check.name !== SUMMARY);
+  if (real.length === 1 && real[0].name === GATE) {
+    const approved = Date.parse(ownerApproval(pull));
+    if (!approved) return ["needs your approval", true];
+    // GitHub reruns the gate by itself, but only once the other checks are done.
+    const since = Math.max(approved, ...checks.map((check) => Date.parse(check.completedAt) || 0));
+    const expected = running || Date.now() - since < RERUN_WAIT;
+    if (approved > Date.parse(real[0].startedAt) && expected) return ["checks running", false];
+  }
+  // While the gate reruns, the summary still has its old result.
+  const rerunning = !real.length && checks.some((check) => check.name === GATE && check.running);
+  if (failed.length && !rerunning) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true];
+  if (running) return ["checks running", false];
   // GitHub's own decision: a review job can pass without giving a verdict.
   if (pull.reviewDecision !== "APPROVED") return ["waiting for review", false];
   const behind = pull.baseRef?.compare?.behindBy;

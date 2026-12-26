@@ -393,6 +393,81 @@ fn one_review_reports_on_every_session_and_only_unreadable_ones_fail() {
 }
 
 #[test]
+fn a_gate_change_needs_the_operator_only_until_they_approve() {
+    let gate = |conclusion, day| check("Gate integrity", conclusion, day);
+    let ci = |conclusion, day| check("CI complete", conclusion, day);
+    let lint = |conclusion| check("Lint & test", conclusion, 2);
+    let by = |association: &str, state: &str, commit: &str, day: u32| {
+        json!({"authorAssociation": association, "state": state, "commit": {"oid": commit},
+            "submittedAt": format!("2026-01-{day:02}T00:00:00Z")})
+    };
+    let approved = || by("OWNER", "APPROVED", "head", 3);
+    let just_approved = || {
+        let mut review = approved();
+        review["submittedAt"] = json!(chrono::Utc::now().to_rfc3339());
+        review
+    };
+    let needed = ("needs your approval", true);
+    let running = ("checks running", false);
+    let blocked = json!([gate("FAILURE", 2), ci("FAILURE", 2)]);
+    for (checks, reviews, (text, attention)) in [
+        (blocked.clone(), json!([]), needed),
+        (json!([gate("FAILURE", 2), lint("")]), json!([]), needed),
+        // GitHub reruns the gate only after the other checks finish.
+        (
+            json!([gate("FAILURE", 2), lint("")]),
+            json!([approved()]),
+            running,
+        ),
+        (blocked.clone(), json!([just_approved()]), running),
+        // The rerun never came.
+        (
+            blocked.clone(),
+            json!([approved()]),
+            ("failed: Gate integrity, CI complete", true),
+        ),
+        (
+            json!([gate("", 4), ci("FAILURE", 2)]),
+            json!([approved()]),
+            running,
+        ),
+        // These don't count as the owner's approval of this commit.
+        (
+            blocked.clone(),
+            json!([by("NONE", "APPROVED", "head", 3)]),
+            needed,
+        ),
+        (
+            blocked.clone(),
+            json!([by("OWNER", "APPROVED", "old", 3)]),
+            needed,
+        ),
+        (
+            blocked,
+            json!([approved(), by("OWNER", "DISMISSED", "head", 4)]),
+            needed,
+        ),
+        // Approving again would not help.
+        (
+            json!([gate("FAILURE", 4)]),
+            json!([approved()]),
+            ("failed: Gate integrity", true),
+        ),
+        (
+            json!([gate("FAILURE", 2), lint("FAILURE"), ci("FAILURE", 2)]),
+            json!([approved()]),
+            ("failed: Gate integrity, Lint & test, CI complete", true),
+        ),
+    ] {
+        let fields = json!({"headRefOid": "head", "checks": checks, "reviews": {"nodes": reviews}});
+        let printed = review(json!([pull(1, fields.clone())]), 0);
+        let expected =
+            json!({"text": format!("#1 {text}"), "attention": attention, "color": "3fb950"});
+        assert_eq!(printed, expected, "{fields}");
+    }
+}
+
+#[test]
 fn claiming_refuses_every_change_except_ready_to_in_progress() {
     // Refused from the arguments alone, before any GitHub call.
     for args in [
