@@ -40,10 +40,12 @@ if (args[0] === "-C") {
 } else if (args[0] === "block" && args[1] === "ls") {
   const { owner = "client:phone" } = state;
   print({ blocks: [{ block_id: "block:board", window_id: "window:1", owner }, ...state.blocks] });
-} else if (args[0] === "block" && args[1] === "call" && args.includes("program_status")) {
+} else if (args[0] === "block" && args[1] === "call") {
   const block = state.blocks.find((b) => b.block_id === option("-b"));
   if (!block) stop(3, "not found");
-  print({ records: block.records ?? [] });
+  if (args.includes("program_status")) print({ records: block.records ?? [] });
+  else if (args.at(-1) === "size") print({ cell_width_px: 20, cell_height_px: 36 });
+  else stop(2, `unexpected: ${args.join(" ")}`);
 } else if (args[0] === "block" && args[1] === "close") {
   const open = state.blocks.filter((b) => b.block_id !== args.at(-1));
   if (open.length === state.blocks.length) stop(3, "not found");

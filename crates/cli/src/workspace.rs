@@ -11,7 +11,7 @@ use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Cleanup, Prepared, Review};
 
-use crate::log;
+use crate::log::{self, Expected};
 use crate::rex::{self, Activity, Pane};
 
 /// Labels the pane of a refining session, before the issue key. The open pane is the only
@@ -253,8 +253,9 @@ pub fn unknown_review() -> Review {
 
 pub async fn agent_pane(db: &Db, key: &str) -> Result<Pane> {
     let run = db.open_run(key).await?;
-    let run = run.with_context(|| format!("{key} has not been started"))?;
-    pane(&run)?.with_context(|| format!("{key} has no agent pane yet"))
+    let run = run.with_context(|| Expected(format!("{key} has not been started")))?;
+    let launched = pane(&run)?.filter(|pane| pane.block.is_some());
+    launched.with_context(|| Expected(format!("{key} has no agent pane yet")))
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
