@@ -55,6 +55,13 @@ and the owner approves protected changes.
    when possible. If fixes pile up or the change outgrows the plan, revisit the
    problem before patching further. Discard your own attempt if that helps.
 
+   If the branch changes Rust files under `crates/core/src`, [test the changed
+   lines with cargo mutants](testing.md#test-changed-engine-lines) before review.
+   Allow ten minutes. Fix real bugs and strengthen tests for survivors. In the PR,
+   report caught, missed and explained counts, justify each harmless survivor
+   and flag incomplete runs with the untested count. If the tool is missing,
+   say so and continue.
+
    For performance work, measure before and after under identical conditions.
    Repeat enough to distinguish a gain from noise. Drop the change unless the
    measured gain justifies the extra complexity.
