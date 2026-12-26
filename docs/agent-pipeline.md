@@ -126,6 +126,11 @@ and the owner approves protected changes.
    integration of all work (including squash merges). Preserve any uncertain
    workspace and report why. Never force removal.
 
+   After the merge, Clabby closes the pane of an agent it started as soon as its turn ends, and
+   removes the worktree. Finish steps 6 and 7 before you end that turn. If you need an
+   answer, you must ask with your question tool, which keeps the pane open. A question in plain
+   text is closed unseen. Without such a tool, put the question in a comment on the issue.
+
 Interrupt only for a decision, missing access, required human review,
 exhausted retries or unsafe cleanup. Give the direct link and smallest action.
 On resumption, re-read GitHub and local state before repeating an operation.

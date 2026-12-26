@@ -50,7 +50,8 @@ pub enum Command {
     /// Focus an issue's agent in Rex, or the board when no issue is given.
     Focus { key: Option<String> },
     /// Remove an issue's workspace if nothing would be lost. Without an issue,
-    /// releases every workspace whose work has been delivered.
+    /// releases every workspace whose work has been delivered, and closes the panes of
+    /// their finished agents.
     Release { key: Option<String> },
     /// Issue operations.
     #[command(subcommand)]
