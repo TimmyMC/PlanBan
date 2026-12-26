@@ -1471,12 +1471,11 @@ mod tests {
         b.set_rows(vec![long]);
         press(&mut b, KeyCode::Enter);
         let small = (60, 12);
-        let mut seen = vec![details(&mut b, small)];
         for _ in 0..30 {
             press(&mut b, KeyCode::Down);
-            seen.push(details(&mut b, small));
+            details(&mut b, small);
         }
-        let end = seen.last().unwrap().clone();
+        let end = details(&mut b, small);
         assert!(end.last().unwrap().starts_with("Agent:"), "{end:#?}");
         assert!(end.iter().all(|l| !l.is_empty()), "{end:#?}");
 
