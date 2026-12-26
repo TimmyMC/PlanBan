@@ -1303,6 +1303,32 @@ launch = ["agent-one", "/refine {{ key }}"]
     }
 
     #[test]
+    fn a_hidden_file_with_windows_line_endings_is_not_a_change() {
+        let p = Project::new();
+        p.write("repo/dos.txt", "one\r\ntwo\r\n");
+        p.git("repo", &["config", "core.autocrlf", "false"]);
+        p.commit("repo", "dos");
+        p.git("repo", &["push", "-q"]);
+        p.git("repo", &["config", "core.autocrlf", "true"]);
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        let hide = ["update-index", "--skip-worktree", "dos.txt"];
+        p.git("wt/PROJ-1", &hide);
+        p.run(&["release", "PROJ-1"]).success();
+    }
+
+    #[test]
+    fn checking_for_hidden_changes_keeps_the_marks() {
+        let p = finished();
+        p.write("wt/PROJ-1/new.txt", "keeps the workspace");
+        let hide = ["update-index", "--skip-worktree", "clabby.toml"];
+        p.git("wt/PROJ-1", &hide);
+        p.refuse("1 file(s) would be lost, including new.txt");
+        let marks = p.git("wt/PROJ-1", &["ls-files", "-v"]);
+        assert!(marks.contains("S clabby.toml"), "{marks}");
+    }
+
+    #[test]
     fn a_missing_file_that_git_was_told_to_hide_loses_nothing() {
         let p = finished();
         let flag = ["update-index", "--skip-worktree", "clabby.toml"];
@@ -1422,6 +1448,19 @@ launch = ["agent-one", "/refine {{ key }}"]
             p.git("repo", &["log", "-1", "--pretty=%s", "work/PROJ-1"]),
             "work"
         );
+    }
+
+    #[test]
+    fn releasing_a_start_without_a_workspace_leaves_a_folder_in_its_place_alone() {
+        let p = Project::new();
+        p.edit_config("git fetch origin main", "git fetch origin missing");
+        p.run(&["start", "PROJ-1"]).failure();
+        // The operator's own worktree, clean and on the remote.
+        let own = p.path("wt/PROJ-1");
+        let own = own.to_str().unwrap();
+        p.git("repo", &["worktree", "add", "-q", "-b", "own", own]);
+        p.run(&["release", "PROJ-1"]).success();
+        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "own");
     }
 
     #[test]

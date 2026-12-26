@@ -497,8 +497,7 @@ pub async fn release(
     run: &mut Run,
     known: &HashSet<String>,
 ) -> Result<()> {
-    // An unconfirmed claim never got as far as creating a workspace.
-    if run.state != RunState::Claiming {
+    if has_workspace(config, run).await? {
         remove_workspace(config, run, known).await?;
         db.delete_worktree(&run.worktree_path).await?;
     }
@@ -512,6 +511,19 @@ pub async fn release(
         Some(&run.worktree_path),
     )
     .await
+}
+
+/// Whether the run got as far as creating its workspace. If not, a folder in that place is
+/// someone else's.
+async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
+    let path = Path::new(&run.worktree_path);
+    match run.state {
+        RunState::Claiming => Ok(false),
+        RunState::Claimed if path.exists() => {
+            is_our_worktree(&config.repo_dir(), path, Some(&run.branch)).await
+        }
+        _ => Ok(true),
+    }
 }
 
 /// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
