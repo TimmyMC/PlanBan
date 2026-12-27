@@ -13,13 +13,15 @@ WORKFLOW = ".github/workflows/ci.yml"
 TEST = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n"
 BASE = {
     "src/lib.rs": TEST,
-    "crates/core/tests/e2e.rs": TEST,
+    # Without assertions, so that deleting them breaks one rule only.
+    "crates/core/tests/e2e.rs": "// tests\n",
+    "ui/src/empty.test.tsx": "// tests\n",
+    "ui/tests/board.spec.ts": "// tests\n",
     "crates/core/tests/architecture.rs": TEST,
     "crates/cli/tests/cli_docs.rs": TEST,
     "crates/cli/tests/use_case_coverage.rs": TEST,
     "ui/src/use-case-coverage.test.ts": 'it("covers", () => {});\n',
     "ui/src/board.test.tsx": 'it("shows", () => {\n  expect(1).toBe(1);\n});\n',
-    "ui/tests/board.spec.ts": 'test("opens", () => {});\n',
     "ui/vite.config.ts": "export default { thresholds: { lines: 90 } };\n",
     "docs/cli/status.md": "$ clabby status\n",
     "docs/use-cases.md": "| Status | `cli_blackbox::status` |\n| Move | `flow/move` |\n",
@@ -48,7 +50,7 @@ class GateGuard(unittest.TestCase):
     @classmethod
     def git(cls, *args):
         settings = ("user.name=t", "user.email=t@example.com", "commit.gpgsign=false", "core.autocrlf=false",
-                    "core.hooksPath=none", "gc.auto=0")
+                    "core.hooksPath=none")
         subprocess.run(["git", *(part for s in settings for part in ("-c", s)), *args], cwd=cls.repo, check=True)
 
     @classmethod
@@ -59,7 +61,7 @@ class GateGuard(unittest.TestCase):
                 file.unlink()
             else:
                 file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text(text, encoding="utf-8", newline="\n")
+                file.write_text(text, encoding="utf-8", errors="surrogateescape", newline="\n")
         cls.git("add", "-A")
         cls.git("commit", "-q", "-m", "change")
 
@@ -69,7 +71,7 @@ class GateGuard(unittest.TestCase):
         self.commit(files)
         self.flagged.unlink(missing_ok=True)
         # CI sets these for the PR that runs this test.
-        clean = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTOR", "GATE_CHANGE_APPROVED")}
+        clean = {**os.environ, "GITHUB_ACTOR": "", "GATE_CHANGE_APPROVED": ""}
         run = subprocess.run([BASH, (ROOT / "scripts/gate-guard.sh").as_posix(), "trunk"], cwd=self.repo,
                              env={**clean, "GATE_GUARD_FILES_OUT": self.flagged.as_posix(), **env},
                              capture_output=True, text=True, encoding="utf-8")
@@ -91,13 +93,8 @@ class GateGuard(unittest.TestCase):
         return BASE[path].replace(old, new, 1)
 
     def test_a_deleted_test_file(self):
-        self.catches("deleted test file", "docs/cli/status.md", None)
-        # Their assertions go too, which is another finding.
-        for path in ("ui/src/board.test.tsx", "ui/tests/board.spec.ts", "crates/core/tests/e2e.rs"):
-            with self.subTest(path=path):
-                code, findings, flagged = self.guard({path: None})
-                self.assertEqual((code, flagged), (1, [path]))
-                self.assertIn(f"deleted test file: {path}", findings)
+        for path in ("docs/cli/status.md", "ui/src/empty.test.tsx", "ui/tests/board.spec.ts", "crates/core/tests/e2e.rs"):
+            self.catches("deleted test file", path, None)
 
     def test_fewer_tests_or_assertions(self):
         self.catches("net removal", "src/lib.rs", self.edit("src/lib.rs", "    assert_eq!(1 + 1, 2);\n", ""))
@@ -109,7 +106,8 @@ class GateGuard(unittest.TestCase):
         for ignore in ("#[ignore]", '#[ignore = "flaky"]', '#[ignore="flaky"]', "#[ ignore ]", "#[test] #[ignore]",
                        "#[ignore] // flaky", "#[cfg_attr(windows, ignore)]", '#[cfg_attr(windows, ignore = "flaky")]',
                        '#[cfg_attr(all(unix, feature = "x"), allow(dead_code), ignore)]',
-                       '#[cfg_attr(\n    windows,\n    ignore = "flaky"\n)]', "#[cfg_attr(\n    windows,\n    ignore\n)]"):
+                       '#[cfg_attr(\n    windows,\n    ignore = "flaky"\n)]', "#[cfg_attr(\n    windows,\n    ignore\n)]",
+                       '#[doc = "http://x"] #[ignore]', "#[/**/ignore]", "#[cfg_attr(windows, /* x */ ignore)]"):
             self.catches("skip/disable", "src/lib.rs", f"{ignore}\n{TEST}")
 
     def test_other_ways_to_skip_a_test(self):
@@ -126,6 +124,17 @@ class GateGuard(unittest.TestCase):
                      "coverageThreshold: {}"):
             self.catches("threshold", "coverage.txt", f"{line}\n")
 
+    def test_large_and_binary_changes_hide_nothing(self):
+        lower = self.edit("ui/vite.config.ts", "90", "80")
+        skip = "#[ignore]\n" + TEST
+        for path, text, other in (("ui/vite.config.ts", lower, {"zzz.txt": "a long line of text\n" * 20000}),
+                                  ("src/lib.rs", skip, {".gitattributes": "*.rs -diff\n"}),
+                                  ("src/lib.rs", "// \0\n" + skip, {}),
+                                  ("src/lib.rs", skip, {"a.txt": "\udcff ignore\n"})):
+            with self.subTest(path=path, other=list(other)):
+                code, findings, flagged = self.guard({path: text, **other})
+                self.assertEqual((code, len(findings), flagged), (1, 1, [path]), findings)
+
     def test_a_removed_strictness_flag(self):
         for flag in (" --check", " -- -D warnings", " --frozen-lockfile"):
             self.catches("strictness flag", "scripts/ci.sh", self.edit("scripts/ci.sh", flag, ""))
@@ -136,7 +145,6 @@ class GateGuard(unittest.TestCase):
                      ".github/test_gate_guard.py", ".cargo/mutants.toml", ".github/coverage-thresholds.json", WORKFLOW):
             self.catches("gate/CI machinery", path, BASE[path] + "\n")
         for path in (".cargo/mutants.toml", ".github/coverage-thresholds.json"):
-            self.catches("gate/CI machinery", path, None)
             with self.subTest(moved=path):
                 self.assertEqual(self.guard({path: None, "moved": BASE[path]})[2], [path])
 
@@ -158,9 +166,10 @@ class GateGuard(unittest.TestCase):
         self.passes({"src/lib.rs": TEST + TEST.replace("adds", "adds_again"), "crates/core/tests/new.rs": TEST})
         self.passes({"src/lib.rs": self.edit("src/lib.rs", "1 + 1, 2", "2 + 2, 4")})
         self.passes({"docs/use-cases.md": BASE["docs/use-cases.md"] + "| Sync | `cli_blackbox::sync` |\n"})
-        self.passes({"src/lib.rs": TEST + "// If it is missing, ignore\n// the error.\nfn ignore() { ignored(1) }\n",
+        self.passes({"src/lib.rs": TEST + "// If it is missing, ignore\n// the error.\nfn ignore() { ignored(1) }\n"
+                                          'const STEPS: &str = "hide, ignore, build";\n',
                      "README.md": "Never add `#[ignore]`.\n"})
-        for old, new in (("const SHORTEN_FOR", "/// A new comment.\nconst SHORTEN_FOR"),
+        for old, new in (("const SHORTEN_FOR", "/// Not LENGTH, WRITTEN.\nconst SHORTEN_FOR"),
                          ("fn random(", "fn new_step() {}\n\nfn random("),
                          ("release 1 killed after 5, release 1 failed", "release 1 killed after 6, release 1 failed")):
             self.passes({SESSIONS: self.edit(SESSIONS, old, new)})

@@ -131,10 +131,10 @@ command template or driver instead.
 (`scripts/gate-guard.sh`) fails the build when a PR *weakens* the test/gate surface:
 deleting a test file, net-removing tests/assertions, adding `#[ignore]`/`.skip`/`.only`/
 `continue-on-error`, lowering a coverage/strictness threshold, removing `-D warnings`/
-`--frozen-lockfile`, editing the gate machinery itself, changing how many fixed random
-sessions run or how long they are, or dropping a `docs/use-cases.md` row. The fix is to make the code pass, not to remove the check. A *deliberate* gate change
-is a human decision: an **owner approves the PR with a review** (Files changed → Approve),
-which re-runs CI and clears the guard. The signal is an identity-bound owner review, *not* a
+`--frozen-lockfile`, editing the gate machinery itself, or dropping a `docs/use-cases.md`
+row or a fixed random session. The fix is to make the code pass, not to remove the check.
+A *deliberate* gate change is a human decision: an **owner approves the PR with a review**
+(Files changed → Approve), which re-runs CI and clears the guard. The signal is an identity-bound owner review, *not* a
 label — so an agent can't clear its own gate change by self-applying a label (the
 `label-guard` workflow strips a `gate-change-approved` label added by anyone but an owner).
 CODEOWNERS marks the same paths for required review. Run it locally before pushing:

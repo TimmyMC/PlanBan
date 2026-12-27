@@ -22,6 +22,7 @@
 #
 # Run it locally before pushing:  scripts/gate-guard.sh origin/trunk
 set -uo pipefail
+export LC_ALL=C # otherwise grep stops at the first byte that is not UTF-8
 
 BASE="${1:-origin/trunk}"
 APPROVED="${GATE_CHANGE_APPROVED:-false}"
@@ -32,10 +33,12 @@ range="${base_commit}...HEAD"
 # the pattern literals in them (`.only(`, `fail-under-lines`, …) match themselves.
 # Rule 6 still flags edits to both by filename.
 scan=(':(exclude)scripts/gate-guard.sh' ':(exclude).github/test_gate_guard.py')
-scan_diff="$(git diff "$range" -- "${scan[@]}")"
+# The diff of these pathspecs, also of files that Git takes for binary.
+diff_of() { git diff --text "$range" -- "$@" | tr -d '\000'; }
+scan_diff="$(diff_of "${scan[@]}")"
 removed_lines="$(printf '%s\n' "$scan_diff" | grep -E '^-[^-]' || true)"   # without the '---' header
 added_lines="$(printf '%s\n' "$scan_diff"   | grep -E '^\+[^+]' || true)"  # without the '+++' header
-changed_files="$(git diff --no-renames --name-only "$range" || true)"      # a moved file counts under its old name too
+changed_files="$(git diff --no-renames --name-only "$range" || true)"      # with a moved file's old name
 deleted_files="$(git diff --diff-filter=D --name-only "$range" || true)"
 
 findings=()
@@ -45,10 +48,10 @@ flag() { [ -n "$1" ] && flagged_files+=("$1"); }
 cnt() { printf '%s\n' "$1" | grep -cE "$2" 2>/dev/null || true; }
 # Files whose diff in this range adds/removes a line matching a regex, optionally only
 # among the pathspecs after it — used to attribute the line-level findings below to
-# specific files so CI can deeplink to each one's diff. Best-effort (git -G's regex is simpler than grep's); a miss just
-# means that finding gets no link, never a wrong one.
+# specific files so CI can deeplink to each one's diff. Best-effort (git -G's regex is
+# simpler than grep's); a miss just means that finding gets no link, never a wrong one.
 flag_matching() { while IFS= read -r mf; do flag "$mf"; done < <(
-  git diff --name-only "$range" -G"$1" -- "${@:2}" "${scan[@]}" 2>/dev/null || true
+  git diff --text --name-only "$range" -G"$1" -- "${@:2}" "${scan[@]}" 2>/dev/null || true
 ); }
 
 # 1) Deleted test files — the bluntest way to make a failing test "pass".
@@ -69,14 +72,16 @@ if [ "$r" -gt "$a" ]; then add "net removal of tests/assertions (-$r added back 
 skips='\.skip\(|\bit\.skip|\btest\.skip|describe\.skip|xfail|\.only\(|continue-on-error:[[:space:]]*true|if:[[:space:]]*false'
 s=$(cnt "$added_lines" "$skips")
 if [ "$s" -gt 0 ]; then add "added $s test-skip/disable marker(s): .skip/.only/continue-on-error/if:false"; flag_matching "$skips"; fi
-# Rust's `ignore`, also with a reason or inside a `cfg_attr`, which can span lines. Not in a `//` comment.
-ignore='^(([^/]|/[^/])*[[,])?[[:space:]]*ignore[[:space:]]*([]=),/]|$)'
-s="$(git diff "$range" -- '*.rs' | grep -E '^\+[^+]' | cut -c2- | grep -cE "$ignore" || true)"
+# Rust's `ignore`, also with a reason or inside a `cfg_attr`, which can span lines.
+# Strings and comments are dropped first; the `/` finds a file where one came right before.
+ignore='(^|[[,/])[[:space:]]*ignore[[:space:]]*([]=),]|$)'
+s="$(diff_of '*.rs' | grep -E '^\+[^+]' | cut -c2- |
+  sed -E 's/"([^"\\]|\\.)*"//g; s@/\*([^*]|\*[^/])*\*/@@g; s@//.*@@' | grep -cE "$ignore" || true)"
 if [ "$s" -gt 0 ]; then add "added $s test-skip/disable marker(s): #[ignore]"; flag_matching "$ignore" '*.rs'; fi
 
 # 4) Coverage / strictness thresholds touched — either direction; the owner verifies it wasn't lowered.
 threshold_re='(fail-under-lines|--fail-under|fail_under|coverageThreshold|thresholds:)'
-if printf '%s\n' "$scan_diff" | grep -qE "^[-+].*${threshold_re}"; then
+if [ "$(cnt "$scan_diff" "^[-+].*${threshold_re}")" -gt 0 ]; then
   add "a coverage/strictness threshold was changed — confirm it was not lowered"
   flag_matching "$threshold_re"
 fi
@@ -90,12 +95,13 @@ fi
 
 # 6) The gate machinery itself was modified (self-guard): any edit to a gate test,
 #    the CI workflows, the coverage and mutation settings, this script or its tests
-#    needs an explicit owner sign-off — strengthening is fine, but only a human can tell strengthening from weakening here.
+#    needs an explicit owner sign-off — strengthening is fine, but only a human can tell
+#    strengthening from weakening here.
 #    Exception: Dependabot version bumps only change `uses:` version pins in workflow
 #    files, not logic. Exempting them lets major action bumps flow through agent-review
 #    without requiring owner sign-off on every pin update. GITHUB_ACTOR is set by
 #    GitHub infrastructure and cannot be forged by PR content.
-guard='crates/cli/tests/use_case_coverage\.rs|ui/src/use-case-coverage\.test\.ts|crates/core/tests/architecture\.rs|crates/cli/tests/cli_docs\.rs|scripts/gate-guard\.sh|^\.github/test_gate_guard\.py$|^\.github/coverage-thresholds\.json$|^\.cargo/mutants\.toml$|^\.github/workflows/'
+guard='crates/cli/tests/use_case_coverage\.rs|ui/src/use-case-coverage\.test\.ts|crates/core/tests/architecture\.rs|crates/cli/tests/cli_docs\.rs|scripts/gate-guard\.sh|^\.cargo/mutants\.toml$|^\.github/(workflows/|test_gate_guard\.py$|coverage-thresholds\.json$)'
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   if printf '%s\n' "$f" | grep -qE '^\.github/workflows/' \
@@ -115,7 +121,7 @@ fi
 #    uses these constants, and of the written sessions only how many steps they have.
 sessions='crates/cli/tests/random_sessions.rs'
 fixed_sessions() {
-  git show "$1:$sessions" 2>/dev/null | sed -nE \
+  git show "$1:$sessions" 2>/dev/null | sed -nE -e '/^ *\/\//d' \
     -e '/^const WRITTEN/,/^\];/{/^ /s/[^",]//g;p;d;}' -e '/LENGTH|WRITTEN/{s/^ +//;p;}'
 }
 if [ "$(fixed_sessions "$base_commit")" != "$(fixed_sessions HEAD)" ]; then
