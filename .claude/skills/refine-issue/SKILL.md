@@ -216,6 +216,6 @@ The operator no longer sees the pane after that, so report only when all of this
   [the execution procedure](../../../docs/agent-pipeline.md#execution): the PR is merged or given up,
   trunk is verified, the run is checked and your own worktrees are removed.
 
-A later message from the operator withdraws the report. Report again once that is done too. If a
-message reaches you in the same turn after you reported, run `"$CLABBY" done --undo` before you
-answer it.
+If the operator writes after that, the report no longer counts. A hook withdraws it and says so. If
+you don't see that it was withdrawn, run `"$CLABBY" done --undo` before anything else. Report again
+once the new request is done too.
