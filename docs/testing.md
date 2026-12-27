@@ -71,8 +71,8 @@ check, no ruleset dependency. Each turns a value into deterministic teeth.
 The `Gate integrity` CI job (`scripts/gate-guard.sh`) sits above all of these. It fails a PR
 that *weakens* the test/gate surface — deleting a test file, net-removing assertions, adding
 skip / focus / ignore markers, lowering a coverage or strictness threshold, dropping
-warnings-as-errors or frozen-lockfile enforcement, editing the gate machinery itself, or
-removing a use-case row. The fix is to make the code pass, not to remove the check. A
+warnings-as-errors or frozen-lockfile enforcement, editing the gate machinery itself, changing
+how many fixed [random sessions](#random-sessions) run or how long they are, or removing a use-case row. The fix is to make the code pass, not to remove the check. A
 *deliberate* gate change is a human decision: an **owner approves the PR with a review**
 (identity-bound — not a label an agent could self-apply). See the "Gate guard" section of
 [`AGENTS.md`](../AGENTS.md) for the full rule set and the local run
@@ -197,4 +197,5 @@ pnpm --dir ui test:cov          # Vitest unit + coverage (includes the UI covera
 pnpm --dir ui test:e2e          # Playwright UX e2e
 lychee .                        # local Markdown links and heading anchors
 scripts/gate-guard.sh origin/trunk   # the meta-gate, locally, before pushing
+python -B -m unittest discover -s .github   # the meta-gate's own tests, and those of the CI scripts
 ```
