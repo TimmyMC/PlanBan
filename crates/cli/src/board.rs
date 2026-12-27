@@ -1864,15 +1864,13 @@ mod tests {
         refresh(&config, &db).await.unwrap();
 
         let open = async |keys: &[KeyCode]| {
-            let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+            let screen = SharedScreen::new(140, 20);
             let (tx, rx) = mpsc::unbounded_channel();
             for &code in keys {
                 tx.send(Event::Key(KeyEvent::from(code))).unwrap();
             }
-            event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()))
-                .await
-                .unwrap();
-            terminal.backend().to_string()
+            screen.play(rx, &config, &db, async {}).await;
+            screen.text()
         };
         let quit = KeyCode::Char('q');
         open(&[KeyCode::Right, KeyCode::Char('r'), quit]).await;
@@ -1923,23 +1921,98 @@ mod tests {
     }
 
     impl SharedScreen {
+        fn new(width: u16, height: u16) -> Self {
+            Self(Arc::new(Mutex::new(TestBackend::new(width, height))))
+        }
+
+        fn text(&self) -> String {
+            self.0.lock().unwrap().to_string()
+        }
+
+        fn found<'a>(&self, texts: &[&'a str]) -> Vec<&'a str> {
+            let screen = self.text();
+            let found = texts.iter().filter(|text| screen.contains(**text));
+            found.copied().collect()
+        }
+
         async fn gone(&self, text: &str) {
-            while self.0.lock().unwrap().to_string().contains(text) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let expected = format!("no {text:?} on the screen");
+            until(LIMIT, &expected, || self.found(&[text]), Vec::is_empty).await;
         }
 
         async fn shows(&self, seconds: u64, wanted: &[&str]) {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
-            loop {
-                let screen = self.0.lock().unwrap().to_string();
-                if wanted.iter().all(|text| screen.contains(text)) {
-                    return;
-                }
-                let late = tokio::time::Instant::now() > deadline;
-                assert!(!late, "expected {wanted:?} on:\n{screen}");
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            let limit = Duration::from_secs(seconds);
+            let expected = format!("{wanted:?} on the screen");
+            let all = |found: &Vec<&str>| found.len() == wanted.len();
+            until(limit, &expected, || self.found(wanted), all).await;
+        }
+
+        /// Runs the real loop while `script` uses it. The script ends by quitting the board.
+        async fn play(
+            &self,
+            input: mpsc::UnboundedReceiver<Event>,
+            config: &Config,
+            db: &Db,
+            script: impl Future<Output = ()>,
+        ) {
+            let _shown = ShownOnFailure(self);
+            let mut terminal = Terminal::new(self.clone()).unwrap();
+            let run = event_loop(&mut terminal, input, config, db, io::sink(), |_| Ok(()));
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                () = script => {}
+                ended = &mut run => panic!("the board closed too early: {ended:?}"),
             }
+            let closed = tokio::time::timeout(LIMIT, run).await;
+            closed.expect("the board should close").unwrap();
+        }
+    }
+
+    /// Prints the screen below any failure, whether of a wait or of another check.
+    struct ShownOnFailure<'a>(&'a SharedScreen);
+
+    impl Drop for ShownOnFailure<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("the screen last showed:\n{}", self.0.text());
+            }
+        }
+    }
+
+    /// For waits that need no limit of their own.
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// Waits until what it sees is `done`. The limit is real time, because tests move the clock.
+    async fn until<T: std::fmt::Debug>(
+        limit: Duration,
+        expected: &str,
+        see: impl Fn() -> T,
+        done: impl Fn(&T) -> bool,
+    ) {
+        let start = std::time::Instant::now();
+        loop {
+            let seen = see();
+            if done(&seen) {
+                return;
+            }
+            let late = start.elapsed() > limit;
+            assert!(!late, "expected {expected}, but last saw {seen:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Replaces the state of the fake Rex. Written aside, then renamed, so the fake never
+    /// reads half a file.
+    fn set_rex(tmp: &assert_fs::TempDir, state: &Value) {
+        let next = tmp.path().join("rex.next");
+        std::fs::write(&next, state.to_string()).unwrap();
+        let start = std::time::Instant::now();
+        // Windows refuses the rename while the fake has the file open.
+        while let Err(e) = std::fs::rename(&next, tmp.path().join("rex.json")) {
+            let late = start.elapsed() > LIMIT;
+            assert!(!late, "expected to replace rex.json, but last saw {e:?}");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1949,31 +2022,18 @@ mod tests {
         tmp.copy_from("tests/fixtures", &["*"]).unwrap();
         let config = Config::load(tmp.path().join("clabby.toml")).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let script = async {
             screen.shows(20, &["PROJ-12"]).await;
-            let shown = || screen.0.lock().unwrap().to_string();
-            while shown().contains("syncing") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone("syncing").await;
             std::fs::write(tmp.path().join("tracker.mjs"), "console.log('[]')").unwrap();
-            tokio::time::pause();
-            tokio::time::advance(SYNC).await;
-            tokio::time::resume();
-            while shown().contains("PROJ-12") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            skip(SYNC).await;
+            screen.gone("PROJ-12").await;
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                 .unwrap();
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(SYNC * 2, both)
-            .await
-            .expect("the change should reach the screen without a key")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
     }
 
     /// Held by tests that choose the Rex for the whole process.
@@ -2040,17 +2100,11 @@ launch = { one = ["one"] }
         run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
         db.update_run(&run).await.unwrap();
         let panes = |blocks: Value| {
-            let next = tmp.path().join("rex.next");
-            std::fs::write(&next, json!({ "blocks": blocks }).to_string()).unwrap();
-            // Windows refuses the rename while the fake has the file open.
-            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            set_rex(&tmp, &json!({ "blocks": blocks }));
         };
         panes(json!([{"block_id": "block:1"}]));
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(200, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let script = async {
             screen.shows(20, &["cleanup blocked: its agent pane"]).await;
@@ -2059,12 +2113,7 @@ launch = { one = ["one"] }
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                 .unwrap();
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(60), both)
-            .await
-            .expect("the cleanup should finish without a key")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
         assert!(db.open_runs().await.unwrap().is_empty());
     }
 
@@ -2089,7 +2138,6 @@ launch = { one = ["one"] }
         }
         let runs = db.open_runs().await.unwrap();
         let tracker = std::fs::read(tmp.path().join("issues.json")).unwrap();
-        // Written aside, then renamed, so the fake never reads half a file.
         let report = |fail: &str, panes: &[(&str, Value)]| {
             let blocks: Vec<Value> = panes
                 .iter()
@@ -2097,12 +2145,7 @@ launch = { one = ["one"] }
                     json!({"block_id": format!("block:{key}"), "window_id": "window:1", "records": records})
                 })
                 .collect();
-            let next = tmp.path().join("rex.next");
-            std::fs::write(&next, json!({"blocks": blocks, "fail": fail}).to_string()).unwrap();
-            // Windows refuses the rename while the fake has the file open.
-            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            set_rex(&tmp, &json!({"blocks": blocks, "fail": fail}));
         };
         let blocked = |at: &str| json!([{"state": "blocked", "kind": "permission", "msg": "SECRET", "updated_at": at}]);
         let (new, old) = ("2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z");
@@ -2113,8 +2156,7 @@ launch = { one = ["one"] }
         ];
         report("", &waiting);
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let send = |c: char| {
             let key = KeyEvent::from(KeyCode::Char(c));
@@ -2124,11 +2166,9 @@ launch = { one = ["one"] }
             let both = ["2 need attention", "! PROJ-12", "! PROJ-31"];
             screen.shows(20, &both).await;
             screen.shows(20, &["agent unknown", "synced"]).await;
-            assert!(!screen.0.lock().unwrap().to_string().contains("SECRET"));
+            assert!(!screen.text().contains("SECRET"));
             // "cached, synced" also matches above, so let the opening sync finish.
-            while screen.0.lock().unwrap().to_string().contains("syncing") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone("syncing").await;
             // Only polling may pick up what follows: a sync would now fail visibly.
             std::fs::remove_file(tmp.path().join("tracker.mjs")).unwrap();
 
@@ -2142,23 +2182,17 @@ launch = { one = ["one"] }
 
             report("all", &waiting);
             screen.shows(20, &["0 need attention"]).await;
-            let unreachable = || screen.0.lock().unwrap().to_string();
-            while unreachable().matches("agent unknown").count() < 3 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let unknown = || screen.text().matches("agent unknown").count();
+            until(LIMIT, "3 unknown agents", unknown, |n| *n >= 3).await;
 
             report("", &waiting);
             screen.shows(20, &both).await;
             send('a');
             screen.shows(5, &["> ! PROJ-31"]).await;
             send('g');
-            let focused = || {
-                let text = std::fs::read_to_string(tmp.path().join("rex.json")).unwrap();
-                text.contains(r#""focused":"block:PROJ-31""#)
-            };
-            while !focused() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let state = || std::fs::read_to_string(tmp.path().join("rex.json")).unwrap();
+            let focused = r#""focused":"block:PROJ-31""#;
+            until(LIMIT, focused, state, |state| state.contains(focused)).await;
 
             // Both the poll and the focus are now stuck, and keys still work.
             report("hang", &waiting);
@@ -2167,12 +2201,7 @@ launch = { one = ["one"] }
             screen.shows(5, &["> ! PROJ-12"]).await;
             send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(60), both)
-            .await
-            .expect("every state should reach the screen")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
 
         assert_eq!(db.open_runs().await.unwrap(), runs);
         let calls = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
@@ -2189,207 +2218,342 @@ launch = { one = ["one"] }
         }
         let after = std::fs::read(tmp.path().join("issues.json")).unwrap();
         assert_eq!(after, tracker, "reading states never changes the tracker");
-        assert!(!screen.0.lock().unwrap().to_string().contains("sync failed"));
+        assert!(!screen.text().contains("sync failed"));
     }
 
-    /// The real loop: going to an agent switches the device in use, and no other.
-    #[tokio::test]
-    async fn going_to_an_agent_shows_it_on_the_device_in_use() {
-        let _rex = REX.lock().await;
-        let tmp = assert_fs::TempDir::new().unwrap();
-        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
-        let fake = tmp.path().join("fake-rex.mjs");
-        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
-        std::env::set_var("REX_BLOCK", "block:board");
-        let file = tmp.path().join("clabby.toml");
-        let mut text = std::fs::read_to_string(&file).unwrap();
-        text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\nidea = [\"one\"]\n");
-        std::fs::write(&file, text).unwrap();
-        let config = Config::load(&file).unwrap();
-        let db = Db::connect(config.db_file()).await.unwrap();
-        refresh(&config, &db).await.unwrap();
-        let mut run = db.insert_run("PROJ-31", "one", "b", "wt").await.unwrap();
-        run.state = RunState::Active;
-        run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
-        db.update_run(&run).await.unwrap();
+    /// The real loop with an agent for PROJ-31, a refining session for PROJ-12 and a fake Rex
+    /// with two devices.
+    struct Jumps {
+        tmp: assert_fs::TempDir,
+        config: Config,
+        db: Db,
+        screen: SharedScreen,
+        keys: mpsc::UnboundedSender<Event>,
+        _rex: tokio::sync::MutexGuard<'static, ()>,
+    }
 
-        let agent = json!({"block_id": "block:1", "window_id": "window:2",
-            "records": [{"state": "blocked"}]});
-        let refining = json!({"block_id": "block:2", "window_id": "window:3",
-            "label": "Refine PROJ-12"});
-        let app = |id: &str, session: &str| {
-            json!({"client_id": id, "info": {"kind": "app"}, "session_ids": [session],
-                "connection_state": "connected"})
-        };
-        let both = json!([
-            app("client:laptop", "session:1"),
-            app("client:phone", "session:1")
-        ]);
-        let rex = |change: Value| {
-            let mut state = json!({"blocks": [agent, refining], "clients": both});
+    impl Jumps {
+        async fn new() -> (Self, mpsc::UnboundedReceiver<Event>) {
+            let _rex = REX.lock().await;
+            let tmp = assert_fs::TempDir::new().unwrap();
+            tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+            let fake = tmp.path().join("fake-rex.mjs");
+            std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+            std::env::set_var("REX_BLOCK", "block:board");
+            let file = tmp.path().join("clabby.toml");
+            let mut text = std::fs::read_to_string(&file).unwrap();
+            text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\nidea = [\"one\"]\n");
+            std::fs::write(&file, text).unwrap();
+            let config = Config::load(&file).unwrap();
+            let db = Db::connect(config.db_file()).await.unwrap();
+            refresh(&config, &db).await.unwrap();
+            let mut run = db.insert_run("PROJ-31", "one", "b", "wt").await.unwrap();
+            run.state = RunState::Active;
+            run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
+            db.update_run(&run).await.unwrap();
+            let (keys, input) = mpsc::unbounded_channel();
+            let screen = SharedScreen::new(200, 24);
+            let jumps = Self {
+                tmp,
+                config,
+                db,
+                screen,
+                keys,
+                _rex,
+            };
+            jumps.rex(json!({}));
+            (jumps, input)
+        }
+
+        /// Sets the state of Rex: the usual one with this change.
+        fn rex(&self, change: Value) {
+            let mut state = json!({"blocks": [agent(), refining()], "clients": devices()});
             let change = change.as_object().unwrap().clone();
             state.as_object_mut().unwrap().extend(change);
-            let next = tmp.path().join("rex.next");
-            std::fs::write(&next, state.to_string()).unwrap();
-            // Windows refuses the rename while the fake has the file open.
-            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let calls = |start: &str| -> Vec<String> {
-            let log = std::fs::read_to_string(tmp.path().join("rex-calls.log")).unwrap();
+            set_rex(&self.tmp, &state);
+        }
+
+        fn calls(&self, start: &str) -> Vec<String> {
+            let log = std::fs::read_to_string(self.tmp.path().join("rex-calls.log")).unwrap();
             let calls = log.lines().filter(|call| call.starts_with(start));
             calls.map(str::to_owned).collect()
-        };
-        rex(json!({}));
+        }
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let send = |c: char| {
+        fn send(&self, c: char) {
             let key = KeyEvent::from(KeyCode::Char(c));
-            tx.send(Event::Key(key)).unwrap();
-        };
-        let select = |client: &str, window: &str| {
-            format!("-C {client} do session.select session_id=session:1 window_id={window}")
-        };
-        let script = async {
-            screen.shows(20, &["! PROJ-31", "refining"]).await;
-            send('a');
-            screen.shows(5, &["> ! PROJ-31"]).await;
-            let mut sent = Vec::new();
-            for client in ["client:phone", "client:laptop"] {
-                rex(json!({"owner": client}));
-                send('g');
-                sent.push(select(client, "window:2"));
-                while calls("-C") != sent {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
-            assert_eq!(calls("focus").len(), 2);
+            self.keys.send(Event::Key(key)).unwrap();
+        }
 
+        async fn opened(&self) {
+            self.screen.shows(20, &["! PROJ-31", "refining"]).await;
+        }
+
+        async fn select_agent(&self) {
+            self.opened().await;
+            self.send('a');
+            self.screen.shows(5, &["> ! PROJ-31"]).await;
+        }
+
+        async fn narrow(&self) {
+            self.opened().await;
+            self.screen.0.lock().unwrap().resize(57, 30);
+            self.keys.send(Event::Resize(57, 30)).unwrap();
+            self.screen.shows(5, &["+ Idea"]).await;
+        }
+
+        /// Waits for the last of these jumps, given all of them so far.
+        async fn jumped(&self, all: &[String]) {
+            let window = all.last().unwrap().rsplit('=').next().unwrap();
+            let expected = format!("a jump to {window} ({all:?})");
+            until(LIMIT, &expected, || self.calls("-C"), |sent| sent == all).await;
+        }
+
+        async fn focused(&self, all: &[&str]) {
+            let expected = format!("the focus on {}", all.last().unwrap());
+            let all: Vec<_> = all
+                .iter()
+                .map(|b| format!("focus -s session:1 {b}"))
+                .collect();
+            until(
+                LIMIT,
+                &expected,
+                || self.calls("focus"),
+                |sent| *sent == all,
+            )
+            .await;
+        }
+
+        async fn play(
+            &self,
+            input: mpsc::UnboundedReceiver<Event>,
+            script: impl Future<Output = ()>,
+        ) {
+            self.screen
+                .play(input, &self.config, &self.db, script)
+                .await;
+        }
+    }
+
+    fn agent() -> Value {
+        json!({"block_id": "block:1", "window_id": "window:2", "records": [{"state": "blocked"}]})
+    }
+
+    fn refining() -> Value {
+        json!({"block_id": "block:2", "window_id": "window:3", "label": "Refine PROJ-12"})
+    }
+
+    /// The pane of an idea that the operator has already written down, unless it is idle.
+    fn idea(state: &str) -> Value {
+        json!({"block_id": "block:9", "window_id": "window:4",
+            "label": "Refine a new idea", "records": [{"state": state}]})
+    }
+
+    fn app(id: &str, session: &str) -> Value {
+        json!({"client_id": id, "info": {"kind": "app"}, "session_ids": [session],
+            "connection_state": "connected"})
+    }
+
+    fn devices() -> Value {
+        json!([
+            app("client:laptop", "session:1"),
+            app("client:phone", "session:1")
+        ])
+    }
+
+    /// The call that shows a window on a device.
+    fn select(client: &str, window: &str) -> String {
+        format!("-C {client} do session.select session_id=session:1 window_id={window}")
+    }
+
+    #[tokio::test]
+    async fn going_to_an_agent_shows_it_on_the_device_in_use() {
+        let (b, input) = Jumps::new().await;
+        let mut sent = Vec::new();
+        let script = async {
+            b.select_agent().await;
+            for client in ["client:phone", "client:laptop"] {
+                b.rex(json!({"owner": client}));
+                b.send('g');
+                sent.push(select(client, "window:2"));
+                b.jumped(&sent).await;
+            }
+            assert_eq!(b.calls("focus").len(), 2);
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_cannot_be_shown_moves_no_device_or_focus() {
+        let (b, input) = Jumps::new().await;
+        let script = async {
+            b.select_agent().await;
             let away = json!([
                 app("client:laptop", "session:1"),
                 app("client:phone", "session:2")
             ]);
-            let mut offline = both.clone();
+            let mut offline = devices();
             offline[1]["connection_state"] = json!("disconnected");
-            let mut cli = both.clone();
+            let mut cli = devices();
             cli[1]["info"]["kind"] = json!("cli");
             let not_connected = "is not connected to its Rex session";
             for (change, why) in [
                 (json!({"owner": null}), "does not say which device"),
                 (json!({"clients": away}), not_connected),
-                (json!({"blocks": [refining]}), "no longer open"),
+                (json!({"blocks": [refining()]}), "no longer open"),
                 (json!({"clients": offline}), not_connected),
                 (
-                    json!({"blocks": [{"block_id": "block:1"}, refining]}),
+                    json!({"blocks": [{"block_id": "block:1"}, refining()]}),
                     "in no Rex window",
                 ),
                 (json!({"clients": cli}), not_connected),
             ] {
-                rex(change);
-                send('g');
-                screen.shows(10, &[why]).await;
+                b.rex(change);
+                b.send('g');
+                b.screen.shows(10, &[why]).await;
             }
-            assert_eq!(calls("-C"), sent, "no device gets a command");
-            assert_eq!(calls("focus").len(), 2, "nor does the focus move");
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert!(b.calls("-C").is_empty(), "no device gets a command");
+        assert!(b.calls("focus").is_empty(), "nor does the focus move");
+    }
 
-            rex(json!({"refuse": "Error: Turn on Remote Control in its Settings."}));
-            send('g');
-            sent.push(select("client:phone", "window:2"));
-            screen.shows(10, &["PROJ-31: Turn on Remote Control"]).await;
-            rex(json!({"silent": true}));
-            send('g');
-            sent.push(select("client:phone", "window:2"));
-            screen
-                .shows(10, &["did not answer; swipe to the pane"])
-                .await;
-            assert_eq!(calls("-C"), sent, "each press sends one command");
+    #[tokio::test]
+    async fn a_device_that_refuses_or_ignores_a_jump_gets_one_command_per_press() {
+        let (b, input) = Jumps::new().await;
+        let jump = select("client:phone", "window:2");
+        let script = async {
+            b.select_agent().await;
+            b.rex(json!({"refuse": "Error: Turn on Remote Control in its Settings."}));
+            b.send('g');
+            let refused = "PROJ-31: Turn on Remote Control";
+            b.screen.shows(10, &[refused]).await;
+            b.rex(json!({"silent": true}));
+            b.send('g');
+            let ignored = "did not answer; swipe to the pane";
+            b.screen.shows(10, &[ignored]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), [jump.clone(), jump]);
+    }
 
-            // A refining session is reached the same way.
-            rex(json!({}));
-            tx.send(Event::Key(KeyEvent::from(KeyCode::Left))).unwrap();
-            screen.shows(5, &["> PROJ-12"]).await;
-            send('g');
-            // The end of the jump clears this message. Until then `f` would find the board busy.
-            send('t');
+    #[tokio::test]
+    async fn going_to_a_refining_session_shows_it_on_the_device_in_use() {
+        let (b, input) = Jumps::new().await;
+        let sent = [select("client:phone", "window:3")];
+        let script = async {
+            b.select_agent().await;
+            b.keys
+                .send(Event::Key(KeyEvent::from(KeyCode::Left)))
+                .unwrap();
+            b.screen.shows(5, &["> PROJ-12"]).await;
+            b.send('g');
+            b.send('t');
             let message = "no agents are configured";
-            screen.shows(5, &[message]).await;
-            sent.push(select("client:phone", "window:3"));
-            screen.gone(message).await;
-            assert_eq!(calls("-C"), sent);
+            b.screen.shows(5, &[message]).await;
+            b.jumped(&sent).await;
+            // The end of the jump clears the message.
+            b.screen.gone(message).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+    }
 
-            // On a wide screen, opening a new session only moves the focus.
-            rex(json!({"blocks": [agent]}));
-            send('f');
-            while calls("focus").last().unwrap() != "focus -s session:1 block:101" {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            screen.gone("opening").await;
-            // Nor is a new idea, which gets its own pane beside that one.
-            send('n');
-            while calls("focus").last().unwrap() != "focus -s session:1 block:102" {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(calls("-C"), sent);
-            screen.gone("opening").await;
+    #[tokio::test]
+    async fn opening_a_session_on_a_wide_screen_only_moves_the_focus() {
+        let (b, input) = Jumps::new().await;
+        let script = async {
+            b.opened().await;
+            b.screen.shows(5, &["> PROJ-12"]).await;
+            b.rex(json!({"blocks": [agent()]}));
+            b.send('f');
+            b.focused(&["block:101"]).await;
+            b.screen.gone("opening").await;
+            // Nor is a new idea shown, which gets its own pane beside that one.
+            b.send('n');
+            b.focused(&["block:101", "block:102"]).await;
+            b.screen.gone("opening").await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert!(b.calls("-C").is_empty());
+        assert_eq!(b.calls("run").len(), 2);
+    }
 
-            // Pressed again, it returns to the pane that still waits for its idea.
-            send('n');
-            sent.push(select("client:phone", "window:1"));
-            while calls("-C") != sent {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(calls("run").len(), 2, "no other pane opens");
-            screen.gone("opening").await;
+    #[tokio::test]
+    async fn pressing_n_again_returns_to_the_pane_that_waits_for_its_idea() {
+        let (b, input) = Jumps::new().await;
+        let sent = [select("client:phone", "window:1")];
+        let script = async {
+            b.opened().await;
+            b.send('n');
+            b.focused(&["block:102"]).await;
+            b.screen.gone("opening").await;
+            assert!(b.calls("-C").is_empty());
+            b.send('n');
+            b.jumped(&sent).await;
+            assert_eq!(b.calls("run").len(), 1, "no other pane opens");
+            b.screen.gone("opening").await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+    }
 
-            // A phone goes to a new pane by itself. One that got its idea is left alone.
-            screen.0.lock().unwrap().resize(57, 30);
-            tx.send(Event::Resize(57, 30)).unwrap();
-            screen.shows(5, &["+ Idea"]).await;
-            let used = |state: &str| {
-                json!({"block_id": "block:9", "window_id": "window:4",
-                    "label": "Refine a new idea", "records": [{"state": state}]})
-            };
-            rex(json!({"blocks": [agent, used("working")]}));
-            send('n');
-            sent.push(select("client:phone", "window:1"));
-            while calls("-C") != sent {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(calls("run").len(), 3);
-            screen.gone("opening").await;
+    #[tokio::test]
+    async fn a_phone_goes_to_a_new_pane_and_leaves_one_that_got_its_idea() {
+        let (b, input) = Jumps::new().await;
+        let sent = [select("client:phone", "window:1")];
+        let script = async {
+            b.narrow().await;
+            b.rex(json!({"blocks": [agent(), idea("working")]}));
+            b.send('n');
+            b.jumped(&sent).await;
+            assert_eq!(b.calls("run").len(), 1);
+            b.screen.gone("opening").await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+    }
 
-            // One that waits is found beside it, and shown instead of opening another.
-            let mut waiting = used("idle");
+    #[tokio::test]
+    async fn a_phone_goes_to_a_waiting_pane_instead_of_opening_another() {
+        let (b, input) = Jumps::new().await;
+        let sent = [select("client:phone", "window:5")];
+        let script = async {
+            b.narrow().await;
+            let mut waiting = idea("idle");
             waiting["block_id"] = json!("block:10");
             waiting["window_id"] = json!("window:5");
-            rex(json!({"blocks": [agent, used("working"), waiting]}));
-            send('n');
-            sent.push(select("client:phone", "window:5"));
-            while calls("-C") != sent {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(calls("run").len(), 3);
-            screen.gone("opening").await;
-
-            // If a new pane can't be shown, it says that it is open.
-            let refuse = "Error: Turn on Remote Control in its Settings.";
-            rex(json!({"blocks": [agent, used("done")], "refuse": refuse}));
-            send('n');
-            sent.push(select("client:phone", "window:1"));
-            screen.shows(10, &["opened, but not shown:"]).await;
-            assert_eq!(calls("-C"), sent);
-            send('q');
+            b.rex(json!({"blocks": [agent(), idea("working"), waiting]}));
+            b.send('n');
+            b.jumped(&sent).await;
+            b.screen.gone("opening").await;
+            b.send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(90), both)
-            .await
-            .expect("every outcome should be reached")
-            .unwrap();
-        assert_eq!(calls("-C").len(), 9);
+        b.play(input, script).await;
+        assert!(b.calls("run").is_empty());
+        assert_eq!(b.calls("-C"), sent);
+    }
+
+    #[tokio::test]
+    async fn a_new_pane_that_a_phone_cannot_show_is_reported_as_open() {
+        let (b, input) = Jumps::new().await;
+        let script = async {
+            b.narrow().await;
+            let refuse = "Error: Turn on Remote Control in its Settings.";
+            b.rex(json!({"blocks": [agent(), idea("done")], "refuse": refuse}));
+            b.send('n');
+            b.screen.shows(10, &["opened, but not shown:"]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), [select("client:phone", "window:1")]);
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.
@@ -2419,8 +2583,7 @@ launch = { one = ["one"] }
         let config = Config::load(&file).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let script = async {
             screen.shows(30, &["PROJ-12 was not started"]).await;
@@ -2433,12 +2596,7 @@ launch = { one = ["one"] }
             screen.shows(30, &failed).await;
             key('q').unwrap();
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(IN_USE * 2, both)
-            .await
-            .expect("the outcome should reach the screen")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
 
         let none = BTreeMap::new();
         next("");
@@ -2479,11 +2637,7 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
         std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
         std::env::set_var("REX_BLOCK", "block:board");
         let rex = |state: Value| {
-            let next = tmp.path().join("rex.next");
-            std::fs::write(&next, state.to_string()).unwrap();
-            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            set_rex(&tmp, &state);
         };
         rex(json!({"blocks": [], "fail": "before-run"}));
         let file = tmp.path().join("clabby.toml");
@@ -2533,8 +2687,7 @@ launch = { one = ["one"] }
         );
         assert_eq!(agents.unwrap(), only(Activity::Disconnected));
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(200, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(200, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let send = |c| {
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))))
@@ -2542,21 +2695,14 @@ launch = { one = ["one"] }
         };
         let script = async {
             screen.shows(20, &["> PROJ-12", "agent disconnected"]).await;
-            while screen.0.lock().unwrap().to_string().contains("syncing") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone("syncing").await;
             send('s');
             screen
                 .shows(20, &["PROJ-12 was not reopened: the workspace"])
                 .await;
             send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(60), both)
-            .await
-            .expect("every state should reach the screen")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
     }
 
     /// The real loop: what the board showed for a moment can still be explained later.
@@ -2585,8 +2731,7 @@ launch = { one = ["one"] }
         let works = std::fs::read(&tracker).unwrap();
         let broken = "console.error('denied\\nlogin expired'); process.exit(1)";
         std::fs::write(&tracker, broken).unwrap();
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let send = |c| {
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))))
@@ -2609,17 +2754,10 @@ launch = { one = ["one"] }
             sync("3 issue(s)").await;
             std::fs::write(&tracker, broken).unwrap();
             sync("sync failed").await;
-            while calls() < 3 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            until(LIMIT, "3 calls to Rex", calls, |n| *n >= 3).await;
             send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(120), both)
-            .await
-            .expect("every state should reach the screen")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
 
         let syncs = logged("sync");
         assert_eq!(syncs.len(), 2, "{syncs:?}");
@@ -2754,24 +2892,18 @@ else {
         );
         answer("PROJ-44", "");
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let send = |c: char| {
             let key = KeyEvent::from(KeyCode::Char(c));
             tx.send(Event::Key(key)).unwrap();
-        };
-        let wait = async |calls_wanted: usize| {
-            while calls() < calls_wanted {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
         };
         let script = async {
             let first = ["1 need attention", "! PROJ-12", "#1 has conflicts"];
             screen.shows(20, &first).await;
             // It must be over before the clock jumps, or the jump would exceed its limit.
             screen.shows(20, &["#2 round 1"]).await;
-            let shown = screen.0.lock().unwrap().to_string();
+            let shown = screen.text();
             assert!(!shown.contains("PR state unknown"), "{shown}");
             let log = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
             let all = "PROJ-12 work/PROJ-12 PROJ-31 work/PROJ-31 PROJ-44 work/PROJ-44";
@@ -2790,7 +2922,7 @@ else {
             answer("PROJ-31", r#"{"text": 3}"#);
             skip(REVIEW).await;
             screen.shows(20, &["0 need attention"]).await;
-            let shown = screen.0.lock().unwrap().to_string();
+            let shown = screen.text();
             assert_eq!(shown.matches("PR state unknown").count(), 2, "{shown}");
             assert_eq!(calls(), 3);
 
@@ -2798,13 +2930,11 @@ else {
             answer("PROJ-12", r##"{"text": "#1 merged", "attention": false}"##);
             answer("PROJ-31", "hang");
             skip(REVIEW).await;
-            wait(4).await;
+            until(LIMIT, "a fourth round", calls, |n| *n >= 4).await;
             send('t');
             send('r');
             screen.shows(5, &["syncing"]).await;
-            while screen.0.lock().unwrap().to_string().contains("syncing") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            screen.gone("syncing").await;
             tokio::time::sleep(Duration::from_millis(500)).await;
             assert_eq!(calls(), 4);
 
@@ -2813,15 +2943,10 @@ else {
             skip(Duration::from_secs(30)).await;
             screen.shows(20, &["#1 merged"]).await;
             assert_eq!(calls(), 5);
-            assert!(!screen.0.lock().unwrap().to_string().contains("unknown"));
+            assert!(!screen.text().contains("unknown"));
             send('q');
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(300), both)
-            .await
-            .expect("every state should reach the screen")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
     }
 
     /// Counts the lines of a file in the project, one per call of a command.
@@ -2847,12 +2972,7 @@ else {
         let rex = |state: &str| {
             let pane = json!({"block_id": "block:1", "window_id": "window:1",
                 "records": [{"state": state}]});
-            let next = tmp.path().join("rex.next");
-            std::fs::write(&next, json!({"blocks": [pane]}).to_string()).unwrap();
-            // Windows refuses the rename while the fake has the file open.
-            while std::fs::rename(&next, tmp.path().join("rex.json")).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            set_rex(&tmp, &json!({"blocks": [pane]}));
         };
         rex("idle");
         let script = |name: &str, end: &str| {
@@ -2895,17 +3015,14 @@ launch = { one = ["one"] }
         run.terminal = Some(json!({"session": "session:1", "block": "block:1"}).to_string());
         db.update_run(&run).await.unwrap();
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let key = |code| tx.send(Event::Key(KeyEvent::from(code))).unwrap();
         // Issues, pull requests and looks for an issue to start, since the board opened.
         let checks = async |wanted: [usize; 3], when: &str| {
             let now = || ["issues.log", "pulls.log", "look.log"].map(|file| count(&tmp, file));
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while now() != wanted && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let expected = format!("{wanted:?} checks ({when})");
+            until(LIMIT, &expected, now, |now| *now == wanted).await;
             // Long enough for the commands to end, and for one too many to begin.
             tokio::time::sleep(Duration::from_millis(700)).await;
             assert_eq!(now(), wanted, "{when}");
@@ -2916,7 +3033,7 @@ launch = { one = ["one"] }
             checks([1, 1, 1], "opened").await;
             skip(FAST).await;
             checks([2, 2, 1], "in use, and nothing changed").await;
-            assert!(!screen.0.lock().unwrap().to_string().contains("syncing"));
+            assert!(!screen.text().contains("syncing"));
 
             skip(IN_USE).await;
             checks([2, 3, 1], "no longer in use").await;
@@ -2956,9 +3073,8 @@ launch = { one = ["one"] }
             std::fs::write(&issues, text.replace("In Review", "Later")).unwrap();
             script("issues", &format!("setTimeout(() => {list}, 1500)"));
             skip(FAST).await;
-            while count(&tmp, "issues.log") < 8 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let syncs = || count(&tmp, "issues.log");
+            until(LIMIT, "an eighth sync", syncs, |n| *n >= 8).await;
             script("issues", list);
             skip(FAST).await;
             checks([9, 12, 5], "an issue changed").await;
@@ -2989,9 +3105,7 @@ launch = { one = ["one"] }
             checks([12, 17, 6], "a minute after the failure").await;
             key(KeyCode::Char('q'));
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        both.await.unwrap();
+        screen.play(rx, &config, &db, script).await;
     }
 
     /// The real loop: a start needs no second press because a refresh was under way.
@@ -3036,14 +3150,12 @@ launch = { one = ["one"] }
         refresh(&config, &db).await.unwrap();
         std::fs::remove_file(&go).unwrap();
 
-        let screen = SharedScreen(Arc::new(Mutex::new(TestBackend::new(140, 24))));
-        let mut terminal = Terminal::new(screen.clone()).unwrap();
+        let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let key = |code| tx.send(Event::Key(KeyEvent::from(code))).unwrap();
         let script = async {
-            while count(&tmp, "fetch.log") < 2 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let fetches = || count(&tmp, "fetch.log");
+            until(LIMIT, "a second fetch", fetches, |n| *n >= 2).await;
             screen.shows(20, &["> PROJ-12"]).await;
             key(KeyCode::Char('s'));
             key(KeyCode::Char('s'));
@@ -3059,12 +3171,7 @@ launch = { one = ["one"] }
             assert_eq!(checked, "PROJ-12\n");
             key(KeyCode::Char('q'));
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, script).0 };
-        tokio::time::timeout(Duration::from_secs(90), both)
-            .await
-            .expect("the start should run after the refresh")
-            .unwrap();
+        screen.play(rx, &config, &db, script).await;
     }
 
     #[tokio::test]
@@ -3075,21 +3182,15 @@ launch = { one = ["one"] }
         let db = Db::connect(config.db_file()).await.unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
         let file = saved_file(&config);
-        let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+        let screen = SharedScreen::new(140, 20);
         // The first selection is saved once the sync delivers rows; then quit.
         let quit_after_sync = async {
-            while load_saved(&file).selected.is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
+            let selected = || load_saved(&file).selected;
+            until(LIMIT, "a saved selection", selected, Option::is_some).await;
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                 .unwrap();
         };
-        let run = event_loop(&mut terminal, rx, &config, &db, io::sink(), |_| Ok(()));
-        let both = async { tokio::join!(run, quit_after_sync).0 };
-        tokio::time::timeout(std::time::Duration::from_secs(30), both)
-            .await
-            .expect("sync should populate the board")
-            .unwrap();
-        assert!(terminal.backend().to_string().contains("PROJ-12"));
+        screen.play(rx, &config, &db, quit_after_sync).await;
+        assert!(screen.text().contains("PROJ-12"));
     }
 }
