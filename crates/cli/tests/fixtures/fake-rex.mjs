@@ -31,7 +31,8 @@ if (args[0] === "-C") {
   print({ session_id: "session:1", block_id: process.env.REX_BLOCK });
 } else if (args[0] === "run") {
   if (state.fail === "before-run") stop(1, "launch refused");
-  const block_id = `block:${state.blocks.length + 100}`;
+  state.opened = Math.max(state.opened ?? 0, state.blocks.length + 99) + 1; // never reused, as in Rex
+  const block_id = `block:${state.opened}`;
   const argv = args.slice(args.indexOf("--") + 1);
   const split = args.find((a) => a.startsWith("--split="))?.slice(8);
   const placed = { block_id, window_id: "window:1", split, beside: option("-b") };

@@ -233,6 +233,7 @@ dependencies = [
  "chrono",
  "clabby-core",
  "clap",
+ "fastrand",
  "fontdue",
  "png",
  "predicates",
