@@ -160,7 +160,7 @@ looks [as often as you need it](#how-often-it-refreshes), and only reads from Gi
 
 | Text | Meaning | `!` |
 | --- | --- | --- |
-| `#231 merged` | | |
+| `#231 merged` | The local branch may be behind it, if it was updated on GitHub | |
 | `#231 merged, but local commits differ` | The merge may lack work from this machine, so the workspace is kept | yes |
 | `#231 closed without merging` | | yes |
 | `#231 changes requested` | A reviewer wants changes | yes |
