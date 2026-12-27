@@ -56,6 +56,8 @@ constraints, and how a reviewer verifies it in 10 seconds.
 
 What happens if the operator does it again, including after an undo or release?
 What could the change delete or overwrite, even outside the intended area?
+What does it open or create, and what ends or removes each of those? The answer should rarely be
+the operator. Make it an acceptance criterion.
 Ask the operator only about real choices. Turn each answer that affects the change into an
 acceptance criterion. Skip irrelevant questions and leave them out of the issue.
 

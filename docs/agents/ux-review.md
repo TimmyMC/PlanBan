@@ -16,9 +16,12 @@ and don't ask the builder why. You may read what a user would: `--help` and the
 - Run `clabby` in a Rex session you created, never in your own shell: there, `clabby start` would
   open its pane beside the operator's. Always pass both full IDs to `rex`, and look at the screen
   before you send keys.
-- Never move the focus or act on the operator's device. Don't press `g`, `f`, `n`, `Go to`,
-  `Refine`, `+ Idea` or `Issue ↗`, and don't use `clabby focus`, `clabby refine`, `rex focus`, `rex -C` or `rex open`.
+- Never move the operator's focus or act on their device. Don't press `g`, `Go to`, `Refine`,
+  `+ Idea` or `Issue ↗`, and don't use `clabby focus`, `clabby refine`, `rex focus`, `rex -C` or `rex open`.
   Capture an agent's pane to see it, and report these as not tried.
+- Try `Refine` and `+ Idea` with `f` and `n` instead: only at desktop size, in your own session,
+  while `rex block ls -s SESSION --json` shows no `owner` for its panes, and once per pane.
+  A second press would go to the open pane.
 - Close only the session you created.
 
 ## Set up
@@ -43,6 +46,11 @@ agent = "stand-in"
 
 [start.launch]
 stand-in = ["node", "-e", "console.log('stand-in agent'); setInterval(() => {}, 1000)"]
+
+[refine]
+from = ["To Do"]
+launch = ["node", "-e", "console.log('stand-in refining'); setInterval(() => {}, 1000)"]
+idea = ["node", "-e", "console.log('stand-in idea'); setInterval(() => {}, 1000)"]
 TOML
 echo .clabby/ > .gitignore
 git init -q && git add -A
@@ -77,9 +85,12 @@ in the session they were started from: `rex block ls -s SESSION --json` lists th
 1. Do the task from the issue by hand, from start to finish, at both sizes. Follow the issue's
    example, or its acceptance criteria if it has none, and note whether you saw what the operator
    expects.
-2. Make at least one mistake or cause an error, such as a wrong key, an unknown issue or a
+2. Follow everything it opens or creates to its end: do it twice, finish the work, then look at
+   what is left, such as panes, folders or messages. Report as `fix` whatever the operator would
+   have to remember, find or clean up, even if the issue doesn't mention it.
+3. Make at least one mistake or cause an error, such as a wrong key, an unknown issue or a
    broken `fetch` command.
-3. Judge what you saw:
+4. Judge what you saw:
    - Is it clear what to do next?
    - Does it respond quickly?
    - Do keys do what you would guess, and the same as in the rest of the program?
@@ -101,6 +112,6 @@ try. Then list the findings. Repeat the steps of each one before you report it, 
 - **Why** it bothers a user
 - **Smallest fix**
 - **Kind**: `fix` if the changed behavior is confusing, slow, broken or clumsy. `idea` if it is a
-  matter of taste, goes beyond the issue or was already there.
+  matter of taste, goes beyond the issue or was already there. Leftovers of the change are a `fix`.
 
 "Nothing to improve" is a good result. Don't invent findings.
