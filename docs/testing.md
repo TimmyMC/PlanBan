@@ -113,15 +113,26 @@ The board specs live in `ui/tests/*.spec.ts`. Patterns worth reusing (the
 session drives the real program with real Git repositories, a fake tracker and a fake Rex. It mixes
 starting, reopening and releasing two issues with an agent's edits and commits, tracker changes,
 delivered work, closed panes and the operator's own folders. Clabby is also killed, or told that a
-command failed, right before or after any command it runs. After every step, these rules must hold:
+command failed, right before or after any command it runs.
+
+Folders can also be in use, which on Windows keeps them from being moved or deleted:
+
+- `open` keeps a file in the workspace open, and `enter` runs a program in the workspace.
+- `free` ends both for that issue.
+- `release 1 locked` or `cleanup 1 locked` opens a file right after Git moves the folder, so that
+  deleting it fails.
+
+After every step, these rules must hold:
 
 - **No work is lost:** every commit and uncommitted file is still there, except in `disposable` folders.
 - **Nothing outside the workspace changes.**
 - **An issue never has two agents.**
 - **An issue never gets stuck:** at the end, once all work is committed and pushed, every issue can
-  be released and started again.
+  be released and started again, also while its folder is in use, unless deleting it has begun. Once
+  nothing uses a released folder, the next cleanup removes it, unless it has new work.
 
-`cargo test` runs a few fixed sessions, so that the test itself keeps working. After every merge,
+`cargo test` runs a few fixed sessions, including one for each way a folder can be in use, so that
+the test itself keeps working. After every merge,
 the `Random sessions` workflow runs new ones for 15 minutes. It shortens the first failure of each
 rule and opens a `type:bug` issue with the steps and a command to replay them, unless one is
 already open for that rule. It never blocks a merge.
@@ -129,6 +140,7 @@ already open for that rule. It never blocks a merge.
 ```sh
 cargo test -p clabby --test random_sessions -- --minutes 5
 cargo test -p clabby --test random_sessions -- --replay "start 1, commit 1, release 1 killed after 5"
+cargo test -p clabby --test random_sessions -- --replay "start 1, close 1, release 1 locked, free 1, cleanup 1"
 ```
 
 When you fix a bug found this way, also add a normal test for it to `cli_blackbox.rs`. Random
