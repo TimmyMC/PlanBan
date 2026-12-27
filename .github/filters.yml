@@ -13,7 +13,8 @@
 #   src-tauri/**                          |    -      |    -     |    -     |   run   |     run
 #   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run   |     run
 #     coverage-thresholds.json (= &ci)    |           |          |          |         |
-#   scripts/**, other .github/**, uc.md   |    -      |    -     |    -     |    -    |     run
+#   scripts/**, other .github/**, uc.md,  |    -      |    -     |    -     |    -    |     run
+#     .cargo/mutants.toml                 |           |          |          |         |
 #   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -    |      -
 #
 # The `ci-complete` aggregator always runs and is the single required status check, so a
@@ -66,4 +67,5 @@ any_code:
   - 'src-tauri/**'
   - 'scripts/**'
   - '.github/**'
+  - '.cargo/mutants.toml'
   - 'docs/use-cases.md'
