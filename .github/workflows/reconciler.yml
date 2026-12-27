@@ -6,6 +6,7 @@ name: Agent · reconciler
 #   * status:deferred → status:ready   (re-queues a run that hit the usage limit;
 #                                        the local implementer routine polls ready)
 #   * stale status:in-progress with no PR → re-queued (a run that died mid-flight)
+#   * the third failure of either kind since an admin's approval → status:needs-decision
 #   * nudges the oldest status:unrefined issue, or else the oldest un-reviewed agent PR
 #
 # Serialized with the agent workflows via agents-global so a nudge can't run a
@@ -56,7 +57,7 @@ jobs:
                    --jq '.user.permissions.push // false' 2>/dev/null || echo false)
             if [ "$ok" = true ]; then
               echo "Re-queueing deferred #$n (author @$author has write)"
-              gh issue edit "$n" --remove-label status:deferred --add-label status:ready || true
+              python3 .github/ci_policy.py requeue "$n" status:deferred || echo "::warning::could not finish requeueing #$n"
             else
               echo "::warning::#$n author @$author lacks write access — not re-promoting; routing to needs-decision."
               gh issue edit "$n" --remove-label status:deferred --add-label status:needs-decision || true
@@ -85,7 +86,7 @@ jobs:
                      --jq '.user.permissions.push // false' 2>/dev/null || echo false)
               if [ "$ok" = true ]; then
                 echo "Reclaiming stale #$n (in-progress ${age}h, no PR; author @$author has write)"
-                gh issue edit "$n" --remove-label status:in-progress --add-label status:ready || true
+                python3 .github/ci_policy.py requeue "$n" status:in-progress || echo "::warning::could not finish requeueing #$n"
               else
                 echo "::warning::stale #$n author @$author lacks write access — routing to needs-decision."
                 gh issue edit "$n" --remove-label status:in-progress --add-label status:needs-decision || true

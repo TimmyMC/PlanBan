@@ -4,6 +4,8 @@ import json
 import subprocess
 import sys
 
+ATTEMPT_CAP = 3
+
 
 def jobs_pass(jobs):
     flags = jobs.get("changes", {}).get("outputs", {})
@@ -99,6 +101,42 @@ def review(command, number, head, mode):
         print(result)
 
 
+def failed_attempts(events, reactions, is_admin):
+    """How often an issue was deferred, or the reconciler took back its claim, since an admin last approved it."""
+    approvals = [(e["created_at"], e["actor"]) for e in events
+                 if e["event"] == "labeled" and e["label"]["name"] == "status:ready"]
+    approvals += [(r["created_at"], r["user"]) for r in reactions if r["content"] in ("+1", "rocket")]
+    # The actor is missing once an account is deleted.
+    approved = max((at for at, who in approvals if who and who["type"] == "User" and is_admin(who["login"])), default="")
+
+    def failed(e):
+        if e["event"] == "unlabeled":
+            return e["label"]["name"] == "status:in-progress" and (e["actor"] or {}).get("login") == "github-actions[bot]"
+        return e["event"] == "labeled" and e["label"]["name"] == "status:deferred"
+    return sum(failed(e) and e["created_at"] > approved for e in events)
+
+
+def requeue(number, old):
+    """Put a failed issue back to status:ready, or hand it to the operator at the limit.
+    If its history can't be read this raises before changing anything, so the next run tries again."""
+    def pages(path):
+        found = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + path + "?per_page=100")
+        return [item for page in found for item in page]
+
+    def is_admin(login):
+        return gh("api", "repos/{owner}/{repo}/collaborators/" + login + "/permission")["user"]["permissions"]["admin"]
+
+    # A stale claim is only taken back below, so it isn't in the history yet.
+    failures = failed_attempts(pages("/events"), pages("/reactions"), is_admin) + (old == "status:in-progress")
+    new = "status:needs-decision" if failures >= ATTEMPT_CAP else "status:ready"
+    print(f"#{number}: {failures} failed attempts since its approval, moving it to {new}")
+    subprocess.run(["gh", "issue", "edit", number, "--remove-label", old, "--add-label", new], check=True)
+    if failures >= ATTEMPT_CAP:
+        subprocess.run(["gh", "issue", "comment", number, "--body",
+                        f"Stopped after {failures} failed attempts since the last approval. An admin can add "
+                        "`status:ready` to try again, improve the issue first, or close it."], check=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["wanted"]:
         sys.exit(not wants_review(json.load(sys.stdin)))
@@ -109,6 +147,8 @@ if __name__ == "__main__":
         number = next_unreviewed(prs.values(), " ".join(sys.argv[2:]).split())
         if number:
             print(number, prs[number]["headRefOid"])
+    elif sys.argv[1:2] == ["requeue"]:
+        requeue(*sys.argv[2:])
     elif len(sys.argv) > 1:
         review(*sys.argv[1:])
     elif not jobs_pass(json.load(sys.stdin)):

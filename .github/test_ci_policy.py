@@ -1,4 +1,5 @@
 import re
+import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
-from ci_policy import jobs_pass, next_unreviewed, review, review_ready, verdict, wants_review
+from ci_policy import jobs_pass, next_unreviewed, requeue, review, review_ready, verdict, wants_review
 
 
 class RequiredJobs(unittest.TestCase):
@@ -126,6 +127,80 @@ class Reviewer(unittest.TestCase):
             self.assertIsNone(verdict(reviews, "abc", False))
         self.assertIsNone(verdict([review], "abc", True))
         self.assertEqual(verdict([dict(review, state="COMMENTED")], "abc", True), "COMMENTED")
+
+
+class Requeue(unittest.TestCase):
+    BOT = "github-actions[bot]"
+
+    @staticmethod
+    def event(at, label, actor="Zlyzart", event="labeled"):
+        kind = "Bot" if actor.endswith("[bot]") else "User"
+        return dict(event=event, label={"name": label}, actor=dict(login=actor, type=kind), created_at=f"2026-01-{at:02}T00:00:00Z")
+
+    def deferred(self, *days):
+        return [self.event(day, "status:deferred") for day in days]
+
+    def reclaimed(self, *days):
+        return [e for day in days for e in (self.event(day, "status:in-progress", self.BOT, "unlabeled"),
+                                            self.event(day, "status:ready", self.BOT))]
+
+    def run_requeue(self, events, old="status:deferred", reactions=(), broken=None):
+        """The new status, and the comments made."""
+        def gh(*args):
+            if broken and broken in args[-1]:
+                raise subprocess.CalledProcessError(1, "gh")
+            if args[-1].endswith("/permission"):
+                return {"user": {"permissions": {"admin": "/TimmyMC/" in args[-1]}}}
+            # Two pages, so that a count can't stop at the first.
+            return [events[:1], events[1:]] if args[-1].endswith("/events?per_page=100") else [list(reactions)]
+        with patch("ci_policy.gh", side_effect=gh), patch("ci_policy.subprocess.run") as run, redirect_stdout(StringIO()):
+            try:
+                requeue("5", old)
+            except subprocess.CalledProcessError:
+                run.assert_not_called()
+                raise
+        edit, *comments = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(edit[:-1], ["gh", "issue", "edit", "5", "--remove-label", old, "--add-label"])
+        return edit[-1], [comment[-1] for comment in comments]
+
+    def test_the_third_failure_goes_to_the_operator(self):
+        ready = self.event(1, "status:ready", "TimmyMC")
+        for days in ((2,), (2, 3)):
+            self.assertEqual(self.run_requeue([ready, *self.deferred(*days)]), ("status:ready", []))
+            self.assertEqual(self.run_requeue([ready, *self.reclaimed(*days[1:])], "status:in-progress"), ("status:ready", []))
+        for events, old in ((self.deferred(2, 3, 4), "status:deferred"), (self.reclaimed(2, 3), "status:in-progress"),
+                            (self.deferred(2) + self.reclaimed(3), "status:in-progress"),
+                            (self.reclaimed(2, 3) + self.deferred(4), "status:deferred")):
+            with self.subTest(events=events):
+                status, comments = self.run_requeue([ready, *events], old)
+                self.assertEqual(status, "status:needs-decision")
+                self.assertEqual(len(comments), 1)
+                self.assertIn("status:ready", comments[0])
+
+    def test_a_new_approval_by_an_admin_starts_the_count_again(self):
+        failed = self.deferred(1, 2, 4)
+        def reaction(content, login="TimmyMC"):
+            return dict(content=content, user=dict(login=login, type="User"), created_at="2026-01-03T00:00:00Z")
+        self.assertEqual(self.run_requeue([*failed, self.event(3, "status:ready", "TimmyMC")])[0], "status:ready")
+        for content in ("+1", "rocket"):
+            self.assertEqual(self.run_requeue(failed, reactions=[reaction(content)])[0], "status:ready")
+        # Neither the reconciler, an agent nor another reaction approves anything.
+        for actor in (self.BOT, "Zlyzart"):
+            self.assertEqual(self.run_requeue([*failed, self.event(3, "status:ready", actor)])[0], "status:needs-decision")
+        for other in (reaction("heart"), reaction("rocket", "Zlyzart")):
+            self.assertEqual(self.run_requeue(failed, reactions=[other])[0], "status:needs-decision")
+
+    def test_an_issue_with_unreadable_history_is_left_alone(self):
+        events = [self.event(1, "status:ready", "TimmyMC"), *self.deferred(2)]
+        for broken in ("/events", "/reactions", "/permission"):
+            with self.subTest(broken=broken), self.assertRaises(subprocess.CalledProcessError):
+                self.run_requeue(events, broken=broken)
+
+    def test_the_reconciler_requeues_only_through_the_limit(self):
+        workflow = (Path(__file__).parent / "workflows/reconciler.yml").read_text(encoding="utf-8")
+        self.assertNotIn("--add-label status:ready", workflow)
+        for old in ("status:deferred", "status:in-progress"):
+            self.assertIn(f'ci_policy.py requeue "$n" {old} ||', workflow)
 
 
 class Tokens(unittest.TestCase):
