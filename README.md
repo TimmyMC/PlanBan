@@ -101,7 +101,7 @@ cargo test -p clabby-core  # the fast engine inner loop
 ```
 
 Black-box tests require `node` and `git` on PATH (the offline fake tracker is a node
-script; worktree tests use git).
+script; worktree tests use git). On Linux they also need `tmux` 3.4 or newer.
 
 [`trycmd`]: https://docs.rs/trycmd
 [`assert_cmd`]: https://docs.rs/assert_cmd
@@ -114,6 +114,7 @@ CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what
 - **`Lint & test`** — `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 - **`Coverage`** — `cargo llvm-cov --workspace --fail-under-lines 80`.
 - **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, and the Playwright board suite.
+- **`Board on Linux`** — runs the terminal board in a real terminal (`tmux`).
 - **`Desktop app`** — compiles the Tauri desktop shell (outside the Cargo workspace) and clippies it.
 - **`Markdown links`** — local links and heading anchors in all Markdown. Runs on every PR.
 - **`Gate integrity`** — blocks gate weakening (deleted tests, lowered thresholds, ignored checks).

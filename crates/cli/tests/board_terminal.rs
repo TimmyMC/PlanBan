@@ -49,16 +49,19 @@ impl Board {
         board
     }
 
-    fn tmux(&self, args: &[&str]) -> String {
-        let out = Command::new("tmux")
-            .args(["-u", "-f", "/dev/null", "-S"])
+    fn command(&self, args: &[&str]) -> Command {
+        let mut tmux = Command::new("tmux");
+        tmux.args(["-u", "-f", "/dev/null", "-S"])
             .arg(self.0.path().join("tmux"))
             .args(args)
             .env_remove("TMUX")
             // The board must not find the Rex pane that runs the tests.
-            .env_remove("REX_BLOCK")
-            .output()
-            .expect("this test needs tmux");
+            .env_remove("REX_BLOCK");
+        tmux
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().expect("this test needs tmux");
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "tmux {args:?}: {error}");
         String::from_utf8(out.stdout).unwrap()
@@ -84,11 +87,13 @@ impl Board {
         lines.collect::<Vec<_>>().join("\n")
     }
 
+    /// The board draws links after the text, so a screen only counts once it stays the same.
     fn wait(&self, expected: &str, done: impl Fn(&str) -> bool) -> String {
         let start = Instant::now();
+        let mut last = String::new();
         loop {
             let screen = self.screen();
-            if done(&screen) {
+            if done(&screen) && screen == last {
                 return screen;
             }
             let waited = start.elapsed();
@@ -97,6 +102,7 @@ impl Board {
                 "expected {expected}, but the screen shows:\n{screen}"
             );
             std::thread::sleep(Duration::from_millis(50));
+            last = screen;
         }
     }
 
@@ -110,7 +116,7 @@ impl Board {
 
 impl Drop for Board {
     fn drop(&mut self) {
-        self.tmux(&["kill-server"]);
+        let _ = self.command(&["kill-server"]).output();
     }
 }
 
