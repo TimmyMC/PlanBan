@@ -104,7 +104,7 @@ jobs:
           title="Trunk is red and Claude found no fix"
           body="CI failed twice: $RUN_URL
           Why there is no fix: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
-          issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+          issue=$(gh issue list --state open --author "github-actions[bot]" --limit 100 --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
           else gh issue create --title "$title" --assignee "$OWNER" --body "$body"; fi

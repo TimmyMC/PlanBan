@@ -1,7 +1,7 @@
 name: Token health
 
-# Reports tokens that expired or soon will as an issue for the owner, because otherwise the
-# only sign is automation that quietly stops. Closes it once they all work.
+# Reports tokens that are missing, expired or about to expire as an issue for the owner, because
+# otherwise the only sign is automation that quietly stops. Closes it once they all work.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -47,14 +47,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+          issue=$(gh issue list --state open --author "github-actions[bot]" --limit 100 --json number,title \
             --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
           body="$RUNNER_TEMP/problems.md"
           if ! grep -q . "$body"; then
             if [ -n "$issue" ]; then gh issue close "$issue" --comment "All tokens work again."; fi
             exit 0
           fi
-          printf '\n%s\n' "Replace each one in the [Actions secrets]($SETTINGS), or delete it if nothing uses it. \`claude setup-token\` makes a new Claude login. This issue closes by itself once they all work." >> "$body"
+          printf '\n%s\n' "Save a new value for each one in the [Actions secrets]($SETTINGS). If nothing needs it anymore, remove it there and from the workflows. \`claude setup-token\` makes a new Claude login. This issue closes by itself once they all work." >> "$body"
           if [ -n "$issue" ]; then
             gh issue edit "$issue" --body-file "$body"
           else
