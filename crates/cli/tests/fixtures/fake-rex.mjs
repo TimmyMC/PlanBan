@@ -1,10 +1,10 @@
 // A stand-in for the Rex CLI. State lives in rex.json beside this script:
-// { blocks: [{ block_id, window_id, label, cwd, argv, split, beside, records }], focused, fail }
+// { blocks: [{ block_id, window_id, label, cwd, argv, split, beside, env, records }], focused, fail }
 // `clients` replaces the one connected device, and `owner` is the device last used on the board.
 // `refuse` is the error a device answers a client action with, and `silent` leaves it unanswered.
 // `fail` is "before-run", "after-run" or "all", to interrupt a start, or "hang".
 // With "vanish" a new pane closes at once.
-// Every call is appended to rex-calls.log. Only `run`, `focus` and `block close` change the state.
+// Every call is appended to rex-calls.log. Only `run`, `focus`, `block close` and `block rename` change the state.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const file = new URL("rex.json", import.meta.url);
@@ -13,7 +13,7 @@ const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
 const print = (value) => console.log(JSON.stringify(value));
 const stop = (code, message) => {
-  if (["run", "focus"].includes(args[0]) || args[1] === "close") writeFileSync(file, JSON.stringify(state));
+  if (["run", "focus"].includes(args[0]) || ["close", "rename"].includes(args[1])) writeFileSync(file, JSON.stringify(state));
   if (message) console.error(message);
   process.exit(code);
 };
@@ -36,6 +36,7 @@ if (args[0] === "-C") {
   const argv = args.slice(args.indexOf("--") + 1);
   const split = args.find((a) => a.startsWith("--split="))?.slice(8);
   const placed = { block_id, window_id: "window:1", split, beside: option("-b") };
+  if (args.includes("--env")) placed.env = option("--env");
   if (state.fail !== "vanish") state.blocks.push({ ...placed, label: option("--label"), cwd: option("-c"), argv });
   if (state.fail === "after-run") stop(1, "connection lost");
   print({ window_id: "window:1", block_ids: [block_id] });
@@ -52,6 +53,10 @@ if (args[0] === "-C") {
   const open = state.blocks.filter((b) => b.block_id !== args.at(-1));
   if (open.length === state.blocks.length) stop(3, "not found");
   state.blocks = open;
+} else if (args[0] === "block" && args[1] === "rename") {
+  const block = state.blocks.find((b) => b.block_id === args.at(-2));
+  if (!block) stop(3, "not found");
+  block.label = args.at(-1);
 } else if (args[0] === "focus") {
   const target = args.at(-1);
   if (target !== "block:board" && !state.blocks.some((b) => b.block_id === target)) stop(3, "not found");

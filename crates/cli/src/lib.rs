@@ -47,6 +47,13 @@ pub enum Command {
     },
     /// Refine an issue with an agent in a Rex pane, or go back to that conversation.
     Refine { key: String },
+    /// For agents: report that all work in this idea or refining pane is complete. An open
+    /// board then closes the pane once the turn ends.
+    Done {
+        /// Withdraw the report, because there is more to do.
+        #[arg(long)]
+        undo: bool,
+    },
     /// Focus an issue's agent in Rex, or the board when no issue is given.
     Focus { key: Option<String> },
     /// Remove an issue's workspace if nothing would be lost. Without an issue,

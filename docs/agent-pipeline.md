@@ -144,6 +144,11 @@ and the owner approves protected changes.
    answer, you must ask with your question tool, which keeps the pane open. A question in plain
    text is closed unseen. Without such a tool, put the question in a comment on the issue.
 
+   A session opened with `+ Idea` or `Refine` that goes on to build something keeps its pane until it
+   [reports completion](../.claude/skills/refine-issue/SKILL.md#8-report-completion). Report only
+   after the PR is merged or given up, trunk is verified, the run is checked and your own worktrees
+   are removed. Never report with an open question or undelivered work.
+
 Interrupt only for a decision, missing access, required human review,
 exhausted retries or unsafe cleanup. Give the direct link and smallest action.
 On resumption, re-read GitHub and local state before repeating an operation.

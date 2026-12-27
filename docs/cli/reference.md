@@ -21,6 +21,7 @@ Commands:
   board     Browse and start issues on a keyboard-driven board
   start     Start an agent on an issue in its own worktree and Rex pane, or reopen it there
   refine    Refine an issue with an agent in a Rex pane, or go back to that conversation
+  done      For agents: report that all work in this idea or refining pane is complete. An open board then closes the pane once the turn ends
   focus     Focus an issue's agent in Rex, or the board when no issue is given
   release   Remove an issue's workspace if nothing would be lost. Without an issue, releases every workspace whose work has been delivered, and closes the panes of their finished agents
   issue     Issue operations
@@ -119,6 +120,21 @@ Arguments:
 
 Options:
       --config <CONFIG>  Path to clabby.toml (default: discovered from the current directory upward)
+  -h, --help             Print help
+
+```
+
+## `clabby done`
+
+```console
+$ clabby done --help
+For agents: report that all work in this idea or refining pane is complete. An open board then closes the pane once the turn ends
+
+Usage: clabby[EXE] done [OPTIONS]
+
+Options:
+      --config <CONFIG>  Path to clabby.toml (default: discovered from the current directory upward)
+      --undo             Withdraw the report, because there is more to do
   -h, --help             Print help
 
 ```

@@ -39,6 +39,9 @@ async fn main() -> Result<()> {
     if matches!(cli.command, Command::Board) {
         board::require_terminal()?;
     }
+    if let Command::Done { undo } = cli.command {
+        return cmd_done(undo).await; // its pane may be outside the project's folder
+    }
     let config = load_config(cli.config.as_deref())?;
     let log = log::install(&config, &cli.command);
     let key = issue_key(&cli.command).map(str::to_owned);
@@ -108,6 +111,7 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             }
             Ok(())
         }
+        Command::Done { undo } => cmd_done(undo).await,
         Command::Focus { key } => match key {
             Some(key) => rex::focus(&workspace::agent_pane(db, &key).await?)
                 .await
@@ -232,6 +236,13 @@ fn load_config(path: Option<&Path>) -> Result<Config> {
         None => Config::discover(std::env::current_dir()?)
             .context("discovering clabby.toml (use --config to point at one)"),
     }
+}
+
+async fn cmd_done(undo: bool) -> Result<()> {
+    if let Some(message) = workspace::done(undo).await? {
+        println!("{message}");
+    }
+    Ok(())
 }
 
 async fn cmd_sync(config: &Config, db: &Db) -> Result<()> {

@@ -992,6 +992,67 @@ launch = ["agent-one", "/refine {{ key }}"]
     }
 
     #[test]
+    fn an_agent_reports_completion_only_for_its_own_refining_pane() {
+        let p = Project::new();
+        let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
+        let refine = "\n[refine]\nfrom = [\"Ready\"]\ncwd = \".\"\nlaunch = [\"agent-one\"]\n";
+        p.write("repo/clabby.toml", &(config + refine));
+        p.run(&["sync"]).success();
+        p.run(&["refine", "PROJ-1"]).success();
+        p.run(&["refine", "PROJ-2"]).success();
+        p.run(&["start", "PROJ-1"]).success();
+        let env = p.panes()[0]["env"].as_str().unwrap().to_owned();
+        let program = PathBuf::from(env.strip_prefix("CLABBY=").unwrap());
+        assert!(program.is_file(), "the agent can run {program:?}");
+        assert_eq!(p.panes()[2]["env"], Value::Null);
+
+        let labels = || {
+            let panes = p.panes();
+            let labels = panes
+                .iter()
+                .map(|b| b["label"].as_str().unwrap().to_owned());
+            labels.collect::<Vec<_>>()
+        };
+        // Works outside the project's folder too.
+        let done = |block: &str, args: &[&str]| {
+            let mut cmd = p.command(&["done"]);
+            cmd.args(args).env("CLABBY", &program);
+            cmd.current_dir(p.path("origin.git"));
+            cmd.env("REX_BLOCK", block).assert()
+        };
+        let before = labels();
+        done("block:100", &["--undo"]).success().stdout("");
+        for _ in 0..2 {
+            let reported = done("block:100", &[]).success();
+            reported.stdout(contains("closes this pane once your turn ends"));
+            let complete = "Refine PROJ-1 (complete, closes by itself)";
+            assert_eq!(labels(), [complete, &before[1], &before[2]]);
+        }
+        // The pane is still the one to return to, until it closes.
+        p.run(&["refine", "PROJ-1"]).success();
+        assert_eq!(p.panes().len(), 3);
+        done("block:100", &["--undo"])
+            .success()
+            .stdout(contains("withdrawn"));
+        assert_eq!(labels(), before);
+
+        // The pane of a started issue, and one that Clabby did not open.
+        let elsewhere = "Clabby did not open this pane for an idea or for refining";
+        for block in ["block:102", "block:board"] {
+            done(block, &[]).failure().stderr(contains(elsewhere));
+        }
+        let unset = |name: &str| {
+            let mut cmd = p.command(&["done"]);
+            cmd.env("REX_BLOCK", "block:100").env("CLABBY", &program);
+            cmd.env_remove(name).assert().failure()
+        };
+        unset("REX_BLOCK").stderr(contains(elsewhere));
+        // A pane that only has a similar label.
+        unset("CLABBY").stderr(contains(elsewhere));
+        assert_eq!(labels(), before);
+    }
+
+    #[test]
     fn start_can_use_another_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1", "--agent", "nope"])

@@ -43,7 +43,7 @@ If this changes the issue's shape, confirm the move, then:
 
 - **Already handled →** close an existing issue:
   `gh issue close <N> --reason "not planned" --comment "<why, + where the work now lives>"`.
-  For an idea, say where it is handled and stop.
+  For an idea, say where it is handled and go to §7.
 - **Too broad → split.** Follow the tracker guide for parent links and blockers. A sibling that you
   grilled to the end is saved like any other grilled issue. The rest start at `status:unrefined`.
 - **Too narrow →** fold the missing case in, or note the related issue it pairs with.
@@ -176,7 +176,7 @@ Then re-read the issue, check the saved body and dependency links, and give the 
 [#274](https://github.com/TimmyMC/PlanBan/issues/274) collects ideas that agents had while working.
 Read it with `node scripts/read-issue.mjs 274`, which leaves out comments from people without write
 access. When enough ideas are waiting to be worth the operator's time, offer once to go through
-them. Otherwise finish without mentioning it.
+them. Otherwise go to §8 without mentioning it.
 
 Take the ideas one at a time, and say when the operator would use each:
 
@@ -198,3 +198,24 @@ when exactly one comment matches:
   gh api -X DELETE "repos/{owner}/{repo}/issues/comments/$ids"
 )
 ```
+
+## 8. Report completion
+
+In a pane that Clabby opened, `CLABBY` holds the path of its program. Run this in Bash as your very
+last step, and an open board closes the pane once your turn ends:
+
+```bash
+[ -z "$CLABBY" ] || "$CLABBY" done
+```
+
+The operator no longer sees the pane after that, so report only when all of this is true:
+
+- The issue is saved, already handled or dropped, and §7 is dealt with.
+- No question of yours is open, and the operator isn't still deciding, such as on a draft.
+- Nothing is undelivered. If the session went on to build something, first finish
+  [the execution procedure](../../../docs/agent-pipeline.md#execution): the PR is merged or given up,
+  trunk is verified, the run is checked and your own worktrees are removed.
+
+A later message from the operator withdraws the report. Report again once that is done too. If a
+message reaches you in the same turn after you reported, run `"$CLABBY" done --undo` before you
+answer it.
