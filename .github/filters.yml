@@ -8,7 +8,7 @@
 #   --------------------------------------|-----------|----------|----------|---------|---------------
 #   crates/**, Cargo.*, diesel.toml       |    run    |   run    |    -     |   run   |     run
 #   rust-toolchain.toml                   |    run    |   run    |    -     |   run   |     run
-#   docs/cli/** (tested transcripts)      |    run    |   run    |    -     |   run   |     run
+#   docs/cli/**, .github/ux-trial/**      |    run    |   run    |    -     |   run   |     run
 #   ui/**                                 |    -      |    -     |   run    |   run   |     run
 #   src-tauri/**                          |    -      |    -     |    -     |   run   |     run
 #   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run   |     run
@@ -44,6 +44,7 @@ rust: &rust
   - 'docs/cli/**'
   - 'Cargo.toml'
   - 'Cargo.lock'
+  - '.github/ux-trial/**'
   - &toolchain 'rust-toolchain.toml'
   - *ci
 

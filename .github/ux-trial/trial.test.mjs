@@ -1,0 +1,135 @@
+// node --test .github/ux-trial/trial.test.mjs
+//
+// Needs Docker and a Linux build of clabby: target/debug/clabby, or the path in CLABBY_PROGRAM.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { comment, marker } from "./post.mjs";
+import { request } from "./request.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const box = `ux-trial-test-${process.pid}`;
+const secret = "canary-5f1c";
+const inBox = (...args) => execFileSync("docker", ["exec", box, ...args], { encoding: "utf8" });
+const pictures = mkdtempSync(join(tmpdir(), "trial-"));
+let server;
+let answers;
+
+async function use(name, args = {}) {
+  const params = { name, arguments: args };
+  server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
+  const { result } = JSON.parse((await answers.next()).value);
+  return { text: result.content[0].text, picture: result.content[1]?.data, failed: result.isError };
+}
+
+async function until(what, done) {
+  for (let i = 0; i < 30; i++) {
+    const { text } = await use("panes");
+    if (done(text)) return text;
+    await new Promise((next) => setTimeout(next, 500));
+  }
+  assert.fail(`${what}, but these panes are open:\n${(await use("panes")).text}`);
+}
+
+before(() => {
+  const program = process.env.CLABBY_PROGRAM ?? "target/debug/clabby";
+  const env = { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: secret, GH_TOKEN: secret };
+  const tar = execFileSync("bash", [`${here}/pack.sh`, program], { maxBuffer: 1024 ** 3 });
+  execFileSync("bash", [`${here}/start.sh`, box], { input: tar, env, stdio: ["pipe", "inherit", "inherit"] });
+  server = spawn("node", [`${here}/tools.mjs`, box, pictures], { env, stdio: ["pipe", "pipe", "inherit"] });
+  answers = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+});
+
+after(() => {
+  server?.kill();
+  execFileSync("docker", ["rm", "-f", box], { stdio: "ignore" });
+});
+
+test("the box reaches no network", () => {
+  // By address too, so that it isn't only the name lookup that fails.
+  const reach = `Promise.allSettled(["https://github.com", "https://1.1.1.1"].map((url) =>
+    fetch(url, { signal: AbortSignal.timeout(8000) }))).then((all) => console.log(all.map((r) => r.status).join()))`;
+  assert.equal(inBox("node", "-e", reach).trim(), "rejected,rejected");
+  const interfaces = inBox("sh", "-c", "ls /sys/class/net").trim();
+  assert.equal(interfaces, "lo");
+  // The same check notices a network.
+  const open = execFileSync("docker", ["run", "--rm", "ux-trial", "node", "-e", reach], { encoding: "utf8" });
+  assert.match(open, /fulfilled/);
+});
+
+test("the box sees no secret, Docker or file of this computer", async () => {
+  await use("open", { columns: 57, rows: 30 }); // the program's own process counts too
+  const seen = inBox("sh", "-c", "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'");
+  assert.match(seen, /CLABBY_REX=/);
+  assert.ok(!seen.includes(secret));
+  const { Mounts, HostConfig } = JSON.parse(execFileSync("docker", ["inspect", box], { encoding: "utf8" }))[0];
+  assert.deepEqual(Mounts, []);
+  assert.equal(HostConfig.Privileged, false);
+  assert.deepEqual(HostConfig.CapDrop, ["ALL"]);
+  assert.equal(inBox("sh", "-c", "ls /var/run/docker.sock 2>/dev/null || true"), "");
+  assert.equal(inBox("id", "-un").trim(), "node");
+});
+
+test("an idea is followed from the tap to its end", async () => {
+  const board = await use("open", { columns: 57, rows: 30 });
+  assert.match(board.text, /\+ Idea/);
+  assert.equal(Buffer.from((await use("look")).picture, "base64").subarray(1, 4).toString(), "PNG");
+  await use("tap", { text: "+ Idea" });
+  const open = await until("a tap opens a pane", (panes) => panes.includes("Refine a new idea"));
+  const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
+  assert.equal((await use("phone")).text, `show ${pane}`);
+
+  await use("type", { text: "dark mode", pane });
+  await use("press", { key: "enter", pane });
+  await until("the agent has a draft", (panes) => panes.includes("Refine a new idea (done)"));
+  await use("type", { text: "yes", pane });
+  await use("press", { key: "enter", pane });
+  await until("the finished idea's pane closes", (panes) => !panes.includes("Refine a new idea"));
+});
+
+test("a stand-in can wait, end and be closed", async () => {
+  await use("open", { columns: 160, rows: 45 });
+  await use("press", { key: "n" });
+  const open = await until("n opens a pane", (panes) => panes.includes("Refine a new idea"));
+  const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
+  await use("press", { key: "ctrl+u", pane });
+  await use("type", { text: "permission", pane });
+  await use("press", { key: "enter", pane });
+  await until("it waits", (panes) => panes.includes("(blocked permission)"));
+  await use("end_agent", { pane });
+  await until("it ended", (panes) => !panes.includes("(blocked permission)"));
+  await use("close_pane", { pane });
+  assert.ok((await use("look", { pane })).failed);
+});
+
+test("the request is the closing issue, the operator's words or another issue", () => {
+  const of = (body, ...closes) => request({ body, closingIssuesReferences: closes.map((number) => ({ number })) });
+  assert.deepEqual(of("Closes #357", 357).closes, [357]);
+  const chat = 'Panes pile up.\r\n\r\nAsked for in chat: "pressing idea opens a new pane every time".\r\n\r\nSee #12 and other/repo#9.';
+  assert.deepEqual(of(chat), { closes: [], quotes: ["pressing idea opens a new pane every time"], linked: [12] });
+  assert.deepEqual(of('The label said "waiting for review" before.').quotes, []);
+});
+
+test("a report shows only its own pictures and mentions nobody", () => {
+  const report = "![Phone](screen-1.png) ![x](https://evil.test/x.png) @TimmyMC <!-- ux-trial other -->";
+  const session = { duration_ms: 90_000, usage: { input_tokens: 5, cache_read_input_tokens: 7, output_tokens: 3 } };
+  const body = comment({ head: "abc", report, session, pictures: { "screen-1.png": "https://ours/1.png" }, run: "R" });
+  assert.ok(body.startsWith(marker("abc")));
+  assert.ok(body.includes("![Phone](https://ours/1.png)"));
+  assert.ok(!body.includes("evil.test") && !body.includes("@TimmyMC"));
+  assert.equal(body.split("<!--").length, 2);
+  assert.match(body, /1\.5 minutes, 5 tokens read, 7 from cache, 3 written/);
+  assert.match(comment({ head: "abc", report: "", run: "R" }), /could not run.*not count as passed/s);
+});
+
+test("the agent's instructions name every tool", () => {
+  const guide = readFileSync(`${here}/../../docs/agents/ux-review.md`, "utf8");
+  const names = readFileSync(`${here}/tools.mjs`, "utf8").matchAll(/^ {2}(\w+): \{\n {4}description/gm);
+  const missing = [...names].map(([, name]) => name).filter((name) => !guide.includes(`\`${name}\``));
+  assert.deepEqual(missing, []);
+});

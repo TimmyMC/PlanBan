@@ -66,20 +66,6 @@ and the owner approves protected changes.
    Repeat enough to distinguish a gain from noise. Drop the change unless the
    measured gain justifies the extra complexity.
 
-   **Try it.** If the change alters what a person sees or types on the board or in a command,
-   its output or its errors, have a fresh agent use the program. Skip this for other changes and
-   for the paused desktop app. Build `clabby`, then give a new subagent, or a new `claude` or
-   `codex` session, only the issue number, the path of the built program and
-   [these instructions](agents/ux-review.md). Don't share the diff or your reasoning.
-
-   If the main action of the change, or the end of what it opens or creates, could not be tried, the
-   trial is `blocked`, not `pass`. Say in the PR, and in a comment on its issue if there is one, what
-   the operator should try after the merge.
-
-   Fix each finding about the changed behavior that is confusing, slow, broken or clumsy, and
-   have the agent try it again. Matters of taste and ideas beyond the issue don't block: they
-   go to #274 like your own ideas.
-
    **Check before publishing.** Run `just ci`, the affected checks in
    [testing.md](testing.md) and `bash scripts/gate-guard.sh origin/trunk`.
    Give reviewers fresh contexts without your plan or session.
@@ -106,9 +92,6 @@ and the owner approves protected changes.
    Include the example outcome, review choice and rationale, and for performance
    work the before/after numbers, run count and complexity cost.
 
-   For a trial, say what was tried, at which sizes and what came of it. If Rex was unavailable,
-   use `blocked` and say that the board was not tried.
-
    ```text
    - review | pass | none | combined because only a broken link changed
    ```
@@ -120,7 +103,11 @@ and the owner approves protected changes.
    and CI. Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
-   the head after every push. Update the owned branch only for a conflict, or
+   the head after every push. If the PR was [tried](#trial), fix each finding of kind `fix` about the
+   changed behavior. Each push gets a new trial. Ideas in the report go to #274 like your own. If the
+   main action of the change, or the end of what it opens or creates, could not be tried, say in the
+   PR, and in a comment on its issue if there is one, what the operator should try after the merge.
+   Update the owned branch only for a conflict, or
    to fix a red trunk, and retest. Never force-push to resolve a conflict.
 6. **Verify.** Leave approval to the independent reviewer and merge to GitHub
    automation or the owner. Verify the actual review on the current commit.
@@ -218,6 +205,42 @@ An addition nobody asked for blocks the merge, unless a criterion, safety or dat
 be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
 points never do.
 
+### Trial
+
+If a PR changes what a person sees or types, a fresh agent uses the program before the code review,
+once per commit. It gets the issue or the quoted request and
+[these instructions](agents/ux-review.md), but not the diff. The report and its screenshots appear as
+a comment on the PR. The code review reads it and requests changes for each finding of kind `fix`
+that it can confirm.
+
+A PR is tried if it changes `crates/cli/src/`, `crates/core/src/` or the migrations, unless its title
+starts with `build`, `chore`, `ci`, `docs`, `refactor`, `style` or `test`. So choose the type by what
+a person notices.
+
+The agent works in a container with the real Rex, a sample project, stand-in agents and a pretend
+phone, so it can press everything. It stops after 15 minutes. If the trial can't run, the PR says so,
+and it doesn't count as passed.
+
+It can't cover:
+
+- a real iPhone: gestures, the keyboard, fonts, exact colors and how fast it switches panes
+- real Claude or Codex sessions, and the prompts in `work.toml`
+- the real GitHub board, its pull requests and its approvals
+- anything that only happens on Windows
+- the paused desktop app
+
+Everything about it is in [`.github/ux-trial/`](../.github/ux-trial/). `start.toml` and the stand-ins
+there may change together with the program, and a PR is tried with its own. The rest always comes from
+trunk. To update Rex, change its address and checksum in the `Dockerfile`.
+
+You can also run one yourself, with Docker and a Linux build of `clabby`. `request.md` holds the
+issue or the quoted request:
+
+```bash
+.github/ux-trial/pack.sh target/debug/clabby > trial.tar
+.github/ux-trial/run.sh report request.md < trial.tar
+```
+
 ### Testing the reviewer
 
 Run `python review-cases/run.py` from the repository root whenever the ordinary
@@ -289,6 +312,7 @@ to" is never a control.
 | **Implementer** (local Codex or Claude Code authed as the **Zlyzart** bot) | branch, push, open ready-for-review PRs, comment, non-protected labels | *can* submit reviews (PR-write includes that), but its approval is **inert**: not an `OWNERS` login (can't clear a gate), not in `REVIEWER_LOGINS` (can't trigger auto-merge), and GitHub blocks self-approval. Cannot push to trunk or merge. |
 | **Reviewer** (the installed Claude **GitHub App**) | submit reviews, approve → auto-merge *ordinary* PRs | cannot clear a gate change (not an `OWNERS` login) or approve its own work |
 | **Refiner** (CI Claude via `agent-refine`, runs on **untrusted** issue text) | comment on issues, set non-protected labels, read the repo | runs as the Actions `GITHUB_TOKEN` (can't approve PRs or trigger downstream workflows) with `contents: read` (no code write) and tools `Bash(gh:*),Read,Grep,Glob` (no merge). It processes **any** public author's issue body, so it is the pipeline's prompt-injection **front door** — bounded to issue/label bookkeeping on an ephemeral runner. |
+| **Trial agent** (CI Claude in `agent-review`, sees an **untrusted** screen) | use the program in the box, write a report | has no shell, files or network, only the tools in `tools.mjs`, and its job can only read the repository. The program under test runs in a container without network, secrets or mounts. A separate job without a model posts the report. An injected report could mislead the reviewer, which treats it as untrusted. |
 | **CI `GITHUB_TOKEN`** | run checks, read | cannot approve PRs at all (GitHub blocks the Actions token), nor trigger further workflows |
 
 > **There is no GitHub permission for "open a PR but never approve."** Reviews live under the same

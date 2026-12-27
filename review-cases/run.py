@@ -18,16 +18,16 @@ def reviewer():
     # Keep the workflow authoritative. Fail loudly if its structure changes.
     workflow = (HERE.parent / ".github/workflows/agent-review.yml").read_text("utf8")
     model, = re.findall(
-        r"--model \$\{\{ steps\.pick\.outputs\.lightweight == 'true' && '[^']+' \|\| '([^']+)' }}",
+        r"--model \$\{\{ needs\.pick\.outputs\.lightweight == 'true' && '[^']+' \|\| '([^']+)' }}",
         workflow,
     )
     block, = re.findall(r"^          prompt: \|\n((?:            .*\n|\n)+)", workflow, re.M)
     prompt = textwrap.dedent(block)
-    for name, value in [("github.repository", "local/project"), ("steps.pick.outputs.pr", "2"),
-                        ("steps.pick.outputs.head", "abc1234")]:
+    for name, value in [("github.repository", "local/project"), ("needs.pick.outputs.pr", "2"),
+                        ("needs.pick.outputs.head", "abc1234")]:
         prompt = prompt.replace("${{ " + name + " }}", value)
     prompt = re.sub(
-        r"\$\{\{ steps\.pick\.outputs\.(?:human|lightweight) == 'true' && .*? \|\| '([^']+)' }}",
+        r"\$\{\{ needs\.pick\.outputs\.(?:human|lightweight) == 'true' && .*? \|\| '([^']+)' }}",
         r"\1", prompt,
     )
     if "${{" in prompt or "## Submit" not in prompt or "REQUEST_CHANGES" not in prompt:
