@@ -286,6 +286,31 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+  board-linux:
+    name: Board on Linux
+    needs: changes
+    runs-on: ubuntu-latest
+    if: needs.changes.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node (offline fake tracker)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Use the board in a real terminal
+        run: cargo test -p clabby --test board_terminal
+
   frontend:
     name: Frontend
     needs: changes
@@ -407,7 +432,7 @@ jobs:
 
   ci-complete:
     name: CI complete
-    needs: [changes, gate-integrity, secret-scan, markdown-links, check, coverage, frontend, desktop]
+    needs: [changes, gate-integrity, secret-scan, markdown-links, check, coverage, board-linux, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
     steps:

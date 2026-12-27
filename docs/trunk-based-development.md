@@ -46,6 +46,7 @@ The auto-merge job starts only after **every** CI job passes:
 | ------------------- | ---------------------------------------------------------- |
 | `Lint & test`       | `cargo fmt --check`, `clippy -D warnings`, full test suite |
 | `Coverage`          | `cargo llvm-cov --fail-under-lines 80`                     |
+| `Board on Linux`    | the terminal board in a real terminal (`tmux`)             |
 | `Frontend`          | frontend `tsc`+`vite` build, Biome lint, Playwright e2e    |
 | `Desktop app`       | compiles the Tauri desktop shell + `clippy -D warnings`    |
 | `Secret scanning`   | gitleaks over the diff                                     |
