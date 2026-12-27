@@ -166,7 +166,7 @@ async fn awaits_idea(pane: &Pane) -> Result<bool> {
 
 /// The idea pane a board opened last, until its agent has the idea. An agent may take a turn just
 /// to ask for it, and that turn looks the same in Rex as any later one. Codex does, and reports no
-/// state before it.
+/// state before it. Claude waits for the idea at once, and reports idle as soon as it opens.
 // ponytail: forgotten when the board closes, after which `n` can open one pane too many.
 pub struct Asking {
     pub pane: Pane,
@@ -180,7 +180,8 @@ impl Asking {
         let mine = ideas.iter().find(|(pane, _)| *pane == self.pane);
         let activity = mine.map(|(_, activity)| *activity);
         self.rested |= matches!(activity, Some(Activity::Idle | Activity::TurnFinished));
-        !(self.rested && activity == Some(Activity::Working))
+        // Working, or already asking for something.
+        !(self.rested && activity > Some(Activity::TurnFinished))
     }
 }
 
@@ -533,4 +534,34 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
         outcome.blocked.insert(key.clone(), blocked);
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idea_pane_waits_until_its_agent_works_after_a_rest() {
+        use Activity::*;
+        let pane = Pane {
+            session: "session:1".into(),
+            block: Some("block:1".into()),
+        };
+        // What each agent reports from opening until it has the idea.
+        let claude = [Unknown, Idle];
+        let codex = [Unknown, Working, TurnFinished, Idle];
+        for before in [&claude[..], &codex] {
+            for has_idea in [Working, NeedsPermission, NeedsAttention] {
+                let asked = pane.clone();
+                let mut asking = Asking {
+                    pane: pane.clone(),
+                    rested: false,
+                };
+                let ideas = |activity| [(asked.clone(), activity)];
+                let mut still = |activity| asking.still(&ideas(activity));
+                assert!(before.iter().all(|activity| still(*activity)), "{before:?}");
+                assert!(!still(has_idea), "{before:?}, then {has_idea:?}");
+            }
+        }
+    }
 }
