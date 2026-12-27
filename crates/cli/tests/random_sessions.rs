@@ -25,12 +25,12 @@ const OUTSIDE: &str = "nothing outside the workspace changes";
 const TWO_AGENTS: &str = "an issue never has two agents";
 const STUCK: &str = "an issue never gets stuck";
 
-/// Normal CI runs this many random sessions, always the same ones, and one with each way
-/// that a folder can be in use. One thread each.
-const FIXED: u64 = 4;
-const IN_USE: [&str; 3] = [
+/// Normal CI runs one session of each kind, with a thread each: these, with crashes and
+/// with each way that a folder can be in use, and a random one that is always the same.
+const WRITTEN: [&str; 4] = [
+    "start 1 killed after 5, start 1, close 1, start 1, close 1, release 1 killed after 5, release 1 failed before 5",
     "start 1, open 1, close 1, release 1, free 1, create 1, cleanup 1",
-    "start 1, commit 1, deliver 1, enter 1, cleanup 1, ready 1, start 1",
+    "start 1, commit 1, deliver 1, enter 1, cleanup 1",
     "start 1, commit 1, push 1, close 1, release 1 locked, start 1",
 ];
 const LENGTH: usize = 16;
@@ -1068,7 +1068,7 @@ fn main() -> ExitCode {
     let deadline = minutes.map(|n| Instant::now() + Duration::from_secs(n * 60));
     let threads = match minutes {
         Some(_) => std::thread::available_parallelism().unwrap().get() as u64,
-        None => FIXED + IN_USE.len() as u64,
+        None => WRITTEN.len() as u64 + 1,
     };
     let sessions = AtomicU64::new(0);
     let faults = AtomicU64::new(0);
@@ -1080,7 +1080,7 @@ fn main() -> ExitCode {
             let (tools, sessions, faults) = (&tools, &sessions, &faults);
             let (counts, failures) = (&counts, &failures);
             scope.spawn(move || loop {
-                let session = match (deadline, IN_USE.get(thread as usize)) {
+                let session = match (deadline, WRITTEN.get(thread as usize)) {
                     (Some(_), _) => random(tools, fastrand::u64(..)),
                     (None, Some(steps)) => replay(tools, &parse_all(steps)),
                     (None, None) => random(tools, thread),

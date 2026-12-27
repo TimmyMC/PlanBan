@@ -131,8 +131,8 @@ After every step, these rules must hold:
   be released and started again, also while its folder is in use, unless deleting it has begun. Once
   nothing uses a released folder, the next cleanup removes it, unless it has new work.
 
-`cargo test` runs a few fixed sessions, including one for each way a folder can be in use, so that
-the test itself keeps working. After every merge,
+`cargo test` runs a few fixed sessions, one with crashes and one for each way a folder can be in use
+among them, so that the test itself keeps working. After every merge,
 the `Random sessions` workflow runs new ones for 15 minutes. It shortens the first failure of each
 rule and opens a `type:bug` issue with the steps and a command to replay them, unless one is
 already open for that rule. It never blocks a merge.
