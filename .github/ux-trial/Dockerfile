@@ -5,7 +5,7 @@ FROM node:22-trixie-slim
 # Chromium only turns a captured screen into a picture. It runs in here because the program
 # decides what is on that screen.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates chromium curl fonts-dejavu-core git procps \
+  && apt-get install -y --no-install-recommends ca-certificates chromium curl fonts-dejavu-core git \
   && rm -rf /var/lib/apt/lists/*
 
 # To update Rex, take the address and checksum of rex-linux-amd64.tar.gz from
@@ -24,5 +24,5 @@ COPY rex.mjs /opt/rex.mjs
 RUN mkdir /trial && chown node /trial
 USER node
 WORKDIR /trial
-ENV CLABBY_REX="node /opt/rex.mjs" TERM=xterm-256color LANG=C.UTF-8 PATH="/trial:$PATH"
+ENV CLABBY_REX="node /opt/rex.mjs" TERM=xterm-256color LANG=C.UTF-8 PATH="$PATH:/trial"
 CMD ["sleep", "infinity"]

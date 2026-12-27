@@ -5,13 +5,12 @@
 //
 // BOX is the container that start.sh started. PICTURES is a folder for the screenshots.
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const [box, pictures] = process.argv.slice(2);
-mkdirSync(pictures, { recursive: true });
-// After this many seconds the agent may only write its report.
-const deadline = Date.now() + Number(process.env.TRIAL_SECONDS || 720) * 1000;
+// After 12 minutes the agent may only write its report. run.sh stops it after 15.
+const deadline = Date.now() + 720_000;
 
 // Rex leaves out the background of inverted text, and a terminal shows links as plain text.
 const STYLE = `<style>[style*="invert"] { background: #fff; color: #000 } a { color: inherit; text-decoration: none }</style>`;
@@ -73,10 +72,6 @@ async function screen(pane) {
   return `${pane.name}:\n${last.trimEnd()}`;
 }
 
-async function resize(pane, columns, rows) {
-  await call(pane, "resize", { columns, rows });
-}
-
 const target = { pane: { type: "string", description: "Such as pane2. The last opened if left out" } };
 const number = { type: "integer", minimum: 1, maximum: 400 };
 const size = { columns: number, rows: number };
@@ -99,7 +94,7 @@ const tools = {
       const pane = { command: `clabby ${command}`, block };
       pane.name = `pane${panes.push(pane)}`;
       current = pane.name;
-      await resize(pane, columns, rows);
+      await call(pane, "resize", { columns, rows });
       return screen(pane);
     },
   },
@@ -120,8 +115,9 @@ const tools = {
       const to = await find(pane);
       if (text) {
         const found = (await lines(to)).flatMap((line, i) => {
-          const at = line.indexOf(text);
-          return at < 0 ? [] : [[[...line.slice(0, at)].length + Math.ceil([...text].length / 2), i + 1]];
+          const before = line.split(text).slice(0, -1);
+          const start = (n) => [...before.slice(0, n + 1).join(text)].length;
+          return before.map((_, n) => [start(n) + Math.ceil([...text].length / 2), i + 1]);
         });
         if (!found.length) throw new Error(`"${text}" is not on the screen`);
         if (found.length > 1) {
@@ -152,7 +148,7 @@ const tools = {
     required: ["columns", "rows"],
     async run({ columns, rows, pane }) {
       const to = await find(pane);
-      await resize(to, columns, rows);
+      await call(to, "resize", { columns, rows });
       return screen(to);
     },
   },

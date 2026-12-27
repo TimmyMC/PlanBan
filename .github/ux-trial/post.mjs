@@ -11,14 +11,15 @@ export const marker = (head) => `<!-- ux-trial ${head} -->`;
 /** `pictures` holds the address of each one by its file name. */
 export function comment({ head, report, session, pictures, run }) {
   if (!report) {
-    return `${marker(head)}\n## Trial of the program\n\nThe trial could not run on ${head}, so nobody used the program. This does not count as passed. [Why](${run})`;
+    // Without the marker, so that a repeated review tries again.
+    return `## Trial of the program\n\nThe trial could not run on ${head}, so nobody used the program. This does not count as passed. [Why](${run})`;
   }
   const safe = report
     .slice(0, 50_000)
-    .replaceAll("<!--", "")
-    .replace(/@(?=\w)/g, "@\u200b")
-    .replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_, text, name) =>
-      pictures[name] ? `![${text}](${pictures[name]})` : `(${text})`,
+    // An invisible space keeps mentions, HTML and pictures from working, also inside code.
+    .replace(/@(?=\w)|<(?=[a-z/!?])|!(?=\[)/gi, "$&\u200b")
+    .replace(/!\u200b(\[[^\]]*\])\((screen-\d+\.png)\)/g, (all, text, name) =>
+      pictures[name] ? `!${text}(${pictures[name]})` : all,
     );
   const { usage = {}, duration_ms = 0 } = session;
   const read = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);

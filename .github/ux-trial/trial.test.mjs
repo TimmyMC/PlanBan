@@ -116,15 +116,19 @@ test("the request is the closing issue, the operator's words or another issue", 
 });
 
 test("a report shows only its own pictures and mentions nobody", () => {
-  const report = "![Phone](screen-1.png) ![x](https://evil.test/x.png) @TimmyMC <!-- ux-trial other -->";
+  const evil = "![x](https://evil.test/x.png) ![x][y] <img src=https://evil.test/x.png> @TimmyMC <!<!---- hidden -->";
+  const report = `![Phone](screen-1.png) ${evil} a < b`;
   const session = { duration_ms: 90_000, usage: { input_tokens: 5, cache_read_input_tokens: 7, output_tokens: 3 } };
   const body = comment({ head: "abc", report, session, pictures: { "screen-1.png": "https://ours/1.png" }, run: "R" });
   assert.ok(body.startsWith(marker("abc")));
   assert.ok(body.includes("![Phone](https://ours/1.png)"));
-  assert.ok(!body.includes("evil.test") && !body.includes("@TimmyMC"));
-  assert.equal(body.split("<!--").length, 2);
+  assert.equal(body.match(/!\[/g).length, 1);
+  assert.deepEqual(body.match(/<[a-z!]+/gi), ["<!", "<sub"]);
+  assert.ok(!body.includes("@TimmyMC") && body.includes("a < b"));
   assert.match(body, /1\.5 minutes, 5 tokens read, 7 from cache, 3 written/);
-  assert.match(comment({ head: "abc", report: "", run: "R" }), /could not run.*not count as passed/s);
+  const failed = comment({ head: "abc", report: "", run: "R" });
+  assert.match(failed, /could not run.*not count as passed/s);
+  assert.ok(!failed.includes(marker("abc")));
 });
 
 test("the agent's instructions name every tool", () => {

@@ -26,7 +26,7 @@ bash "$here/start.sh" "$box"
 cd "$(mktemp -d)"
 tools=$(node -p 'JSON.stringify({ mcpServers: { box: { command: "node", args: process.argv.slice(1) } } })' \
   "$here/tools.mjs" "$box" "$out")
-timeout 15m claude -p --model opus --restricted --setting-sources "" --strict-mcp-config \
+timeout -k 30s 15m claude -p --model opus --restricted --setting-sources "" --strict-mcp-config \
   --mcp-config "$tools" --tools "" --allowed-tools "mcp__box" --no-session-persistence \
   --output-format json < "$out/prompt.md" > "$out/session.json"
 node -e '

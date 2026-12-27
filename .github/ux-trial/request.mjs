@@ -15,8 +15,11 @@ export function request({ body, closingIssuesReferences: closes }) {
   return { closes: closes.map((issue) => issue.number), quotes, linked: [...new Set(linked)] };
 }
 
+/** The text of an issue. A pull request would say how something was built. */
 function issue(number) {
   try {
+    const found = execFileSync("gh", ["api", `repos/{owner}/{repo}/issues/${number}`], { encoding: "utf8" });
+    if (JSON.parse(found).pull_request) return "";
     return execFileSync("node", ["scripts/read-issue.mjs", String(number)], { encoding: "utf8" });
   } catch {
     return ""; // its author lacks write access, or it doesn't exist
@@ -26,7 +29,7 @@ function issue(number) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = ["pr", "view", process.argv[2], "--json", "body,closingIssuesReferences"];
   const { closes, quotes, linked } = request(JSON.parse(execFileSync("gh", args, { encoding: "utf8" })));
-  let text = closes.map(issue).join("\n");
+  let text = closes.map(issue).filter(Boolean).join("\n");
   if (!text && quotes.length) text = `The operator asked in chat:\n\n${quotes.map((q) => `> ${q}`).join("\n\n")}`;
   for (const number of linked) text ||= issue(number);
   if (!text) throw new Error("The pull request names no issue and quotes no request");

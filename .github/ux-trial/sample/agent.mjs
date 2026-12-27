@@ -1,6 +1,6 @@
 // A stand-in for a coding agent. It reports its state to Rex like a real one, and can finish.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const [name, mode, key] = process.argv.slice(2);
@@ -40,13 +40,8 @@ const complete = (text) => {
 
 let draft;
 async function refine(line) {
-  if (!draft) {
+  if (!draft || !/^y(es)?$/i.test(line)) {
     draft = line.replace("/refine-issue New idea:", "").trim() || "Untitled idea";
-    await work();
-    return stop(`Draft: ${draft}\nType yes to save it, or describe what to change.`);
-  }
-  if (!/^y(es)?$/i.test(line)) {
-    draft = line;
     await work();
     return stop(`Draft: ${draft}\nType yes to save it, or describe what to change.`);
   }
@@ -64,10 +59,15 @@ async function refine(line) {
 async function build(line) {
   await work();
   if (line !== "finish") return stop("Changed nothing. Type finish to deliver the work.");
-  appendFileSync("work.txt", `${key}\n`);
+  writeFileSync(`${key}.txt`, "work\n");
   git("add", "-A");
   git("commit", "-qm", `Work on ${key}`);
+  git("fetch", "-q", "origin", "trunk");
+  git("rebase", "-q", "origin/trunk");
   git("push", "-q", "origin", "HEAD", "HEAD:trunk");
+  // Like on GitHub, a merged issue is closed and no longer listed.
+  const all = JSON.parse(readFileSync(issues, "utf8"));
+  writeFileSync(issues, JSON.stringify(all.filter((i) => i.key !== key), null, 2));
   stop(`Pushed and merged ${key}. Nothing is left to do.`);
 }
 
