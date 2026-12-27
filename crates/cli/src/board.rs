@@ -39,7 +39,7 @@ use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use crate::log::{self, Expected};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
-use crate::workspace::{self, Released, Reviews};
+use crate::workspace::{self, Refining, Released, Reviews};
 
 mod phone;
 mod timer;
@@ -165,7 +165,7 @@ where
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
     // Ends with what to tell the operator, if anything.
     let mut focusing: Option<Task<Result<Option<String>>>> = None;
-    let mut polling: Option<Task<[Result<Activities>; 2]>> = None;
+    let mut polling: Option<Task<(Result<Activities>, Result<Refining>)>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut reviewing: Option<Task<Result<Reviews>>> = None;
@@ -399,11 +399,11 @@ where
                 let here = saved.pane.clone();
                 polling = Some(Box::pin(async move {
                     let refining = workspace::refining(config, here);
-                    tokio::join!(workspace::activities(config, db), refining).into()
+                    tokio::join!(workspace::activities(config, db), refining)
                 }));
             }
             () = sleep_until(wake) => {}
-            [agents, refining] = finished(&mut polling) => {
+            (agents, refining) = finished(&mut polling) => {
                 polling = None;
                 log::outcome("checking agents", None, None, &agents);
                 log::outcome("checking refining sessions", None, None, &refining);
@@ -412,7 +412,10 @@ where
                     // If it still finds the pane in use, the next poll asks again.
                     syncs.soon();
                 }
-                update(&mut board.refining, refining);
+                if refining.as_ref().is_ok_and(|r| r.closed) {
+                    syncs.soon(); // to show the issue that was saved there
+                }
+                update(&mut board.refining, refining.map(|r| r.open));
             }
             found = finished(&mut reviewing) => {
                 reviewing = None;
@@ -2554,6 +2557,56 @@ launch = { one = ["one"] }
         };
         b.play(input, script).await;
         assert_eq!(b.calls("-C"), [select("client:phone", "window:1")]);
+    }
+
+    #[tokio::test]
+    async fn only_a_pane_that_reported_completion_and_ended_its_turn_is_closed() {
+        let (b, input) = Jumps::new().await;
+        let complete = "Refine a new idea (complete, closes by itself)";
+        let panes = |state: &str| {
+            let stay = [
+                (complete, "working"),
+                (complete, "blocked"),
+                // Never reported, or a new message withdrew the report.
+                ("Refine a new idea", "done"),
+                // Not opened by Clabby.
+                ("Mine (complete, closes by itself)", "done"),
+            ];
+            let all = [(complete, state)].into_iter().chain(stay);
+            let panes = all.enumerate().map(|(n, (label, state))| {
+                let mut pane = idea(state);
+                pane["block_id"] = json!(format!("block:{}", n + 10));
+                pane["label"] = json!(label);
+                pane
+            });
+            let all: Vec<_> = [agent(), refining()].into_iter().chain(panes).collect();
+            json!({ "blocks": all })
+        };
+        b.rex(panes("working"));
+        let script = async {
+            b.opened().await;
+            // The second look starts after the first one has ended.
+            let looks = || {
+                b.calls("block call -s session:1 -b block:10 program_status")
+                    .len()
+            };
+            until(LIMIT, "two looks", looks, |n| *n >= 2).await;
+            assert!(b.calls("block close").is_empty());
+
+            let issues = b.tmp.path().join("issues.json");
+            let text = std::fs::read_to_string(&issues).unwrap();
+            std::fs::write(&issues, text.replace("PROJ-12", "PROJ-99")).unwrap();
+            b.rex(panes("done"));
+            // The issue saved in that pane shows without waiting for the next regular sync.
+            b.screen.shows(8, &["PROJ-99"]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(
+            b.calls("block close"),
+            ["block close -s session:1 block:10"]
+        );
+        assert!(b.calls("focus").is_empty() && b.calls("-C").is_empty());
     }
 
     /// The real loop: a sync looks for approved work and tries to start it.

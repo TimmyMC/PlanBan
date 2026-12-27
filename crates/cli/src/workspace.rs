@@ -21,6 +21,13 @@ const REFINE: &str = "Refine ";
 /// Stands in for the issue key in the label of a pane that refines a new idea.
 const NEW_IDEA: &str = "a new idea";
 
+/// Ends the label of a refining pane whose agent reported that all its work is complete.
+/// The report lives in Rex, so it is about exactly this pane and is gone when that closes.
+const COMPLETE: &str = " (complete, closes by itself)";
+
+/// Tells the agent in a refining pane which program to report to. Only Clabby sets it.
+const PROGRAM: &str = "CLABBY";
+
 /// Why a workspace is kept while its agent may still use it.
 pub const PANE_OPEN: &str = "its agent pane is still open";
 
@@ -100,7 +107,7 @@ async fn try_start(
             let cwd = Path::new(&run.worktree_path);
             let runs = db.open_runs().await?;
             let agents: Vec<_> = runs.iter().filter_map(|r| pane(r).ok()?).collect();
-            rex::launch(&here, &agents, &run.label(), cwd, &argv).await?
+            rex::launch(&here, &agents, &run.label(), cwd, &argv, None).await?
         }
     };
     start::launched(db, &mut run, serde_json::to_string(&pane)?).await?;
@@ -121,7 +128,10 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
     let _lock = start::lock(config)?;
     let refining = rex::labelled(&here.session, REFINE).await?;
     let label = key.unwrap_or(NEW_IDEA);
-    for (_, pane) in refining.iter().filter(|(open, _)| open == label) {
+    for (_, pane) in refining
+        .iter()
+        .filter(|(open, _)| reported(open).0 == label)
+    {
         if key.is_some() || awaits_idea(pane).await? {
             return Ok((pane.clone(), true));
         }
@@ -131,7 +141,9 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
     let agents = runs.iter().filter_map(|r| pane(r).ok()?);
     let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
     let label = format!("{REFINE}{label}");
-    let pane = rex::launch(&here, &beside, &label, &cwd, &argv).await?;
+    let program = std::env::current_exe().context("finding the path of Clabby")?;
+    let env = format!("{PROGRAM}={}", program.display());
+    let pane = rex::launch(&here, &beside, &label, &cwd, &argv, Some(&env)).await?;
     // Closing at once means that the command failed, so that is no expected answer.
     let shown = rex::focus(&pane).await;
     shown.map_err(|e| anyhow!("{e:#}"))?;
@@ -145,21 +157,78 @@ async fn awaits_idea(pane: &Pane) -> Result<bool> {
     Ok(matches!(activity, Activity::Idle | Activity::Unknown))
 }
 
-/// What every open refining session in this Rex session is doing, by issue key. Read-only.
-pub async fn refining(config: &Config, here: Option<Pane>) -> Result<HashMap<String, Activity>> {
+/// The issue key in the label of a refining pane, and whether its agent reported completion.
+fn reported(label: &str) -> (&str, bool) {
+    let key = label.strip_suffix(COMPLETE);
+    (key.unwrap_or(label), key.is_some())
+}
+
+/// Report that the work of the refining pane this runs in is complete, or withdraw that.
+/// Returns what to tell the agent, if anything changed.
+pub async fn done(undo: bool) -> Result<Option<&'static str>> {
+    let elsewhere = "nothing to do: Clabby did not open this pane for an idea or for refining";
+    let here = rex::here().await?.context(elsewhere)?;
+    let panes = rex::labelled(&here.session, REFINE).await?;
+    let mine = panes.into_iter().find(|(_, pane)| *pane == here);
+    let mine = mine.filter(|_| std::env::var_os(PROGRAM).is_some());
+    let (label, pane) = mine.context(elsewhere)?;
+    let (key, was_reported) = reported(&label);
+    if undo {
+        if !was_reported {
+            return Ok(None);
+        }
+        rex::rename(&pane, &format!("{REFINE}{key}")).await?;
+        return Ok(Some(
+            "Your completion report was withdrawn. Report again once everything is done.",
+        ));
+    }
+    if !was_reported {
+        rex::rename(&pane, &format!("{REFINE}{key}{COMPLETE}")).await?;
+    }
+    Ok(Some(
+        "Reported. An open board closes this pane once your turn ends.",
+    ))
+}
+
+/// The refining sessions of this Rex session.
+#[derive(Default)]
+pub struct Refining {
+    /// What each open one is doing, by issue key.
+    pub open: HashMap<String, Activity>,
+    /// Whether one was just closed.
+    pub closed: bool,
+}
+
+/// Look at every refining session, and close the pane of each one whose agent reported
+/// completion and has ended its turn.
+pub async fn refining(config: &Config, here: Option<Pane>) -> Result<Refining> {
+    let mut refining = Refining::default();
     let (Some(_), Some(here)) = (&config.refine, here) else {
-        return Ok(HashMap::new());
+        return Ok(refining);
     };
     let mut reads = tokio::task::JoinSet::new();
-    for (key, pane) in rex::labelled(&here.session, REFINE).await? {
+    for (label, pane) in rex::labelled(&here.session, REFINE).await? {
         reads.spawn(async move {
+            let (key, complete) = reported(&label);
+            // Read after the label, so a message sent since then shows as a working agent.
             let activity = rex::activity(&pane).await;
-            log::outcome("refining check", Some(&key), None, &activity);
-            (key, activity.unwrap_or(Activity::Unknown))
+            log::outcome("refining check", Some(key), None, &activity);
+            let activity = activity.unwrap_or(Activity::Unknown);
+            let mut closed = false;
+            if complete && activity == Activity::TurnFinished {
+                let result = rex::close(&pane).await;
+                log::outcome("closing a complete pane", Some(key), None, &result);
+                closed = result.is_ok();
+            }
+            (key.to_owned(), activity, closed)
         });
     }
-    let mut refining: HashMap<_, _> = reads.join_all().await.into_iter().collect();
-    refining.retain(|_, activity| *activity != Activity::Disconnected); // closed just now
+    for (key, activity, closed) in reads.join_all().await {
+        refining.closed |= closed;
+        if !closed && activity != Activity::Disconnected {
+            refining.open.insert(key, activity);
+        }
+    }
     Ok(refining)
 }
 

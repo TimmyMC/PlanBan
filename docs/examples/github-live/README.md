@@ -55,6 +55,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | `s` | `start KEY` | Waits for a refresh under way, then claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
 | `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
 | `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it |
+| | `done` | For agents: reports that a [refining session](#refine-an-issue) is complete, so that its pane closes. `--undo` withdraws it |
 | `g` | `focus KEY` | Goes to that agent's pane. From the board, [on the device you use](#go-to-an-agent) |
 | `a` | | Selects the next issue needing attention |
 | | `focus` | Returns to the board from any pane |
@@ -75,7 +76,7 @@ A reopened agent starts a new conversation and first checks what is already done
 reopens by itself.
 
 While the board is open, it reads every two seconds what each agent's harness
-reports to Rex. This changes nothing in the tracker or in the agent's pane.
+reports to Rex. This changes nothing in the tracker.
 
 | State | Meaning |
 | --- | --- |
@@ -115,6 +116,12 @@ For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens
 `/refine-issue New idea:` typed. Describe the idea behind it and press Enter. Approve the final text
 to save it as a new issue. Pressed again, it returns to the pane that still waits for an idea, or
 opens another once that one has its idea.
+
+Both kinds of pane close by themselves. When everything is done, the agent reports it with
+`clabby done`, and an open board closes the pane once the agent's turn ends. If that session went on
+to build something, this is after its pull request merged. A finished turn alone closes nothing,
+because the agent may be waiting for you. If you write to Claude after the report, the pane stays
+open until it reports again.
 
 On a phone, `+ Idea` also takes you to the pane. This needs Remote Control too. Without it, the board
 says so, and you swipe there.

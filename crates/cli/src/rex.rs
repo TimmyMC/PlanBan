@@ -131,13 +131,15 @@ pub async fn labelled(session: &str, prefix: &str) -> Result<Vec<(String, Pane)>
 }
 
 /// Run `argv` in a split pane without taking focus: right of `here`, or below the last
-/// of `agents` in the same window, so `here` is only halved once.
+/// of `agents` in the same window, so `here` is only halved once. `env` is a `NAME=VALUE`
+/// that everything in the pane can read.
 pub async fn launch(
     here: &Pane,
     agents: &[Pane],
     label: &str,
     cwd: &Path,
     argv: &[String],
+    env: Option<&str>,
 ) -> Result<Pane> {
     let cwd = cwd.to_str().context("workspace path is not valid text")?;
     let block = here.block.as_deref().context("the pane has no block")?;
@@ -163,8 +165,9 @@ pub async fn launch(
         "--shell=none",
         "-c",
         cwd,
-        "--",
     ];
+    args.extend(env.iter().flat_map(|env| ["--env", *env]));
+    args.push("--");
     args.extend(argv.iter().map(String::as_str));
     let created = query(&args).await?;
     Ok(Pane {
@@ -296,6 +299,12 @@ pub async fn close(pane: &Pane) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         ),
     }
+}
+
+/// Change the label of exactly this pane.
+pub async fn rename(pane: &Pane, label: &str) -> Result<()> {
+    let block = pane.block.as_deref().context("no pane was recorded")?;
+    accepted(&rex(&["block", "rename", "-s", &pane.session, block, label]).await?)
 }
 
 /// Focus exactly this pane.
