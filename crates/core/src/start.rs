@@ -271,14 +271,20 @@ async fn new_run(
             "agent '{agent}' is not in [start.launch]"
         )));
     }
-    let (branch, path) = free_names(config, start, key).await?;
+    let (branch, path) = free_names(db, config, start, key).await?;
     db.insert_run(key, agent, &branch, &path).await
 }
 
 /// The first branch and folder for an issue that nothing uses yet. An earlier start keeps
 /// its branch, and a folder can be the operator's own or still be listed by git after it
-/// disappeared.
-async fn free_names(config: &Config, start: &StartConfig, key: &str) -> Result<(String, String)> {
+/// disappeared. A leftover keeps its folder's name until it is known to be gone, or a sync
+/// would remove the new workspace in its place.
+async fn free_names(
+    db: &Db,
+    config: &Config,
+    start: &StartConfig,
+    key: &str,
+) -> Result<(String, String)> {
     let repo = config.repo_dir();
     let name = template::render(&start.branch, &json!({ "key": key }))?;
     let mut branch = name.clone();
@@ -291,7 +297,13 @@ async fn free_names(config: &Config, start: &StartConfig, key: &str) -> Result<(
     let folder = std::path::absolute(config.worktrees_dir().join(key))?;
     let mut path = folder.clone();
     let mut attempt = 1;
-    while path.exists() || git::is_listed(&repo, &path).await? {
+    let leftovers = db.leftover_runs().await?;
+    let is_left = |path: &Path| {
+        leftovers
+            .iter()
+            .any(|r| Path::new(&r.worktree_path) == path)
+    };
+    while path.exists() || is_left(&path) || git::is_listed(&repo, &path).await? {
         attempt += 1;
         path = folder.with_file_name(format!("{key}-{attempt}"));
     }
@@ -319,7 +331,7 @@ async fn create_workspace(
     let repo = config.repo_dir();
     if !is_our_worktree(&repo, Path::new(&run.worktree_path), Some(&run.branch)).await? {
         // Its names may have been taken since, also by an interrupted attempt of its own.
-        (run.branch, run.worktree_path) = free_names(config, start, &run.issue_key).await?;
+        (run.branch, run.worktree_path) = free_names(db, config, start, &run.issue_key).await?;
         db.update_run(run).await?;
         if let Some(refresh) = &start.refresh {
             command(config, "updating the base failed", refresh, &context(run)).await?;
@@ -490,19 +502,41 @@ fn set_aside(path: &Path) -> PathBuf {
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
 /// delete nothing and say why. A repeated call finishes an interrupted one. The local
 /// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
-/// `known` holds commits already confirmed as delivered, which are not asked about again.
+/// `known` holds the delivered commits, if that was already asked.
+///
+/// A folder that a program uses stays whole and the run becomes [`RunState::Leftover`].
+/// Release it again to remove the folder.
 pub async fn release(
     db: &Db,
     config: &Config,
     run: &mut Run,
-    known: &HashSet<String>,
+    known: Option<&HashSet<String>>,
 ) -> Result<()> {
-    if has_workspace(config, run).await? {
-        remove_workspace(config, run, known).await?;
+    let path = Path::new(&run.worktree_path);
+    if run.state == RunState::Leftover
+        && path.exists()
+        && !is_our_worktree(&config.repo_dir(), path, Some(&run.branch)).await?
+    {
+        // Someone may have made their own workspace there since.
+        let branch = &run.branch;
+        return Err(Error::other(format!("it is no longer on branch {branch}")));
+    }
+    let has_workspace = has_workspace(config, run).await?;
+    let gone = !has_workspace || remove_workspace(config, run, known).await?;
+    let state = if gone {
+        RunState::Released
+    } else {
+        RunState::Leftover
+    };
+    if run.state == RunState::Leftover {
+        run.state = state;
+        return db.update_run(run).await;
+    }
+    if has_workspace {
         db.delete_worktree(&run.worktree_path).await?;
     }
     disconnected(db, run).await?;
-    run.state = RunState::Released;
+    run.state = state;
     db.update_run(run).await?;
     db.insert_audit(
         "release",
@@ -528,7 +562,11 @@ async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
 
 /// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
 /// `known` is as for [`release`].
-pub async fn check_removable(config: &Config, run: &Run, known: &HashSet<String>) -> Result<()> {
+pub async fn check_removable(
+    config: &Config,
+    run: &Run,
+    known: Option<&HashSet<String>>,
+) -> Result<()> {
     let start = settings(config)?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
@@ -549,11 +587,13 @@ pub async fn check_removable(config: &Config, run: &Run, known: &HashSet<String>
         }
         // Decided by the commit it has now, whatever was delivered before.
         let head = git::head(path).await?;
-        let safe = known.contains(&head)
-            || git::is_on_remote(path).await?
-            || delivered(config, std::slice::from_ref(run))
-                .await?
-                .contains(&head);
+        let safe = git::is_on_remote(path).await?
+            || match known {
+                Some(known) => known.contains(&head),
+                None => delivered(config, std::slice::from_ref(run))
+                    .await?
+                    .contains(&head),
+            };
         if !safe {
             return Err(Error::other("its latest commit is not on the remote"));
         }
@@ -570,7 +610,12 @@ pub async fn check_removable(config: &Config, run: &Run, known: &HashSet<String>
     Ok(())
 }
 
-async fn remove_workspace(config: &Config, run: &Run, known: &HashSet<String>) -> Result<()> {
+/// Returns `false`, having changed nothing, while a program uses the folder.
+async fn remove_workspace(
+    config: &Config,
+    run: &Run,
+    known: Option<&HashSet<String>>,
+) -> Result<bool> {
     check_removable(config, run, known).await?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
@@ -578,13 +623,10 @@ async fn remove_workspace(config: &Config, run: &Run, known: &HashSet<String>) -
     if path.exists() {
         // All or nothing, unlike deleting: this fails while a program uses the folder.
         if let Err(e) = git::move_worktree(&repo, path, &aside).await {
-            let e = e.to_string();
-            let hint = if e.contains("failed to move") {
-                "a program may be using its folder: "
-            } else {
-                ""
-            };
-            return Err(Error::other(format!("{hint}{e}")));
+            if e.to_string().contains("failed to move") {
+                return Ok(false);
+            }
+            return Err(e);
         }
     }
     if aside.exists() {
@@ -600,7 +642,7 @@ async fn remove_workspace(config: &Config, run: &Run, known: &HashSet<String>) -
     if git::is_listed(&repo, &aside).await? {
         git::forget_worktree(&repo, &aside).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

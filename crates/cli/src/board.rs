@@ -1833,10 +1833,12 @@ mod tests {
         assert_eq!(keys(&after.rows), ["PROJ-12"], "its run is still open");
         assert_eq!(db.list_issues().await.unwrap().len(), 3, "cache is kept");
 
-        run.state = RunState::Released;
-        db.update_run(&run).await.unwrap();
         let since = after.synced_from;
-        assert!(current_rows(&db, since).await.unwrap().is_empty());
+        for state in [RunState::Leftover, RunState::Released] {
+            run.state = state;
+            db.update_run(&run).await.unwrap();
+            assert!(current_rows(&db, since).await.unwrap().is_empty());
+        }
         // Until a sync succeeds nothing is known to be gone.
         assert_eq!(current_rows(&db, None).await.unwrap().len(), 3);
     }
