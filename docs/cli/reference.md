@@ -119,6 +119,7 @@ Arguments:
   <KEY>  
 
 Options:
+      --agent <AGENT>    Agent from [refine.launch] (default: the one in [start]). An open conversation keeps its own
       --config <CONFIG>  Path to clabby.toml (default: discovered from the current directory upward)
   -h, --help             Print help
 

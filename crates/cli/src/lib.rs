@@ -46,7 +46,12 @@ pub enum Command {
         agent: Option<String>,
     },
     /// Refine an issue with an agent in a Rex pane, or go back to that conversation.
-    Refine { key: String },
+    Refine {
+        key: String,
+        /// Agent from [refine.launch] (default: the one in [start]). An open conversation keeps its own.
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// For agents: report that all work in this idea or refining pane is complete. An open
     /// board then closes the pane once the turn ends.
     Done {

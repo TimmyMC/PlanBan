@@ -83,7 +83,7 @@ fn given_worktree(command: &Command, config: &Config) -> Option<String> {
 fn issue_key(command: &Command) -> Option<&str> {
     match command {
         Command::Start { key, .. }
-        | Command::Refine { key }
+        | Command::Refine { key, .. }
         | Command::Issue(IssueCmd::SetStatus { key, .. })
         | Command::Session(SessionCmd::Spawn { key, .. } | SessionCmd::Attach { key, .. })
         | Command::Worktree(WorktreeCmd::Add { key, .. })
@@ -104,8 +104,9 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             println!("{message}");
             Ok(())
         }
-        Command::Refine { key } => {
-            let (pane, was_open) = workspace::refine(config, db, Some(&key)).await?;
+        Command::Refine { key, agent } => {
+            let refine = workspace::refine(config, db, Some(&key), agent.as_deref(), None);
+            let (pane, was_open) = refine.await?;
             if was_open {
                 rex::focus(&pane).await?;
             }

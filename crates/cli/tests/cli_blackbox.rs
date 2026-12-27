@@ -944,7 +944,8 @@ two = ["agent-two"]
 [refine]
 from = ["Idea"]
 cwd = ".."
-launch = ["agent-one", "/refine {{ key }}"]
+launch.one = ["agent-one", "/refine {{ key }}"]
+launch.two = ["agent-two", "Refine {{ key }}"]
 "#;
         p.write("repo/clabby.toml", &(config + refine));
         p.run(&["refine", "PROJ-1"])
@@ -963,7 +964,7 @@ launch = ["agent-one", "/refine {{ key }}"]
             .stderr(contains("inside a Rex session"));
         p.run(&["refine", "PROJ-1"]).success();
         p.set_rex("focused", json!("elsewhere"));
-        p.run(&["refine", "PROJ-1"]).success();
+        p.run(&["refine", "PROJ-1", "--agent", "two"]).success();
         let panes = p.panes();
         assert_eq!(panes.len(), 1, "the second call returns to the first pane");
         assert_eq!(p.json("rex.json")["focused"], panes[0]["block_id"]);
@@ -975,7 +976,12 @@ launch = ["agent-one", "/refine {{ key }}"]
             p.path("").canonicalize().unwrap()
         );
 
-        p.run(&["refine", "PROJ-2"]).success();
+        p.run(&["refine", "PROJ-2", "--agent", "nope"])
+            .failure()
+            .stderr(contains("[refine.launch] has no command for 'nope'"));
+        assert_eq!(p.panes().len(), 1, "nothing opens");
+        p.run(&["refine", "PROJ-2", "--agent", "two"]).success();
+        assert_eq!(p.panes()[1]["argv"], json!(["agent-two", "Refine PROJ-2"]));
         assert_eq!(p.panes()[1]["split"], "below");
         // A conversation that ends at once is a failure, unlike a pane the operator closed.
         p.set_rex("blocks", json!([]));
@@ -995,7 +1001,7 @@ launch = ["agent-one", "/refine {{ key }}"]
     fn an_agent_reports_completion_only_for_its_own_refining_pane() {
         let p = Project::new();
         let config = std::fs::read_to_string(p.path("repo/clabby.toml")).unwrap();
-        let refine = "\n[refine]\nfrom = [\"Ready\"]\ncwd = \".\"\nlaunch = [\"agent-one\"]\n";
+        let refine = "\n[refine]\nfrom = [\"Ready\"]\ncwd = \".\"\nlaunch.one = [\"agent-one\"]\n";
         p.write("repo/clabby.toml", &(config + refine));
         p.run(&["sync"]).success();
         p.run(&["refine", "PROJ-1"]).success();

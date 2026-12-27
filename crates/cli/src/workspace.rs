@@ -119,8 +119,15 @@ async fn try_start(
 }
 
 /// The pane to refine an issue in with the operator, and whether it was already open.
-/// Without a key it is one that still waits for its idea, or a new one. A new one gets the focus.
-pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane, bool)> {
+/// Without a key it is one that still waits for its idea, such as `asking`, or a new one. An open
+/// one keeps its agent. A new one gets the focus.
+pub async fn refine(
+    config: &Config,
+    db: &Db,
+    key: Option<&str>,
+    agent: Option<&str>,
+    asking: Option<&Pane>,
+) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
         here.context("run this inside a Rex session, so refining has a pane to open beside")?;
@@ -132,11 +139,11 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
         .iter()
         .filter(|(open, _)| reported(open).0 == label)
     {
-        if key.is_some() || awaits_idea(pane).await? {
+        if key.is_some() || asking == Some(pane) || awaits_idea(pane).await? {
             return Ok((pane.clone(), true));
         }
     }
-    let (cwd, argv) = start::refine(db, config, key).await?;
+    let (cwd, argv) = start::refine(db, config, key, agent).await?;
     let runs = db.open_runs().await?;
     let agents = runs.iter().filter_map(|r| pane(r).ok()?);
     let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
@@ -155,6 +162,33 @@ pub async fn refine(config: &Config, db: &Db, key: Option<&str>) -> Result<(Pane
 async fn awaits_idea(pane: &Pane) -> Result<bool> {
     let activity = rex::activity(pane).await?;
     Ok(matches!(activity, Activity::Idle | Activity::Unknown))
+}
+
+/// The idea pane a board opened last, until its agent has the idea. An agent may take a turn just
+/// to ask for it, and that turn looks the same in Rex as any later one.
+// ponytail: forgotten when the board closes, after which `n` can open one pane too many.
+pub struct Asking {
+    pub pane: Pane,
+    /// Whether the agent has stopped to wait for the idea.
+    rested: bool,
+}
+
+impl Asking {
+    pub fn new(pane: Pane) -> Self {
+        let rested = false;
+        Self { pane, rested }
+    }
+
+    /// Note what the panes for ideas are doing. Returns whether this one still waits.
+    pub fn still(&mut self, ideas: &[(Pane, Activity)]) -> bool {
+        let mine = ideas.iter().find(|(pane, _)| *pane == self.pane);
+        match mine.map(|(_, activity)| activity) {
+            Some(Activity::Idle | Activity::TurnFinished) => self.rested = true,
+            Some(Activity::Working) => return !self.rested,
+            _ => {}
+        }
+        true
+    }
 }
 
 /// The issue key in the label of a refining pane, and whether its agent reported completion.
@@ -195,6 +229,8 @@ pub async fn done(undo: bool) -> Result<Option<&'static str>> {
 pub struct Refining {
     /// What each open one is doing, by issue key.
     pub open: HashMap<String, Activity>,
+    /// What each one for a new idea is doing.
+    pub ideas: Vec<(Pane, Activity)>,
     /// Whether one was just closed.
     pub closed: bool,
 }
@@ -220,11 +256,14 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<Refining> {
                 log::outcome("closing a complete pane", Some(key), None, &result);
                 closed = result.is_ok();
             }
-            (key.to_owned(), activity, closed)
+            (key.to_owned(), pane, activity, closed)
         });
     }
-    for (key, activity, closed) in reads.join_all().await {
+    for (key, pane, activity, closed) in reads.join_all().await {
         refining.closed |= closed;
+        if key == NEW_IDEA {
+            refining.ideas.push((pane, activity));
+        }
         if !closed && activity != Activity::Disconnected {
             refining.open.insert(key, activity);
         }

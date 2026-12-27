@@ -167,11 +167,12 @@ pub struct StartConfig {
 pub struct RefineConfig {
     /// Statuses an issue can be refined from.
     pub from: Vec<String>,
-    /// Interactive program as an argument-list template that sees only `key`.
-    pub launch: Vec<String>,
+    /// Interactive agents by name, as argument-list templates that see only `key`. The one
+    /// to use is chosen as for a start, so [`StartConfig::agent`] is the default.
+    pub launch: HashMap<String, Vec<String>>,
     /// The same for a new idea, which has no `key` yet. Off when empty.
     #[serde(default)]
-    pub idea: Vec<String>,
+    pub idea: HashMap<String, Vec<String>>,
     /// Directory to run it in, relative to the config file.
     #[serde(default)]
     pub cwd: String,

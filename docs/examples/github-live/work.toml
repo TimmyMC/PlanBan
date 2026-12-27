@@ -54,12 +54,24 @@ worktree's changes, the commits on its branch and any pull request for it, and c
 there without repeating finished steps. Leave removing this worktree to Clabby."""]
 
 # Talk an issue through with an agent and save the outcome in it. This never authorizes work.
+# The agent is the one that starts would use.
 [refine]
 from = ["unclassified", "unrefined", "needs-decision", "refined"]
 cwd = "../../.."
-launch = ["claude", "/refine-issue {{ key | replace('GH-', '') }}"]
-# For a new idea: opens with this typed, so you finish the line. Claude drops a space at its end.
-idea = ["claude", "--prefill", "/refine-issue New idea:"]
+
+[refine.launch]
+claude = ["claude", "/refine-issue {{ key | replace('GH-', '') }}"]
+codex = ["codex", """
+Follow .claude/skills/refine-issue/SKILL.md for issue {{ key | replace('GH-', '#') }}."""]
+
+# For a new idea.
+[refine.idea]
+# Opens with this typed, so you finish the line. Claude drops a space at its end.
+claude = ["claude", "--prefill", "/refine-issue New idea:"]
+# Codex can't open with text typed but not sent, so it asks.
+codex = ["codex", """
+Ask me for my new idea in one short sentence, and do nothing else until I answer. \
+Then follow .claude/skills/refine-issue/SKILL.md for that idea."""]
 
 [[states]]
 name = "unclassified"
