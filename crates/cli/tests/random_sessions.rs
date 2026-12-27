@@ -640,11 +640,17 @@ impl<'a> World<'a> {
         if let Some(path) = paths.into_iter().find(|p| before.get(*p) != after.get(*p)) {
             return broken(OUTSIDE, format!("{path} was added, changed or removed"));
         }
-        for dir in &self.own {
+        let workspaces = [1, 2].into_iter().filter_map(|issue| self.workspace(issue));
+        for dir in self.own.iter().cloned().chain(workspaces) {
             let link = self.read(&format!("{dir}/.git"));
             let registration = Path::new(link.trim_start_matches("gitdir: ").trim());
             if !registration.join("HEAD").exists() {
-                return broken(OUTSIDE, format!("git no longer knows the operator's {dir}"));
+                let rule = if self.own.contains(&dir) {
+                    OUTSIDE
+                } else {
+                    LOST
+                };
+                return broken(rule, format!("git no longer knows the worktree {dir}"));
             }
         }
         for issue in [1, 2] {

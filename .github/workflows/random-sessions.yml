@@ -68,10 +68,10 @@ jobs:
           shopt -s nullglob
           for file in "$RUNNER_TEMP"/report/failure-*.md; do
             export TITLE="$(head -n 1 "$file")"
-            issue=$(gh issue list --state open --author "app/github-actions" --limit 200 --json number,title \
+            issue=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title \
               --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
             if [ -n "$issue" ]; then echo "#$issue already reports: $TITLE"; continue; fi
             { tail -n +2 "$file"; printf '\nFound at commit %s in [this run](%s).\n' "$GITHUB_SHA" "$RUN_URL"; } > body.md
             gh issue create --title "$TITLE" --assignee "$OWNER" --label type:bug --label status:unrefined \
-              --body-file body.md
+              --body-file body.md || echo "::error::could not open an issue: $TITLE"
           done
