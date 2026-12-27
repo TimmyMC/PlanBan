@@ -116,25 +116,30 @@ pub async fn next(config: &Config, running: &[Run]) -> Result<Option<String>> {
 }
 
 /// The command that refines an issue with the operator, or a new idea without a key, and
-/// the directory to run it in. Changes nothing.
-pub async fn refine(db: &Db, config: &Config, key: Option<&str>) -> Result<(PathBuf, Vec<String>)> {
+/// the directory to run it in. Without an agent it uses the default of a start. Changes nothing.
+pub async fn refine(
+    db: &Db,
+    config: &Config,
+    key: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(PathBuf, Vec<String>)> {
     let missing = || Error::config("[refine] is not configured; cannot refine issues");
     let refine = config.refine.as_ref().ok_or_else(missing)?;
-    let (name, launch) = match key {
+    let (table, launch) = match key {
         Some(key) => {
             check_refinable(db, &refine.from, key).await?;
-            ("launch", &refine.launch)
+            ("refine.launch", &refine.launch)
         }
-        None => ("idea", &refine.idea),
+        None => ("refine.idea", &refine.idea),
     };
-    if launch.is_empty() {
-        return Err(Error::config(format!("[refine] has no {name} command")));
-    }
-    let ctx = json!({ "key": key });
-    let argv = launch.iter().map(|arg| template::render(arg, &ctx));
+    let default = || config.start.as_ref().map(|start| start.agent.as_str());
+    let agent = agent.or_else(default).ok_or_else(|| {
+        Error::config("no agent is chosen to refine with; set `agent` in [start]")
+    })?;
+    let argv = argv(table, launch, agent, &json!({ "key": key }))?;
     // Absolute, because the terminal does not share this process's directory.
     let cwd = std::path::absolute(config.root_dir.join(&refine.cwd))?;
-    Ok((cwd, argv.collect::<Result<_>>()?))
+    Ok((cwd, argv))
 }
 
 async fn check_refinable(db: &Db, from: &[String], key: &str) -> Result<()> {
@@ -204,7 +209,7 @@ pub async fn prepare(
         }
     };
     // Resolve the agent before any effect; a resumed run keeps its original one.
-    let argv = argv(start, &run)?;
+    let argv = start_argv(start, &run)?;
     if run.state == RunState::Launching {
         check_workspace(config, &run).await?;
     }
@@ -230,7 +235,7 @@ pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> 
         return Err(moved(&status));
     }
     check_workspace(config, run).await?;
-    let argv = argv(start, run)?;
+    let argv = start_argv(start, run)?;
     disconnected(db, run).await?;
     Ok(argv)
 }
@@ -310,16 +315,21 @@ async fn free_names(
     Ok((branch, path.display().to_string()))
 }
 
-fn argv(start: &StartConfig, run: &Run) -> Result<Vec<String>> {
-    let templates = start.launch.get(&run.agent).filter(|args| !args.is_empty());
-    let templates = templates.ok_or_else(|| {
-        Error::config(format!("[start.launch] has no command for '{}'", run.agent))
-    })?;
-    let ctx = context(run);
-    templates
-        .iter()
-        .map(|arg| template::render(arg, &ctx))
-        .collect()
+fn start_argv(start: &StartConfig, run: &Run) -> Result<Vec<String>> {
+    argv("start.launch", &start.launch, &run.agent, &context(run))
+}
+
+/// The agent's command in `launch`, which is the config's `table`.
+fn argv(
+    table: &str,
+    launch: &HashMap<String, Vec<String>>,
+    agent: &str,
+    ctx: &Value,
+) -> Result<Vec<String>> {
+    let templates = launch.get(agent).filter(|args| !args.is_empty());
+    let missing = || Error::config(format!("[{table}] has no command for '{agent}'"));
+    let templates = templates.ok_or_else(missing)?.iter();
+    templates.map(|arg| template::render(arg, ctx)).collect()
 }
 
 async fn create_workspace(

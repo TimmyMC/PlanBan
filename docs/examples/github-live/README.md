@@ -53,8 +53,9 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | Key | Command | Effect |
 | --- | --- | --- |
 | `s` | `start KEY` | Waits for a refresh under way, then claims a `ready` issue, creates a worktree from trunk and opens the agent in a split pane: right of the board, or below the previous agent. If the pane was closed, reopens the same agent in its workspace |
-| `t` | `start KEY --agent NAME` | Switches the agent `s` starts, such as Claude or Codex. The header shows it and the board remembers it |
-| `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it |
+| `t` | `start KEY --agent NAME` | Switches the agent that `s`, `f` and `n` open, such as Claude or Codex. The header shows it and the board remembers it |
+| `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it. `--agent NAME` chooses the agent |
+| `n` | | Opens an agent that [refines a new idea](#refine-an-issue) with you |
 | | `done` | For agents: reports that a [refining session](#refine-an-issue) is complete, so that its pane closes. `--undo` withdraws it |
 | `g` | `focus KEY` | Goes to that agent's pane. From the board, [on the device you use](#go-to-an-agent) |
 | `a` | | Selects the next issue needing attention |
@@ -103,25 +104,29 @@ Rex server, which Rex on an iPhone does not follow.
 
 ### Refine an issue
 
-Press `f`, or `Refine` on a phone, on an issue that is not ready yet. Claude opens in a pane beside
-the board and runs [`/refine-issue`](../../../.claude/skills/refine-issue/SKILL.md) on it: it asks
-what you want, and saves that in the issue once you approve the text. It never authorizes work, so
-approve the issue afterwards as described above.
+Press `f`, or `Refine` on a phone, on an issue that is not ready yet. The agent shown in the header,
+Claude or Codex, opens in a pane beside the board and follows
+[the refining instructions](../../../.claude/skills/refine-issue/SKILL.md): it asks what you want,
+and saves that in the issue once you approve the text. It never authorizes work, so approve the
+issue afterwards as described above.
 
 While the pane is open, the board shows `refining` with the agent's state, and marks the issue when
-the agent waits for your answer. `f` and `g` both return to it. Closing the pane ends it, and
-nothing you did not approve is saved.
+the agent waits for your answer. `f` and `g` both return to it, whichever agent it uses. Closing the
+pane ends it, and nothing you did not approve is saved.
 
 For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
-`/refine-issue New idea:` typed. Describe the idea behind it and press Enter. Approve the final text
-to save it as a new issue. Pressed again, it returns to the pane that still waits for an idea, or
-opens another once that one has its idea.
+`/refine-issue New idea:` typed, so describe the idea behind it and press Enter. Codex asks for the
+idea, so answer it. Approve the final text to save it as a new issue. Pressed again, it returns to
+the pane that still waits for an idea, or opens another once that one has its idea.
+
+An agent without a command under `[refine.launch]` or `[refine.idea]` in `work.toml` opens nothing,
+and the board says so.
 
 Both kinds of pane close by themselves. When everything is done, the agent reports it with
 `clabby done`, and an open board closes the pane once the agent's turn ends. If that session went on
 to build something, this is after its pull request merged. A finished turn alone closes nothing,
-because the agent may be waiting for you. If you write to Claude after the report, the pane stays
-open until it reports again.
+because the agent may be waiting for you. If you write to the agent after the report, the pane stays
+open until it reports again. For Claude a hook sees to that, while Codex withdraws its report itself.
 
 On a phone, `+ Idea` also takes you to the pane. This needs Remote Control too. Without it, the board
 says so, and you swipe there.
@@ -184,6 +189,7 @@ without the on-screen keyboard:
 - Tap an issue or a button, and swipe up or down to move through the list.
 - With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.
 - Starting an agent takes two presses in a row, also with `s`.
+- `Use codex`, on an issue to start or refine, switches the agent. The top of the board shows it.
 - `Issue ↗` opens the issue's page, in the GitHub app if the phone has it.
 
 There is no details view at this width. Labels have the color GitHub gives them.

@@ -196,6 +196,22 @@ fn the_work_profile_only_adds_managed_starts() {
         let resumes = argv[1].contains("An earlier agent may have been interrupted here");
         assert!(resumes, "{agent}");
     }
+    // Every agent that the board can switch to can refine too.
+    let refine = work.refine.unwrap();
+    for agent in start.launch.keys() {
+        assert!(refine.launch.contains_key(agent), "{agent}");
+        assert!(refine.idea.contains_key(agent), "{agent}");
+    }
+    let guide = "../../.claude/skills/refine-issue/SKILL.md";
+    assert!(std::path::Path::new(guide).is_file());
+    for argv in [&refine.launch["codex"], &refine.idea["codex"]] {
+        // Or `clabby done` would not know its pane.
+        assert_eq!(argv[1], "--no-daemon");
+        assert!(
+            argv[2].contains(guide.trim_start_matches("../")),
+            "{argv:?}"
+        );
+    }
     // One call reports on every session.
     let runs = "{% for run in runs %} {{ run.key }} {{ run.branch }}{% endfor %}";
     assert_eq!(start.review.unwrap(), format!("node review.mjs{runs}"));

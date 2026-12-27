@@ -705,6 +705,12 @@ fn an_issue_is_refined_with_one_tap_and_its_open_conversation_can_be_visited() {
     let refine = || Action::Refine(Some("L-1".into()));
     assert_eq!(tap(&mut b, "Refine"), refine());
     assert_eq!(press(&mut b, KeyCode::Char('f')), refine());
+    // The agent is shown and can be switched, also when no issue is ready to start.
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Refine with codex"));
+    assert_eq!(tap(&mut b, "Use claude"), Action::None);
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Refine with claude"));
+    b.ideas = true;
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("| agent: claude"));
 
     b.refining = [("L-1".to_owned(), Activity::Working)].into();
     let s = screen(&b, CLOSED.0, CLOSED.1);

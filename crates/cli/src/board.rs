@@ -5,6 +5,7 @@
 //! [`event_loop`] is generic over the backend and input source so tests drive the
 //! real loop headlessly (§8).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
@@ -39,7 +40,7 @@ use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use crate::log::{self, Expected};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
-use crate::workspace::{self, Refining, Released, Reviews};
+use crate::workspace::{self, Asking, Refining, Released, Reviews};
 
 mod phone;
 mod timer;
@@ -163,6 +164,7 @@ where
     board.syncing = true;
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
+    let asking: RefCell<Option<Asking>> = RefCell::default();
     // Ends with what to tell the operator, if anything.
     let mut focusing: Option<Task<Result<Option<String>>>> = None;
     let mut polling: Option<Task<(Result<Activities>, Result<Refining>)>> = None;
@@ -343,11 +345,20 @@ where
                             Some(key) => format!("opening {key} to refine it…"),
                             None => "opening a pane for your idea…".to_owned(),
                         });
+                        let agent = board.starter.clone();
+                        let asking = &asking;
                         focusing = Some(Box::pin(async move {
                             let refine = async {
                                 let device = rex::device().await;
-                                let (pane, was_open) = workspace::refine(config, db, key.as_deref()).await?;
+                                let asked = asking.borrow().as_ref().map(|a| a.pane.clone());
+                                let (key, agent) = (key.as_deref(), agent.as_deref());
+                                let refine = workspace::refine(config, db, key, agent, asked.as_ref());
+                                let (pane, was_open) = refine.await?;
                                 if !was_open {
+                                    if key.is_none() {
+                                        let pane = pane.clone();
+                                        *asking.borrow_mut() = Some(Asking { pane, rested: false });
+                                    }
                                     if !narrow {
                                         return Ok(None);
                                     }
@@ -416,6 +427,9 @@ where
                 }
                 if refining.as_ref().is_ok_and(|r| r.closed) {
                     syncs.soon(); // to show the issue that was saved there
+                }
+                if let Ok(refining) = &refining {
+                    asking.borrow_mut().take_if(|a| !a.still(&refining.ideas));
                 }
                 update(&mut board.refining, refining.map(|r| r.open));
             }
@@ -2247,7 +2261,24 @@ launch = { one = ["one"] }
             std::env::set_var("REX_BLOCK", "block:board");
             let file = tmp.path().join("clabby.toml");
             let mut text = std::fs::read_to_string(&file).unwrap();
-            text.push_str("\n[refine]\nfrom = [\"In Progress\"]\ncwd = \".\"\nlaunch = [\"one\"]\nidea = [\"one\"]\n");
+            text.push_str(
+                r#"
+[start]
+from = "none"
+claim = "none"
+check = "node -e process.exit(1)"
+base = "main"
+branch = "{{ key }}"
+agent = "one"
+launch = {}
+
+[refine]
+from = ["In Progress"]
+cwd = "."
+launch = { one = ["one"], two = ["two", "{{ key }}"] }
+idea = { one = ["one"] }
+"#,
+            );
             std::fs::write(&file, text).unwrap();
             let config = Config::load(&file).unwrap();
             let db = Db::connect(config.db_file()).await.unwrap();
@@ -2502,6 +2533,83 @@ launch = { one = ["one"] }
             b.send('n');
             b.jumped(&sent).await;
             assert_eq!(b.calls("run").len(), 1, "no other pane opens");
+            b.screen.gone("opening").await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+    }
+
+    #[tokio::test]
+    async fn refining_opens_the_agent_that_the_board_shows() {
+        let (mut b, input) = Jumps::new().await;
+        let launch = &mut b.config.start.as_mut().unwrap().launch;
+        launch.extend(["one", "two"].map(|name| (name.to_owned(), vec![name.to_owned()])));
+        let script = async {
+            b.opened().await;
+            b.screen.shows(5, &["> PROJ-12", "agent: one"]).await;
+            b.rex(json!({"blocks": [agent()]}));
+            b.send('t');
+            b.screen.shows(5, &["agent: two"]).await;
+            b.send('n');
+            let missing = "[refine.idea] has no command for 'two'";
+            b.screen.shows(10, &[missing]).await;
+            assert!(b.calls("run").is_empty());
+            b.send('f');
+            b.focused(&["block:101"]).await;
+            b.screen.gone("opening").await;
+            b.send('t');
+            b.screen.shows(5, &["agent: one"]).await;
+            b.send('n');
+            b.focused(&["block:101", "block:102"]).await;
+            b.screen.gone("opening").await;
+            // Whichever agent it uses, the open conversation is the one to return to.
+            b.send('f');
+            b.jumped(&[select("client:phone", "window:1")]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        let runs = b.calls("run");
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[0].ends_with("-- two PROJ-12"), "{runs:?}");
+        assert!(runs[1].ends_with("-- one"), "{runs:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_a_turn_to_ask_for_the_idea_still_waits_for_it() {
+        let (b, input) = Jumps::new().await;
+        let mut sent = Vec::new();
+        let shows_up_as = async |state: &str| {
+            let mut pane = idea(state);
+            pane["block_id"] = json!("block:102");
+            b.rex(json!({"blocks": [agent(), refining(), pane]}));
+            // The second look starts after the first one has ended.
+            let looks = || {
+                b.calls("block call -s session:1 -b block:102 program_status")
+                    .len()
+            };
+            let before = looks();
+            until(LIMIT, "two looks", looks, |n| *n >= before + 2).await;
+        };
+        let script = async {
+            b.opened().await;
+            b.send('n');
+            b.focused(&["block:102"]).await;
+            b.screen.gone("opening").await;
+            for state in ["working", "done"] {
+                shows_up_as(state).await;
+                b.send('n');
+                sent.push(select("client:phone", "window:4"));
+                b.jumped(&sent).await;
+                b.screen.gone("opening").await;
+            }
+            assert_eq!(b.calls("run").len(), 1, "no other pane opens");
+            // The operator described the idea, so the next one gets its own pane.
+            for state in ["working", "done"] {
+                shows_up_as(state).await;
+            }
+            b.send('n');
+            until(LIMIT, "a second pane", || b.calls("run").len(), |n| *n == 2).await;
             b.screen.gone("opening").await;
             b.send('q');
         };

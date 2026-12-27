@@ -117,6 +117,10 @@ impl Board {
             return vec![];
         };
         let mut buttons = vec![];
+        let other = self
+            .next_starter()
+            .filter(|a| Some(*a) != self.starter.as_ref());
+        let switch = other.map(|agent| (format!("Use {agent}"), Button::SwitchAgent));
         let key = &row.issue.key;
         let started = agent_name(row);
         let status = Some(&row.issue.local_status);
@@ -135,9 +139,7 @@ impl Board {
             (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
             (None, Some(agent)) if self.first.get(1) == status => {
                 buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
-                if let Some(other) = self.next_starter().filter(|other| *other != agent) {
-                    buttons.push((format!("Use {other}"), Button::SwitchAgent));
-                }
+                buttons.extend(switch.clone());
             }
             _ => {}
         }
@@ -145,7 +147,14 @@ impl Board {
             buttons.push(("Go to refining".to_owned(), Button::Refine));
         } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
         {
-            buttons.push(("Refine".to_owned(), Button::Refine));
+            match &self.starter {
+                // The buttons to start and switch already name the agents.
+                Some(agent) if buttons.is_empty() => {
+                    buttons.push((format!("Refine with {agent}"), Button::Refine));
+                    buttons.extend(switch);
+                }
+                _ => buttons.push(("Refine".to_owned(), Button::Refine)),
+            }
         }
         if web_page(row).is_some() {
             buttons.push(("Issue ↗".to_owned(), Button::Issue));
@@ -296,7 +305,9 @@ impl Board {
         // Leave the list its room whatever a command had to say.
         // A word too long for a line, such as a path, wraps onto more of them.
         let wrapped = |l: &String| l.chars().count().div_ceil(beside.max(1));
-        let state = [self.sync_state()];
+        let agent = self.starter.as_ref().filter(|_| self.ideas);
+        let agent = agent.map_or_else(String::new, |agent| format!(" | agent: {agent}"));
+        let state = [self.sync_state() + &agent];
         let below = if message.is_empty() {
             &state[..]
         } else {
@@ -329,7 +340,7 @@ impl Board {
 
         let mut lines = vec![counts];
         if message.is_empty() {
-            lines.push(Line::from(self.sync_state()).dim());
+            lines.push(Line::from(state[0].as_str()).dim());
         }
         let color = if self.error.is_some() {
             Color::Red
