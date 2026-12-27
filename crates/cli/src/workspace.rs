@@ -165,29 +165,22 @@ async fn awaits_idea(pane: &Pane) -> Result<bool> {
 }
 
 /// The idea pane a board opened last, until its agent has the idea. An agent may take a turn just
-/// to ask for it, and that turn looks the same in Rex as any later one.
+/// to ask for it, and that turn looks the same in Rex as any later one. Codex does, and reports no
+/// state before it.
 // ponytail: forgotten when the board closes, after which `n` can open one pane too many.
 pub struct Asking {
     pub pane: Pane,
     /// Whether the agent has stopped to wait for the idea.
-    rested: bool,
+    pub rested: bool,
 }
 
 impl Asking {
-    pub fn new(pane: Pane) -> Self {
-        let rested = false;
-        Self { pane, rested }
-    }
-
     /// Note what the panes for ideas are doing. Returns whether this one still waits.
     pub fn still(&mut self, ideas: &[(Pane, Activity)]) -> bool {
         let mine = ideas.iter().find(|(pane, _)| *pane == self.pane);
-        match mine.map(|(_, activity)| activity) {
-            Some(Activity::Idle | Activity::TurnFinished) => self.rested = true,
-            Some(Activity::Working) => return !self.rested,
-            _ => {}
-        }
-        true
+        let activity = mine.map(|(_, activity)| *activity);
+        self.rested |= matches!(activity, Some(Activity::Idle | Activity::TurnFinished));
+        !(self.rested && activity == Some(Activity::Working))
     }
 }
 

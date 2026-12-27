@@ -356,7 +356,8 @@ where
                                 let (pane, was_open) = refine.await?;
                                 if !was_open {
                                     if key.is_none() {
-                                        *asking.borrow_mut() = Some(Asking::new(pane.clone()));
+                                        let pane = pane.clone();
+                                        *asking.borrow_mut() = Some(Asking { pane, rested: false });
                                     }
                                     if !narrow {
                                         return Ok(None);

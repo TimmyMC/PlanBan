@@ -61,7 +61,8 @@ cwd = "../../.."
 
 [refine.launch]
 claude = ["claude", "/refine-issue {{ key | replace('GH-', '') }}"]
-codex = ["codex", """
+# Without its shared server, whose commands can't tell which pane they belong to.
+codex = ["codex", "--no-daemon", """
 Follow .claude/skills/refine-issue/SKILL.md for issue {{ key | replace('GH-', '#') }}."""]
 
 # For a new idea.
@@ -69,7 +70,7 @@ Follow .claude/skills/refine-issue/SKILL.md for issue {{ key | replace('GH-', '#
 # Opens with this typed, so you finish the line. Claude drops a space at its end.
 claude = ["claude", "--prefill", "/refine-issue New idea:"]
 # Codex can't open with text typed but not sent, so it asks.
-codex = ["codex", """
+codex = ["codex", "--no-daemon", """
 Ask me for my new idea in one short sentence, and do nothing else until I answer. \
 Then follow .claude/skills/refine-issue/SKILL.md for that idea."""]
 

@@ -111,8 +111,8 @@ and saves that in the issue once you approve the text. It never authorizes work,
 issue afterwards as described above.
 
 While the pane is open, the board shows `refining` with the agent's state, and marks the issue when
-the agent waits for your answer. `f` and `g` both return to it, whichever agent it uses. Closing the pane ends it, and
-nothing you did not approve is saved.
+the agent waits for your answer. `f` and `g` both return to it, whichever agent it uses. Closing the
+pane ends it, and nothing you did not approve is saved.
 
 For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
 `/refine-issue New idea:` typed, so describe the idea behind it and press Enter. Codex asks for the
@@ -126,7 +126,7 @@ Both kinds of pane close by themselves. When everything is done, the agent repor
 `clabby done`, and an open board closes the pane once the agent's turn ends. If that session went on
 to build something, this is after its pull request merged. A finished turn alone closes nothing,
 because the agent may be waiting for you. If you write to the agent after the report, the pane stays
-open until it reports again.
+open until it reports again. For Claude a hook sees to that, while Codex withdraws its report itself.
 
 On a phone, `+ Idea` also takes you to the pane. This needs Remote Control too. Without it, the board
 says so, and you swipe there.
@@ -189,6 +189,7 @@ without the on-screen keyboard:
 - Tap an issue or a button, and swipe up or down to move through the list.
 - With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.
 - Starting an agent takes two presses in a row, also with `s`.
+- `Use codex`, on an issue to start or refine, switches the agent. The top of the board shows it.
 - `Issue ↗` opens the issue's page, in the GitHub app if the phone has it.
 
 There is no details view at this width. Labels have the color GitHub gives them.
