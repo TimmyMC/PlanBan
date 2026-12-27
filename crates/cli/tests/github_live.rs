@@ -361,25 +361,19 @@ fn a_merge_that_lacks_local_commits_needs_attention() {
     assert_eq!(printed(json!("bbb")), differ);
     let merged = json!({"text": "#231 merged", "attention": false, "color": "a371f7"});
     assert_eq!(printed(json!("aaa")), merged);
-    let behind = printed(json!("old"));
-    assert_eq!(behind, merged, "only GitHub's branch was updated");
+    assert_eq!(printed(json!("old")), merged, "the local branch is behind");
     assert_eq!(printed(json!(null)), merged, "there is no local branch");
 }
 
 #[test]
 fn only_commits_of_a_merged_pull_request_are_delivered() {
     let [old, head, squash, open, local] = ["a", "b", "c", "d", "e"].map(|c| c.repeat(40));
-    let pulls = |merged: bool, own: &[&String]| {
-        let own: Vec<_> = own
-            .iter()
-            .map(|oid| json!({"commit": {"oid": oid}}))
-            .collect();
-        json!({"associatedPullRequests": {"nodes": [{"merged": merged, "commits": {"nodes": own}}]}})
-    };
-    let merged = pulls(true, &[&old, &head]);
+    let own = |oid: &str| json!({"commit": {"oid": oid}});
+    let pulls = |merged: bool, own: serde_json::Value| json!({"associatedPullRequests": {"nodes": [{"merged": merged, "commits": {"nodes": own}}]}});
+    let merged = pulls(true, json!([own(&old), own(&head)]));
     // GitHub also links the commit on trunk to the pull request. A new workspace starts there.
     let fixture = json!({"repository": {"c0": merged, "c1": merged, "c2": merged,
-        "c3": pulls(false, &[&open]), "c4": null}});
+        "c3": pulls(false, json!([own(&open)])), "c4": null}});
     let tmp = assert_fs::TempDir::new().unwrap();
     let file = tmp.child("fixture.json");
     file.write_str(&fixture.to_string()).unwrap();
