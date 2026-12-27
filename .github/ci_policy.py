@@ -101,7 +101,11 @@ def review(command, number, head, mode):
         print(result)
 
 
-def failed_attempts(events, reactions, is_admin):
+def is_admin(login):
+    return gh("api", "repos/{owner}/{repo}/collaborators/" + login + "/permission")["user"]["permissions"]["admin"]
+
+
+def failed_attempts(events, reactions):
     """How often an issue was deferred, or the reconciler took back its claim, since an admin last approved it."""
     approvals = [(e["created_at"], e["actor"]) for e in events
                  if e["event"] == "labeled" and e["label"]["name"] == "status:ready"]
@@ -123,11 +127,8 @@ def requeue(number, old):
         found = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + path + "?per_page=100")
         return [item for page in found for item in page]
 
-    def is_admin(login):
-        return gh("api", "repos/{owner}/{repo}/collaborators/" + login + "/permission")["user"]["permissions"]["admin"]
-
     # A stale claim is only taken back below, so it isn't in the history yet.
-    failures = failed_attempts(pages("/events"), pages("/reactions"), is_admin) + (old == "status:in-progress")
+    failures = failed_attempts(pages("/events"), pages("/reactions")) + (old == "status:in-progress")
     new = "status:needs-decision" if failures >= ATTEMPT_CAP else "status:ready"
     print(f"#{number}: {failures} failed attempts since its approval, moving it to {new}")
     subprocess.run(["gh", "issue", "edit", number, "--remove-label", old, "--add-label", new], check=True)
