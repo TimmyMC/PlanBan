@@ -35,6 +35,7 @@ const pulls = ({ alias, branch }) => `
       reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
         nodes { authorAssociation state submittedAt commit { oid } }
       }
+      own: commits(last: 100) { nodes { commit { oid } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
@@ -91,8 +92,10 @@ function ownerApproval(pull) {
 function progress(pull, branch) {
   if (pull.state === "MERGED") {
     const local = localCommit(branch);
-    // Clabby keeps such a workspace, because the merge may lack some of its work.
-    return local && local !== pull.headRefOid ? ["merged, but local commits differ", true] : ["merged", false];
+    // Being behind is fine: GitHub can update the branch by itself. Otherwise Clabby keeps the
+    // workspace, because the merge may lack some of its work.
+    const delivered = !local || pull.own.nodes.some(({ commit }) => commit.oid === local);
+    return delivered ? ["merged", false] : ["merged, but local commits differ", true];
   }
   if (pull.state === "CLOSED") return ["closed without merging", true];
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
