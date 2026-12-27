@@ -77,9 +77,13 @@ in the session they were started from: `rex block ls -s SESSION --json` lists th
 1. Do the task from the issue by hand, from start to finish, at both sizes. Follow the issue's
    example, or its acceptance criteria if it has none, and note whether you saw what the operator
    expects.
-2. Make at least one mistake or cause an error, such as a wrong key, an unknown issue or a
+2. Follow everything the change opens or creates to its end: do it twice, finish the work, then
+   look at what is left, such as panes, folders or messages. Report as `fix` what the operator
+   would have to remember, find or clean up, even if the issue doesn't mention it. If the trial
+   can't reach the end, report that as not tried.
+3. Make at least one mistake or cause an error, such as a wrong key, an unknown issue or a
    broken `fetch` command.
-3. Judge what you saw:
+4. Judge what you saw:
    - Is it clear what to do next?
    - Does it respond quickly?
    - Do keys do what you would guess, and the same as in the rest of the program?
@@ -101,6 +105,6 @@ try. Then list the findings. Repeat the steps of each one before you report it, 
 - **Why** it bothers a user
 - **Smallest fix**
 - **Kind**: `fix` if the changed behavior is confusing, slow, broken or clumsy. `idea` if it is a
-  matter of taste, goes beyond the issue or was already there.
+  matter of taste, goes beyond the issue or was already there, except what step 2 calls a `fix`.
 
 "Nothing to improve" is a good result. Don't invent findings.

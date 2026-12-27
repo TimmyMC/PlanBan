@@ -72,6 +72,10 @@ and the owner approves protected changes.
    `codex` session, only the issue number, the path of the built program and
    [these instructions](agents/ux-review.md). Don't share the diff or your reasoning.
 
+   If the main action of the change, or the end of what it opens or creates, could not be tried, the
+   trial is `blocked`, not `pass`. Say in the PR, and in a comment on its issue if there is one, what
+   the operator should try after the merge.
+
    Fix each finding about the changed behavior that is confusing, slow, broken or clumsy, and
    have the agent try it again. Matters of taste and ideas beyond the issue don't block: they
    go to #274 like your own ideas.
