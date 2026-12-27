@@ -17,7 +17,8 @@ class RequiredJobs(unittest.TestCase):
     def test_only_unaffected_jobs_can_skip(self):
         flags = dict(rust="true", desktop="true", any_code="true", frontend="false")
         jobs = {name: {"result": "success"} for name in
-                ("changes", "secret-scan", "markdown-links", "gate-integrity", "check", "coverage", "desktop")}
+                ("changes", "secret-scan", "markdown-links", "gate-integrity", "check", "coverage",
+                 "board-linux", "desktop")}
         jobs["changes"]["outputs"] = flags
         jobs["frontend"] = {"result": "skipped"}
         self.assertTrue(jobs_pass(jobs))

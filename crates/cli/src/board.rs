@@ -262,7 +262,9 @@ where
         let area = link.map(|(area, _)| area);
         if linked.is_some() && linked != area {
             // Ratatui skips unchanged cells, which would stay part of the old link.
-            terminal.clear()?;
+            // `clear` would ask for the cursor position, but on Linux and macOS the thread
+            // that reads the input keeps the answer from arriving.
+            terminal.resize(size.into())?;
             drawn = terminal.draw(|frame| screen = board.draw(frame))?;
             stale = true;
         }

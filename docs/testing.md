@@ -14,6 +14,7 @@ whether or not anyone does.
 | **CLI use-case docs** | a command's real input → output, *as a usage example* | `docs/cli/*.md` | `trycmd` (snapshot) |
 | **Terminal board layout** | which text is where, per screen size | `crates/cli/src/board/phone/snapshots/*.txt` | `snapbox` on Ratatui's `TestBackend` |
 | **Terminal board looks** | what text can't show: colors, gaps, light and dark; keep these few | `crates/cli/src/board/phone/snapshots/*.png` | a small renderer that imitates Rex on an iPhone |
+| **Board in a real terminal** | what only a real terminal shows, such as resizing it | `crates/cli/tests/board_terminal.rs` | `tmux`, only on Linux |
 | **CLI behavior tests** | flags, edge cases, failure exit codes, filesystem effects | `crates/cli/tests/cli_blackbox.rs` | `assert_cmd` / `assert_fs` |
 | **Random sessions** | no combination of start, release and crashes loses work | `crates/cli/tests/random_sessions.rs` | own runner, [see below](#random-sessions) |
 | **Engine unit tests** | pure module logic | `crates/core/src/*.rs` `#[cfg(test)]` | std test |
@@ -38,7 +39,8 @@ Two deliberate emphases, both from the Constitution:
 ## Which gate catches what
 
 These run *inside* the existing `Lint & test` and `Frontend` CI jobs — no separate required
-check, no ruleset dependency. Each turns a value into deterministic teeth.
+check, no ruleset dependency. Each turns a value into deterministic teeth. Only the board in a
+real terminal has its own job, `Board on Linux`.
 
 - **CLI command + flag coverage** — `crates/cli/tests/use_case_coverage.rs` walks the clap
   command tree (the single source of truth, exposed via `clabby::use_case_keys()`) and **fails

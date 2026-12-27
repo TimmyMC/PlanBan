@@ -10,7 +10,7 @@ ATTEMPT_CAP = 3
 def jobs_pass(jobs):
     flags = jobs.get("changes", {}).get("outputs", {})
     filters = {"gate-integrity": "any_code", "check": "rust", "coverage": "rust",
-               "frontend": "frontend", "desktop": "desktop"}
+               "board-linux": "rust", "frontend": "frontend", "desktop": "desktop"}
     if any(flags.get(key) not in ("true", "false") for key in filters.values()):
         return False
     expected = {"changes": "success", "secret-scan": "success", "markdown-links": "success"}
