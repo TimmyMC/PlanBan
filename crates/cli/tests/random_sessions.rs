@@ -3,7 +3,8 @@
 //! Two issues, real Git repositories, the offline tracker and a fake Rex. Each session
 //! mixes what the operator, an agent and Clabby do, and checks the four rules below after every step.
 //! The file is also the `git` and `node` that Clabby runs, so that a session can kill
-//! Clabby, or make a command fail, right before or after any of them.
+//! Clabby, or make a command fail, right before or after any of them. Files and folders can
+//! be in use too, which on Windows keeps them from being moved or deleted.
 //!
 //! Without arguments it runs a few fixed sessions. `--minutes N` runs new ones for that
 //! long, `--replay "STEPS"` runs one again and `--report DIR` writes what was found.
@@ -11,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -24,13 +25,19 @@ const OUTSIDE: &str = "nothing outside the workspace changes";
 const TWO_AGENTS: &str = "an issue never has two agents";
 const STUCK: &str = "an issue never gets stuck";
 
-/// The fixed sessions of normal CI, one thread each.
+/// Normal CI runs this many random sessions, always the same ones, and one with each way
+/// that a folder can be in use. One thread each.
 const FIXED: u64 = 4;
+const IN_USE: [&str; 3] = [
+    "start 1, open 1, close 1, release 1, free 1, create 1, cleanup 1",
+    "start 1, commit 1, deliver 1, enter 1, cleanup 1, ready 1, start 1",
+    "start 1, commit 1, push 1, close 1, release 1 locked, start 1",
+];
 const LENGTH: usize = 16;
 const SHORTEN_FOR: Duration = Duration::from_secs(300);
 
 /// What a session can do, how often, and what that means.
-const VERBS: [(&str, usize, &str); 15] = [
+const VERBS: [(&str, usize, &str); 18] = [
     ("start", 7, "`clabby start`, which also reopens"),
     ("release", 5, "`clabby release` for the issue"),
     ("cleanup", 3, "`clabby release` for all delivered work"),
@@ -57,6 +64,13 @@ const VERBS: [(&str, usize, &str); 15] = [
         "occupy",
         1,
         "put the operator's own worktree in the issue's folder",
+    ),
+    ("open", 2, "keep a file in the workspace open"),
+    ("enter", 2, "run a program in the workspace"),
+    (
+        "free",
+        2,
+        "close the files and end the programs that use the issue's folders",
     ),
 ];
 
@@ -99,7 +113,8 @@ struct Step {
     verb: &'static str,
     issue: usize,
     /// Whether Clabby is `killed`, or only told that a command `failed`, right `before` or
-    /// `after` the command with this number does its work. Empty for no trouble.
+    /// `after` the command with this number does its work. `locked` opens a file right after
+    /// Git moves a workspace, so that deleting it fails. Empty for no trouble.
     trouble: String,
 }
 
@@ -116,7 +131,7 @@ fn parse(text: &str) -> Option<Step> {
         return None;
     };
     let known = match trouble {
-        [] => true,
+        [] | ["locked"] => true,
         ["killed" | "failed", "before" | "after", at] => at.parse::<usize>().is_ok(),
         _ => false,
     };
@@ -125,6 +140,13 @@ fn parse(text: &str) -> Option<Step> {
         issue: issue.parse().ok().filter(|n| [1, 2].contains(n))?,
         trouble: trouble.join(" "),
     })
+}
+
+fn parse_all(steps: &str) -> Vec<Step> {
+    let parsed = steps.split(',');
+    parsed
+        .map(|step| parse(step).unwrap_or_else(|| panic!("unknown step {step:?}")))
+        .collect()
 }
 
 fn random_step(rng: &mut fastrand::Rng) -> Step {
@@ -142,6 +164,9 @@ fn random_step(rng: &mut fastrand::Rng) -> Step {
         let what = if rng.u8(..4) > 0 { "killed" } else { "failed" };
         let when = if rng.bool() { "before" } else { "after" };
         trouble = format!("{what} {when} {}", rng.usize(1..=commands));
+        if verb != "start" && rng.u8(..3) == 0 {
+            trouble = "locked".to_owned();
+        }
     }
     Step {
         verb,
@@ -216,10 +241,20 @@ fn stand_in(name: &str) -> ! {
         std::process::exit(128);
     };
     cause("before");
-    let mut args = std::env::args_os();
-    args.next();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let real = std::env::var_os(format!("REAL_{}", name.to_uppercase())).unwrap();
-    let status = Command::new(real).args(args).status();
+    let status = Command::new(real).args(&args).status();
+    let moved = args.windows(2).any(|two| two == ["worktree", "move"])
+        && status.as_ref().is_ok_and(|status| status.success());
+    if moved && words == ["locked"] {
+        // The session opens a file in the new folder and then removes this one.
+        let (writing, ready) = (control.join("moving"), control.join("moved"));
+        std::fs::write(&writing, args.last().unwrap().to_str().unwrap()).unwrap();
+        std::fs::rename(writing, &ready).unwrap();
+        while ready.exists() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
     cause("after");
     std::process::exit(status.unwrap().code().unwrap_or(1));
 }
@@ -236,15 +271,46 @@ fn broken<T>(rule: &'static str, detail: impl Into<String>) -> Result<T, Broken>
     Err(Broken { rule, detail })
 }
 
+/// A program that uses a folder until this is dropped.
+struct Hold {
+    dir: String,
+    program: Child,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+/// Be that program: keep the file open, if one is given, until the session ends this.
+fn hold(file: Option<&String>) {
+    let mut options = std::fs::OpenOptions::new();
+    // As most programs do: others may read and write it, but not move or delete it.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+    let _file = file.map(|file| options.read(true).open(file).unwrap());
+    println!();
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
 /// How often each action succeeded, was refused and was interrupted.
 type Counts = BTreeMap<&'static str, [usize; 3]>;
 
 /// Paths are relative to `tmp` and use `/`.
 struct World<'a> {
     tools: &'a Tools,
+    /// Before `tmp`, which can only be deleted once nothing uses it.
+    holds: Vec<Hold>,
     tmp: TempDir,
     /// Whether each issue may have something to release.
     started: [bool; 2],
+    /// Whether each issue's last start is known to have finished, so that a cleanup may
+    /// release it.
+    active: [bool; 2],
+    /// Folders that a cleanup must remove once nothing uses them, unless they have new work.
+    leaving: BTreeSet<String>,
     /// The folder that each issue's last agent opened in.
     workspaces: [Option<String>; 2],
     /// The operator's own worktrees.
@@ -288,8 +354,11 @@ impl<'a> World<'a> {
     fn new(tools: &'a Tools) -> Self {
         let w = World {
             tools,
+            holds: Vec::new(),
             tmp: TempDir::new().unwrap(),
             started: [false; 2],
+            active: [false; 2],
+            leaving: BTreeSet::new(),
             workspaces: [None, None],
             own: BTreeSet::new(),
             files: BTreeMap::new(),
@@ -409,12 +478,36 @@ impl<'a> World<'a> {
         there.then_some(dir)
     }
 
+    /// The folders of an issue that something uses.
+    fn held(&self, issue: usize) -> impl Iterator<Item = &str> {
+        let dirs = self.holds.iter().map(|hold| hold.dir.as_str());
+        dirs.filter(move |dir| is_for(dir.trim_start_matches("wt/"), issue))
+    }
+
+    /// Start a program that runs in this folder, or that only has a file in it open.
+    fn hold(&mut self, dir: String, only_file: bool) {
+        let path = self.path(&dir);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--hold");
+        if only_file {
+            command.arg(path.join("tracked.txt"));
+        } else {
+            command.current_dir(path);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut program = command.spawn().unwrap();
+        // Once it answers, it surely uses the folder.
+        std::io::Read::read_exact(program.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        self.holds.push(Hold { dir, program });
+    }
+
     fn applies(&self, step: &Step) -> bool {
         match step.verb {
             "start" | "ready" | "finish" => true,
             "release" => self.started[step.issue - 1],
             "cleanup" => self.started.contains(&true),
             "close" => !self.panes(step.issue).is_empty(),
+            "free" => self.held(step.issue).next().is_some(),
             "occupy" => !self.path(&format!("wt/{}", key(step.issue))).exists(),
             _ => self.workspace(step.issue).is_some(),
         }
@@ -441,6 +534,11 @@ impl<'a> World<'a> {
                 self.git("repo", &add);
                 self.own.insert(dir);
             }
+            "open" => self.hold(self.workspace(issue).unwrap(), true),
+            "enter" => self.hold(self.workspace(issue).unwrap(), false),
+            "free" => self
+                .holds
+                .retain(|hold| !is_for(hold.dir.trim_start_matches("wt/"), issue)),
             _ => self.work(step.verb, &self.workspace(issue).unwrap(), issue),
         }
         self.counts.entry(step.verb).or_default()[0] += 1;
@@ -522,6 +620,7 @@ impl<'a> World<'a> {
             .stdout(output);
         let mut child = self.isolated(&mut command).spawn().unwrap();
         let reached = self.path("control/reached");
+        let moved = self.path("control/moved");
         let began = Instant::now();
         let mut killed = false;
         let status = loop {
@@ -533,6 +632,17 @@ impl<'a> World<'a> {
                 child.kill().unwrap();
                 child.wait().unwrap();
                 std::fs::remove_file(&reached).unwrap();
+            }
+            if let Ok(dir) = std::fs::read_to_string(&moved) {
+                let name = Path::new(&dir).file_name().unwrap().to_str().unwrap();
+                self.hold(format!("wt/{name}"), true);
+                self.counts.entry("locked").or_default()[0] += 1;
+                let issue = if is_for(name, 1) { 1 } else { 2 };
+                if self.active[issue - 1] {
+                    let name = name.trim_end_matches("~releasing");
+                    self.leaving.insert(format!("wt/{name}"));
+                }
+                std::fs::remove_file(&moved).unwrap();
             }
             assert!(
                 began.elapsed() < Duration::from_secs(120),
@@ -557,7 +667,18 @@ impl<'a> World<'a> {
             let started = &mut self.started[issue - 1];
             let released = output.contains(&format!("Released {}", key(*issue)));
             *started = args[0] == "start" || *started && !released;
+            let active = &mut self.active[issue - 1];
+            if args[0] == "start" {
+                *active = done || *active && trouble.is_empty();
+            } else if released {
+                *active = false;
+                self.leaving.extend(self.workspaces[issue - 1].clone());
+            }
         }
+        let mut leaving = std::mem::take(&mut self.leaving);
+        leaving
+            .retain(|dir| !self.own.contains(dir) && self.path(dir).exists() || self.is_aside(dir));
+        self.leaving = leaving;
 
         for issue in [1, 2] {
             if let Some(cwd) = self
@@ -578,6 +699,24 @@ impl<'a> World<'a> {
             return broken(STUCK, format!("no agent is open after:\n{output}"));
         }
         Ok((done, output))
+    }
+
+    fn is_aside(&self, dir: &str) -> bool {
+        self.path(&format!("{dir}~releasing")).exists()
+    }
+
+    /// Whether a released folder got work since that is nowhere else.
+    fn has_new_work(&self, dir: &str) -> bool {
+        let own = format!("{dir}/");
+        if self.files.keys().any(|file| file.starts_with(&own)) {
+            return true;
+        }
+        if !self.path(dir).join(".git").exists() {
+            return false;
+        }
+        let head = self.git(dir, &["rev-parse", "HEAD"]);
+        let remote = self.git(dir, &["branch", "-r", "--contains", &head]);
+        remote.is_empty() && !self.read("delivered").contains(&head)
     }
 
     /// Every file and link that a command about these issues must leave alone.
@@ -670,8 +809,8 @@ impl<'a> World<'a> {
     /// to release and start again.
     fn settle(&mut self) -> Result<(), Broken> {
         // Clabby rightly asks the operator which of the two folders is theirs.
-        let in_the_way = |dir: &String| self.path(&format!("{dir}~releasing")).exists();
-        let blocking: Vec<_> = self.own.iter().filter(|d| in_the_way(d)).cloned().collect();
+        let blocking = self.own.iter().filter(|dir| self.is_aside(dir));
+        let blocking: Vec<_> = blocking.cloned().collect();
         for dir in blocking {
             let path = self.path(&dir);
             self.git("repo", &["worktree", "remove", path.to_str().unwrap()]);
@@ -689,12 +828,48 @@ impl<'a> World<'a> {
                     .retain(|path, _| !path.starts_with(&format!("{dir}/")));
             }
         }
+        // A folder in use holds nothing back either, unless deleting it has already begun.
         for issue in [1, 2] {
-            self.eventually("release", issue)?;
-            self.set_status(issue, "Ready");
-            self.eventually("start", issue)?;
+            let held: Vec<_> = self.held(issue).collect();
+            if !held.is_empty() && !held.iter().any(|dir| dir.ends_with("~releasing")) {
+                self.renew(issue)?;
+                self.set_panes(issue, None);
+            }
+        }
+        self.holds.clear();
+        self.clean_up()?;
+        for issue in [1, 2] {
+            self.renew(issue)?;
         }
         Ok(())
+    }
+
+    /// Release an issue and start it again.
+    fn renew(&mut self, issue: usize) -> Result<(), Broken> {
+        self.eventually("release", issue)?;
+        self.set_status(issue, "Ready");
+        self.eventually("start", issue)
+    }
+
+    /// Now that nothing uses them, a cleanup must remove the folders it left. Repeated for
+    /// the same reason as in [`Self::eventually`].
+    fn clean_up(&mut self) -> Result<(), Broken> {
+        let mut answer = String::new();
+        for attempt in 0..5 {
+            let left = self.leaving.iter().find(|dir| !self.has_new_work(dir));
+            let Some(left) = left.cloned() else {
+                return Ok(());
+            };
+            if attempt == 4 {
+                let detail = format!("{left} was released and is free, but stays:\n{answer}");
+                return broken(STUCK, detail);
+            }
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            (_, answer) = self.clabby(&["release"], "")?;
+        }
+        unreachable!()
     }
 
     /// Release or start an issue that nothing holds back. Repeats a refusal, because a virus
@@ -813,8 +988,9 @@ fn describe(session: &Session, repeats: bool) -> String {
         writeln!(text, "1. {step}").unwrap();
     }
     text += "\nThe number is the issue. `killed` ends Clabby right before or after the command with that number, \
-             and `failed` makes the command fail. At the end all panes close, all work is \
-             committed and pushed, and each issue is released and started again.\n\n";
+             and `failed` makes the command fail. `locked` opens a file right after Git moves the \
+             workspace. At the end all panes close, all work is committed and pushed, and each \
+             issue is released and started again, first while its folder is still in use.\n\n";
     for (verb, _, meaning) in VERBS {
         if session.steps.iter().any(|step| step.verb == verb) {
             writeln!(text, "- `{verb}`: {meaning}").unwrap();
@@ -831,7 +1007,7 @@ fn describe(session: &Session, repeats: bool) -> String {
 
 fn summary(sessions: u64, counts: &Counts) -> String {
     let mut text = format!(
-        "{sessions} random sessions ran.\n\n\
+        "{sessions} sessions ran.\n\n\
          | Action | Succeeded | Refused or nothing to do | Interrupted |\n| --- | ---: | ---: | ---: |\n"
     );
     for (action, [done, refused, interrupted]) in counts {
@@ -846,6 +1022,10 @@ fn main() -> ExitCode {
         stand_in(name);
     }
     let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--hold") {
+        hold(args.get(2));
+        return ExitCode::SUCCESS;
+    }
     let option = |name: &str| {
         let at = args.iter().position(|arg| arg == name)?;
         Some(
@@ -866,10 +1046,7 @@ fn main() -> ExitCode {
 
     let tools = Tools::new();
     if let Some(steps) = steps {
-        let steps = steps
-            .split(',')
-            .map(|step| parse(step).unwrap_or_else(|| panic!("unknown step {step:?}")));
-        let Some(session) = replay(&tools, &steps.collect::<Vec<_>>()) else {
+        let Some(session) = replay(&tools, &parse_all(steps)) else {
             return ExitCode::FAILURE;
         };
         if session.broken.is_some() {
@@ -889,7 +1066,7 @@ fn main() -> ExitCode {
     let deadline = minutes.map(|n| Instant::now() + Duration::from_secs(n * 60));
     let threads = match minutes {
         Some(_) => std::thread::available_parallelism().unwrap().get() as u64,
-        None => FIXED,
+        None => FIXED + IN_USE.len() as u64,
     };
     let sessions = AtomicU64::new(0);
     let faults = AtomicU64::new(0);
@@ -901,8 +1078,12 @@ fn main() -> ExitCode {
             let (tools, sessions, faults) = (&tools, &sessions, &faults);
             let (counts, failures) = (&counts, &failures);
             scope.spawn(move || loop {
-                let seed = deadline.map_or(thread, |_| fastrand::u64(..));
-                if let Some(session) = random(tools, seed) {
+                let session = match (deadline, IN_USE.get(thread as usize)) {
+                    (Some(_), _) => random(tools, fastrand::u64(..)),
+                    (None, Some(steps)) => replay(tools, &parse_all(steps)),
+                    (None, None) => random(tools, thread),
+                };
+                if let Some(session) = session {
                     sessions.fetch_add(1, Ordering::Relaxed);
                     for (action, more) in &session.counts {
                         let mut counts = counts.lock().unwrap();
@@ -940,7 +1121,10 @@ fn main() -> ExitCode {
         println!("{text}");
         write(&format!("failure-{n}.md"), &text);
     }
-    let actions = VERBS.iter().map(|(verb, ..)| *verb).chain(["reopen"]);
+    let actions = VERBS
+        .iter()
+        .map(|(verb, ..)| *verb)
+        .chain(["reopen", "locked"]);
     let never: Vec<_> = actions
         .filter(|a| counts.get(a).is_none_or(|c| c[0] == 0))
         .collect();
