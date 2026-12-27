@@ -12,6 +12,11 @@ path = "src/main.rs"
 name = "rex_probe"
 test = true
 
+# Has its own main, because it also stands in for the commands that Clabby runs.
+[[test]]
+name = "random_sessions"
+harness = false
+
 [dependencies]
 clabby-core = { path = "../core", version = "0.1.0" }
 tokio = { workspace = true }
@@ -31,6 +36,7 @@ base64 = "0.23.1"
 [dev-dependencies]
 assert_cmd = "2.2.2"
 assert_fs = "1.1.4"
+fastrand = "2"
 predicates = "3.1.4"
 snapbox = "1.2"
 tokio = { workspace = true, features = ["test-util"] }

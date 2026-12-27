@@ -15,6 +15,7 @@ whether or not anyone does.
 | **Terminal board layout** | which text is where, per screen size | `crates/cli/src/board/phone/snapshots/*.txt` | `snapbox` on Ratatui's `TestBackend` |
 | **Terminal board looks** | what text can't show: colors, gaps, light and dark; keep these few | `crates/cli/src/board/phone/snapshots/*.png` | a small renderer that imitates Rex on an iPhone |
 | **CLI behavior tests** | flags, edge cases, failure exit codes, filesystem effects | `crates/cli/tests/cli_blackbox.rs` | `assert_cmd` / `assert_fs` |
+| **Random sessions** | no combination of start, release and crashes loses work | `crates/cli/tests/random_sessions.rs` | own runner, [see below](#random-sessions) |
 | **Engine unit tests** | pure module logic | `crates/core/src/*.rs` `#[cfg(test)]` | std test |
 | **Engine pipeline tests** | the command-template pipeline against offline fakes | `crates/core/tests/e2e.rs` | std test + temp git/SQLite |
 | **Frontend component tests** | components + the `api` seam, headless | `ui/src/**/*.test.ts(x)` | Vitest |
@@ -105,6 +106,33 @@ The board specs live in `ui/tests/*.spec.ts`. Patterns worth reusing (the
 - **Reliability:** the Playwright config sets one retry with `trace: on-first-retry`, and CI
   uploads the trace/report on failure — so a flake fails loudly and debuggably instead of
   silently.
+
+## Random sessions
+
+`crates/cli/tests/random_sessions.rs` looks for combinations that nobody thought to test. Each
+session drives the real program with real Git repositories, a fake tracker and a fake Rex. It mixes
+starting, reopening and releasing two issues with an agent's edits and commits, tracker changes,
+delivered work, closed panes and the operator's own folders. Clabby is also killed, or told that a
+command failed, right before or after any command it runs. After every step, these rules must hold:
+
+- **No work is lost:** every commit and uncommitted file is still there, except in `disposable` folders.
+- **Nothing outside the workspace changes.**
+- **An issue never has two agents.**
+- **An issue never gets stuck:** at the end, once all work is committed and pushed, every issue can
+  be released and started again.
+
+`cargo test` runs a few fixed sessions, so that the test itself keeps working. After every merge,
+the `Random sessions` workflow runs new ones for 15 minutes. It shortens the first failure of each
+rule and opens a `type:bug` issue with the steps and a command to replay them, unless one is
+already open for that rule. It never blocks a merge.
+
+```sh
+cargo test -p clabby --test random_sessions -- --minutes 5
+cargo test -p clabby --test random_sessions -- --replay "start 1, commit 1, release 1 killed after 5"
+```
+
+When you fix a bug found this way, also add a normal test for it to `cli_blackbox.rs`. Random
+sessions may not find it again. Bugs that break none of these rules go unnoticed here.
 
 ## Test changed engine lines
 

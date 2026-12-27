@@ -13,7 +13,7 @@ name: Auto-merge
 # Either way the merge step re-verifies: not draft, no `do-not-merge`, CI complete
 # is green, and the author/approval rule below is satisfied.
 #
-# After a merge this dispatches CI on trunk: GitHub's recursion guard blocks `push`
+# After a merge this dispatches CI and the random sessions on trunk: GitHub's recursion guard blocks `push`
 # events from GITHUB_TOKEN merges, but not workflow_dispatch. While that CI is red, only
 # a PR that already contains the current trunk may merge, which is how a fix lands.
 # trunk-health.yml dispatches the PRs that waited once trunk is green again.
@@ -153,6 +153,7 @@ jobs:
           gh pr merge "$pr" --match-head-commit "$head" --squash --delete-branch ||
             { echo "::warning::PR #$pr can't merge yet (see above)."; exit 0; }
           gh workflow run ci-complete.yml --ref trunk || echo "::warning::could not start CI on trunk"
+          gh workflow run random-sessions.yml --ref trunk || echo "::warning::could not start the random sessions"
           if gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename' | grep -xF .github/labels.yml; then
             gh workflow run label-sync.yml --ref trunk || echo "::warning::could not start the label sync"
           fi

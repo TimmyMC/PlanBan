@@ -1,0 +1,77 @@
+name: Random sessions
+
+# After every merge, runs random start and release sessions against the real program to find
+# bugs that lose work, start two agents or leave an issue stuck (docs/testing.md). Opens an
+# issue for each broken rule. Nothing waits for the result: it blocks no merge, and
+# trunk-health.yml only repairs what ci-complete.yml reports.
+on:
+  push:
+    branches: [trunk]
+  # automerge.yml dispatches this: its own merges don't fire `push`.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: random-sessions
+  # One runs, and only the newest one waits.
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sessions:
+    name: Random sessions
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node (offline fake tracker and Rex)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Run sessions for 15 minutes
+        run: cargo test -p clabby --test random_sessions -- --minutes 15 --report "$RUNNER_TEMP/report"
+
+      - name: Write summary
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/report/*.md; do cat "$file"; echo; done >> "$GITHUB_STEP_SUMMARY"
+
+      # A failure without a report, such as a broken setup, only fails the job.
+      - name: Open an issue for each broken rule
+        if: ${{ !cancelled() && github.ref == 'refs/heads/trunk' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/report/failure-*.md; do
+            export TITLE="$(head -n 1 "$file")"
+            issue=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title \
+              --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+            if [ -n "$issue" ]; then echo "#$issue already reports: $TITLE"; continue; fi
+            { tail -n +2 "$file"; printf '\nFound at commit %s in [this run](%s).\n' "$GITHUB_SHA" "$RUN_URL"; } > body.md
+            gh issue create --title "$TITLE" --assignee "$OWNER" --label type:bug --label status:unrefined \
+              --body-file body.md || echo "::error::could not open an issue: $TITLE"
+          done
