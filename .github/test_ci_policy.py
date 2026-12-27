@@ -222,7 +222,7 @@ class Tokens(unittest.TestCase):
         self.assertEqual(self.report({"C": "sk-ant-oat01-x"}, claude=(401, None))[0], ["- **C** no longer works."])
 
     def test_an_empty_or_unset_token_is_missing(self):
-        env = {name: value for name, value in os.environ.items() if name != "UNSET"} | {"EMPTY": ""}
+        env = {**os.environ, "EMPTY": ""}
         run = subprocess.run([sys.executable, Path(__file__).parent / "check_tokens.py", "EMPTY", "UNSET"],
                              env=env, capture_output=True, text=True, check=True)
         self.assertEqual(run.stdout.splitlines(), ["- **EMPTY** is missing.", "- **UNSET** is missing."])
