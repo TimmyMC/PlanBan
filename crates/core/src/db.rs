@@ -628,7 +628,21 @@ impl Db {
     pub async fn open_runs(&self) -> Result<Vec<Run>> {
         let mut conn = self.conn().await?;
         let rows = runs::table
-            .filter(runs::state.ne(RunState::Released.as_str().to_owned()))
+            .filter(
+                runs::state.ne_all([RunState::Leftover, RunState::Released].map(RunState::as_str)),
+            )
+            .order(runs::id.asc())
+            .select(RunRow::as_select())
+            .load(&mut conn)
+            .await?;
+        rows.into_iter().map(row_to_run).collect()
+    }
+
+    /// Released runs whose folder is still to be removed, oldest first.
+    pub async fn leftover_runs(&self) -> Result<Vec<Run>> {
+        let mut conn = self.conn().await?;
+        let rows = runs::table
+            .filter(runs::state.eq(RunState::Leftover.as_str()))
             .order(runs::id.asc())
             .select(RunRow::as_select())
             .load(&mut conn)

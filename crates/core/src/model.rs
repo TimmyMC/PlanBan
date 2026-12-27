@@ -300,6 +300,8 @@ pub enum RunState {
     Launching,
     /// The agent terminal is recorded.
     Active,
+    /// As released, but a program still used the workspace, so its folder is left to remove.
+    Leftover,
     /// Workspace removed; the issue can be started again.
     Released,
 }
@@ -311,6 +313,7 @@ impl RunState {
             RunState::Claimed => "claimed",
             RunState::Launching => "launching",
             RunState::Active => "active",
+            RunState::Leftover => "leftover",
             RunState::Released => "released",
         }
     }
@@ -324,6 +327,7 @@ impl std::str::FromStr for RunState {
             "claimed" => RunState::Claimed,
             "launching" => RunState::Launching,
             "active" => RunState::Active,
+            "leftover" => RunState::Leftover,
             "released" => RunState::Released,
             other => return Err(crate::Error::other(format!("unknown run state: {other}"))),
         })
@@ -401,8 +405,8 @@ mod tests {
 
     #[test]
     fn run_state_roundtrips() {
-        use RunState::{Active, Claimed, Claiming, Launching, Released};
-        for s in [Claiming, Claimed, Launching, Active, Released] {
+        use RunState::{Active, Claimed, Claiming, Launching, Leftover, Released};
+        for s in [Claiming, Claimed, Launching, Active, Leftover, Released] {
             assert_eq!(s.as_str().parse::<RunState>().unwrap(), s);
         }
         assert!("x".parse::<RunState>().is_err());

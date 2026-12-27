@@ -197,6 +197,8 @@ and shows `cleanup blocked:` with the reason, such as an open agent pane. Closin
 that pane, or the agent finishing its turn, starts a sync at once, and each sync tries
 again. A workspace is first renamed to `<name>~releasing` and then deleted, so an
 interrupted removal is finished later. Links in it are removed, never followed.
+While another program uses the folder, such as a shell you left open in it, the issue is
+released and the whole folder stays. The first sync after that program ends removes it.
 
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
 leaves the issue `in-progress`, because only a person can make it ready again.

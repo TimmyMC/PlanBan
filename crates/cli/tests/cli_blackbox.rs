@@ -1566,7 +1566,7 @@ launch = ["agent-one", "/refine {{ key }}"]
 
     #[cfg(windows)]
     #[test]
-    fn a_workspace_in_use_is_kept_whole_and_released_later() {
+    fn a_workspace_with_an_open_file_is_released_but_kept_whole_until_it_closes() {
         use std::os::windows::fs::OpenOptionsExt;
         let p = finished();
         p.write("wt/PROJ-1/target/a", "a");
@@ -1574,14 +1574,111 @@ launch = ["agent-one", "/refine {{ key }}"]
         let mut options = std::fs::OpenOptions::new();
         let open = options.read(true).share_mode(3); // others may read and write
         let open = open.open(p.path("wt/PROJ-1/target/log")).unwrap();
-        p.refuse("a program may be using its folder");
+        let released = p.run(&["release", "PROJ-1"]).success();
+        released.stdout(contains("still uses its folder"));
         for file in [".git", ".gitignore", "target/a", "target/log"] {
             assert!(p.path("wt/PROJ-1").join(file).exists(), "{file} is gone");
         }
         assert!(p.worktrees().contains("wt/PROJ-1\n"));
+        assert_eq!(p.git("wt/PROJ-1", &["status", "--porcelain"]), "");
         drop(open);
-        p.run(&["release", "PROJ-1"]).success();
+        p.run(&["release"]).success().stdout("");
         p.assert_released();
+    }
+
+    /// Release while a program runs in `folder` of the workspace, then end that program.
+    #[cfg(windows)]
+    fn released_in_use(folder: &str, meanwhile: impl Fn(&Project)) -> Project {
+        let p = finished();
+        p.write("wt/PROJ-1/target/a", "a");
+        let mut shell = std::process::Command::new("node")
+            .args(["-e", "console.log('ready'); setTimeout(() => {}, 60_000)"])
+            .current_dir(p.path(folder))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 5];
+        std::io::Read::read_exact(shell.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        p.run(&["release", "PROJ-1"]).success();
+        p.set_status(0, "Ready");
+        meanwhile(&p);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        p
+    }
+
+    /// GH-291: a shell left open in a merged workspace kept the issue on the board for hours.
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_in_a_workspace_does_not_block_its_release() {
+        for folder in ["wt/PROJ-1", "wt/PROJ-1/target"] {
+            let p = released_in_use(folder, |p| {
+                // It stays, quietly and whole, and the issue can be started again beside it.
+                p.run(&["release"]).success().stdout("");
+                assert!(p.path("wt/PROJ-1/target/a").exists());
+                p.run(&["status"]).success().stdout(contains("clean").not());
+                p.run(&["start", "PROJ-1"]).success();
+                p.write("wt/PROJ-1/notes.txt", "new work");
+            });
+
+            let kept = p.run(&["release"]).success();
+            kept.stdout(contains("is kept: 1 file(s) would be lost"));
+            std::fs::remove_file(p.path("wt/PROJ-1/notes.txt")).unwrap();
+            p.run(&["release"]).success().stdout("");
+            assert!(!p.worktree_exists() && !p.path(ASIDE).exists(), "{folder}");
+            assert!(!p.worktrees().contains("wt/PROJ-1\n"));
+            assert!(p.path("wt/PROJ-1-2/.git").exists(), "the new workspace");
+            assert_eq!(p.releases(), 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_leftover_never_costs_a_new_workspace_its_place() {
+        let path = |p: &Project, at| p.path(at).to_str().unwrap().to_owned();
+        // Its removal stopped halfway: a new start stays out of the way.
+        let p = released_in_use("wt/PROJ-1", |_| ());
+        let (from, to) = (path(&p, "wt/PROJ-1"), path(&p, ASIDE));
+        p.git("repo", &["worktree", "move", &from, &to]);
+        p.run(&["start", "PROJ-1"]).success();
+        assert!(!p.worktree_exists() && p.path("wt/PROJ-1-2").exists());
+        p.run(&["release"]).success().stdout("");
+        assert!(!p.path(ASIDE).exists() && p.path("wt/PROJ-1-2").exists());
+
+        // Its removal finished, but that was not saved. Even the branch name is free again.
+        let p = released_in_use("wt/PROJ-1", |_| ());
+        let own = path(&p, "wt/PROJ-1");
+        p.git("repo", &["worktree", "remove", "--force", &own]);
+        p.git("repo", &["branch", "-D", "work/PROJ-1"]);
+        p.run(&["start", "PROJ-1"]).success();
+        p.run(&["release"]).success().stdout("");
+        assert!(p.path("wt/PROJ-1-2").exists());
+
+        // The operator made their own workspace there, clean and on the remote.
+        let p = released_in_use("wt/PROJ-1", |_| ());
+        let own = path(&p, "wt/PROJ-1");
+        p.git("repo", &["worktree", "remove", "--force", &own]);
+        p.git("repo", &["worktree", "add", "-q", "-b", "own", &own]);
+        let kept = p.run(&["release"]).success();
+        kept.stdout(contains("is kept: it is no longer on branch work/PROJ-1"));
+        assert!(p.worktree_exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_undelivered_leftover_is_kept_without_asking_twice() {
+        let p = released_in_use("wt/PROJ-1", |p| {
+            p.commit("wt/PROJ-1", "more work");
+        });
+        p.write(
+            "delivered.mjs",
+            "import { appendFileSync } from 'node:fs'; appendFileSync('../asked.log', 'x');",
+        );
+        let kept = p.run(&["release"]).success();
+        kept.stdout(contains("latest commit is not on the remote"));
+        assert!(p.worktree_exists());
+        let asked = std::fs::read_to_string(p.path("asked.log")).unwrap();
+        assert_eq!(asked, "x");
     }
 
     #[test]

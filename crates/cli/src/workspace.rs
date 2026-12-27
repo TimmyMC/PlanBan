@@ -273,7 +273,7 @@ pub async fn agent_pane(db: &Db, key: &str) -> Result<Pane> {
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
-    try_release(config, db, key, &HashSet::new())
+    try_release(config, db, key, None)
         .await
         .with_context(|| format!("{key} was not released"))
 }
@@ -282,7 +282,7 @@ async fn try_release(
     config: &Config,
     db: &Db,
     key: &str,
-    known: &HashSet<String>,
+    known: Option<&HashSet<String>>,
 ) -> Result<String> {
     let _lock = start::lock(config)?;
     let run = db.open_run(key).await?;
@@ -291,7 +291,15 @@ async fn try_release(
         bail!(Expected(PANE_OPEN.to_owned()));
     }
     start::release(db, config, &mut run, known).await?;
-    Ok(format!("Released {key}. Branch {} is kept", run.branch))
+    let in_use = if run.state == RunState::Leftover {
+        ". A program still uses its folder, so a later sync removes it"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "Released {key}. Branch {} is kept{in_use}",
+        run.branch
+    ))
 }
 
 /// Release a run whose work was delivered. If its agent finished its turn, close its pane
@@ -310,7 +318,7 @@ async fn finish(
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(Expected(PANE_OPEN.to_owned()));
             }
-            start::check_removable(config, &run, delivered).await?;
+            start::check_removable(config, &run, Some(delivered)).await?;
             // The checks can take seconds, enough for the operator to reply.
             if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
                 bail!(Expected(PANE_OPEN.to_owned()));
@@ -318,7 +326,7 @@ async fn finish(
             rex::close(&pane).await?;
         }
     }
-    try_release(config, db, key, delivered).await
+    try_release(config, db, key, Some(delivered)).await
 }
 
 /// The outcome of [`release_delivered`].
@@ -332,6 +340,29 @@ pub struct Released {
     pub error: Option<String>,
 }
 
+/// Remove the folders of released runs that no program uses any more. Returns what keeps
+/// others for another reason, such as new work in them.
+async fn remove_leftovers(
+    config: &Config,
+    db: &Db,
+    delivered: &HashSet<String>,
+) -> Result<Vec<String>> {
+    let mut kept = Vec::new();
+    for mut run in db.leftover_runs().await? {
+        let Ok(_lock) = start::lock(config) else {
+            break; // a start is under way, and the next sync tries again
+        };
+        let removed = start::release(db, config, &mut run, Some(delivered)).await;
+        let removed = removed.map_err(anyhow::Error::from);
+        let (key, folder) = (&run.issue_key, &run.worktree_path);
+        log::outcome("leftover folder", Some(key), Some(folder), &removed);
+        if let Err(e) = removed {
+            kept.push(format!("{key} is released, but {folder} is kept: {e:#}"));
+        }
+    }
+    Ok(kept)
+}
+
 /// Release every run whose work was delivered, finish interrupted releases, and note
 /// agents that have gone. Closes the panes of finished agents. One unsafe workspace does
 /// not stop the others.
@@ -342,12 +373,18 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
     }
     let mut runs = db.open_runs().await?;
     runs.retain(|run| run.state == RunState::Active);
-    let delivered = start::delivered(config, &runs).await.map_err(Into::into);
+    // Asked about together, so that leftovers cost no request of their own.
+    let mut asked = db.leftover_runs().await?;
+    asked.extend(runs.iter().cloned());
+    let delivered = start::delivered(config, &asked).await.map_err(Into::into);
     log::outcome("asking what was delivered", None, None, &delivered);
     let delivered = delivered.unwrap_or_else(|e| {
         outcome.error = Some(format!("could not check what was delivered: {e:#}"));
         HashSet::new()
     });
+    if outcome.error.is_none() {
+        outcome.messages = remove_leftovers(config, db, &delivered).await?;
+    }
     for run in runs {
         let key = &run.issue_key;
         let log = |check: &str, result: &Result<()>| {
