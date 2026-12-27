@@ -336,7 +336,12 @@ bursting the usage limit. GitHub keeps one waiting run per group and cancels the
 finished run requests a review for the oldest green PR without one (`agent-next.yml`). If a run can't finish (usage limit or transient), the implement
 workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
 green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
-`status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR. After `ATTEMPT_CAP` (3) failures an issue goes to `status:needs-decision`.
+`status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR.
+
+The reconciler stops after `ATTEMPT_CAP` (3) failures: it moves the issue to `status:needs-decision`
+and comments. A failure is a `status:deferred` label or a stale claim that it took back, counted in
+GitHub's history of the issue since an admin last approved it with `status:ready`, 👍 or 🚀. So
+approving again allows three more. If the history can't be read, the issue waits for the next run.
 
 ## Setup (owner, one-time)
 

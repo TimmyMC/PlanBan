@@ -94,7 +94,8 @@ Release the claim so the issue isn't stuck — re-queue to **`status:deferred`**
 `status:ready`: `gh issue edit <N> --remove-label status:in-progress --add-label
 status:deferred` (use `status:needs-decision` instead if it's genuinely blocked on a human),
 and comment what happened. The reconciler re-promotes `status:deferred → status:ready` via
-`GITHUB_TOKEN`. **Never apply `status:ready` yourself** — only an owner promotes to ready
+`GITHUB_TOKEN`, or moves it to `status:needs-decision` after the third failure.
+**Never apply `status:ready` yourself** — only an owner promotes to ready
 (the `ready-author-guard` would revoke a bot-applied one anyway).
 
 Finish with [execution steps 7 and 8](../../docs/agent-pipeline.md#execution) to check the run and clean up.

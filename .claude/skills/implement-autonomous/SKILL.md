@@ -132,7 +132,8 @@ gh issue edit <N> --remove-label status:in-progress --add-label status:deferred
 ```
 
 (Use `status:needs-decision` instead if it's genuinely blocked on a human.) Comment what failed.
-The reconciler re-promotes `status:deferred → status:ready` via `GITHUB_TOKEN`. **Never apply
+The reconciler re-promotes `status:deferred → status:ready` via `GITHUB_TOKEN`, or
+moves it to `status:needs-decision` after the third failure. **Never apply
 `status:ready` yourself** — only an owner promotes to ready (`ready-author-guard` would revoke a
 bot-applied one anyway).
 
