@@ -241,7 +241,9 @@ fn stand_in(name: &str) -> ! {
         std::process::exit(128);
     };
     cause("before");
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args = std::env::args_os();
+    args.next();
+    let args: Vec<_> = args.collect();
     let real = std::env::var_os(format!("REAL_{}", name.to_uppercase())).unwrap();
     let status = Command::new(real).args(&args).status();
     let moved = args.windows(2).any(|two| two == ["worktree", "move"])
