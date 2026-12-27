@@ -1,4 +1,4 @@
-"""Lists the tokens stored in this repository that stopped working or soon expire.
+"""Lists the tokens that are missing from this repository, stopped working or soon expire.
 
 Usage: check_tokens.py NAME... with each token in the environment variable of that name.
 Prints one line of Markdown for each problem, and never a value."""
@@ -37,6 +37,9 @@ def claude(token):
 
 def problems(secrets, now, github=github, claude=claude):
     for name, value in sorted(secrets.items()):
+        if not value:
+            yield f"- **{name}** is missing."
+            continue
         check = github if value.startswith(GITHUB) else claude if value.startswith("sk-ant-oat") else None
         if not check:
             print(f"{name}: not a token this can check", file=sys.stderr)
@@ -51,4 +54,4 @@ def problems(secrets, now, github=github, claude=claude):
 
 
 if __name__ == "__main__":
-    print("\n".join(problems({name: os.environ[name] for name in sys.argv[1:]}, datetime.now(timezone.utc))))
+    print("\n".join(problems({name: os.environ.get(name) for name in sys.argv[1:]}, datetime.now(timezone.utc))))

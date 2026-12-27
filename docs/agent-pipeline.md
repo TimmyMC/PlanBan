@@ -252,10 +252,10 @@ on this machine. A long wait for approval is shown, but is not a reason by itsel
 
 ## Expiring tokens
 
-Every day `token-health.yml` tests the tokens that the workflows use. If one stopped working, or a
-GitHub token expires within 14 days, it opens an issue for the owner, and closes it once all work.
-Claude logins have no expiry date to read, so those are only reported once they stop working. A
-test fails when a workflow uses a token that isn't checked.
+Every day `token-health.yml` tests the tokens that the workflows use. If one is missing or stopped
+working, or a GitHub token expires within 14 days, it opens an issue for the owner, and closes it
+once all work. Claude logins have no expiry date to read, so those are only reported once they stop
+working. A test fails when a workflow uses a token that isn't checked.
 
 ## Healing trunk
 

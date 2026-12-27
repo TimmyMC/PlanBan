@@ -1,5 +1,7 @@
+import os
 import re
 import subprocess
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
@@ -218,6 +220,17 @@ class Tokens(unittest.TestCase):
             self.assertEqual(self.report({"A": value}, github=(401, None))[0], ["- **A** no longer works."])
             self.assertEqual(self.report({"A": value}, claude=(401, None))[0], [])
         self.assertEqual(self.report({"C": "sk-ant-oat01-x"}, claude=(401, None))[0], ["- **C** no longer works."])
+
+    def test_an_empty_or_unset_token_is_missing(self):
+        env = {name: value for name, value in os.environ.items() if name != "UNSET"} | {"EMPTY": ""}
+        run = subprocess.run([sys.executable, Path(__file__).parent / "check_tokens.py", "EMPTY", "UNSET"],
+                             env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(run.stdout.splitlines(), ["- **EMPTY** is missing.", "- **UNSET** is missing."])
+
+    def test_workflows_can_find_their_own_open_issue(self):
+        # `gh issue list` finds nothing for "app/github-actions", without an error.
+        for path in Path(__file__).parent.glob("workflows/*.yml"):
+            self.assertNotIn('--author "app/', path.read_text(encoding="utf-8"), path.name)
 
     def test_an_expiry_date_is_reported_two_weeks_ahead(self):
         for days, expected in ((13, ["- **A** expires on 2026-01-14."]), (15, [])):
