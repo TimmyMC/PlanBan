@@ -22,9 +22,8 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      // text for the console summary (also surfaced in the CI step summary); lcov
-      // is kept for the best-effort Codecov upload (issue #30).
-      reporter: ["text", "lcov"],
+      // The console summary, also surfaced in the CI step summary.
+      reporter: ["text"],
       include: ["src/**/*.{ts,tsx}"],
       // Entry point, type-only files, and the test/type-shim files carry no
       // testable runtime logic.

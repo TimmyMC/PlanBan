@@ -253,13 +253,12 @@ class Tokens(unittest.TestCase):
             self.assertEqual(self.report({"A": "ghp_x", "C": "sk-ant-oat01-x"}, (status, None), (status, None))[0], [])
 
     def test_a_secret_of_another_kind_is_named_in_the_log_only(self):
-        found, log = self.report({"CODECOV": "zzzz"})
+        found, log = self.report({"OTHER": "zzzz"})
         self.assertEqual(found, [])
-        self.assertIn("CODECOV", log)
+        self.assertIn("OTHER", log)
 
     def test_every_token_that_a_workflow_uses_is_checked(self):
-        # GITHUB_TOKEN is made for each run, and Codecov's upload token has no expiry date.
-        exempt = {"GITHUB_TOKEN", "CODECOV_TOKEN"}
+        exempt = {"GITHUB_TOKEN"}  # made for each run
         files = {path.name: path.read_text(encoding="utf-8")
                  for path in Path(__file__).parent.glob("workflows/*.yml")}
         used = set(re.findall(r"\$\{\{[^}]*secrets\.(\w+)", "".join(files.values()))) - exempt

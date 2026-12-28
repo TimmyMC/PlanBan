@@ -2,7 +2,10 @@
 
 [Suggestions awaiting a decision (#274)](https://github.com/TimmyMC/PlanBan/issues/274)
 
-[![CI](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml/badge.svg)](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml)
+[![CI](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml/badge.svg?branch=trunk)](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml)
+[![Rust line coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FTimmyMC%2FPlanBan%2Fbadges%2Fcoverage.json)](https://github.com/TimmyMC/PlanBan/actions/workflows/ci-complete.yml)
+[![Mutation score](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FTimmyMC%2FPlanBan%2Fbadges%2Fmutation.json)](https://github.com/TimmyMC/PlanBan/actions/workflows/mutants.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A **local command center** for agent-assisted software work: a dashboard that keeps
 an overview of many concurrent work streams (multiple agents, terminals, git
@@ -14,16 +17,41 @@ Clabby is **not** an autonomous agent runner. It enforces your workflow; you do 
 thinking. See [`CONSTITUTION.md`](./docs/CONSTITUTION.md) for the principles that govern
 every change.
 
-![The Clabby board — Tauri + React (M3)](docs/board.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="crates/cli/src/board/phone/snapshots/wide-dark.png">
+  <img src="crates/cli/src/board/phone/snapshots/wide-light.png" alt="The terminal board: a column for each status, with each issue's agent and pull request">
+</picture>
 
-> The board: columns are tracker statuses; each card surfaces the issue's live
-> session, git, and worktree state, and a change to a status that Clabby set is flagged as
-> **diverged**. Shown with the offline demo data — regenerate with
-> `pnpm --dir ui screenshot`.
+`clabby board` in a terminal, with demo data. Columns are tracker statuses, and `!` marks what
+needs you.
 
-## Status: Milestones 1–2 (headless command center + workflow engine)
+<details>
+<summary>On a phone</summary>
 
-Working today, fully headless via the CLI:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="crates/cli/src/board/phone/snapshots/dark.png">
+  <img src="crates/cli/src/board/phone/snapshots/light.png" alt="The terminal board on a phone: issues in one list, grouped by what needs you" width="400">
+</picture>
+
+</details>
+
+<details>
+<summary>Desktop app (paused)</summary>
+
+Work on the Tauri and React app is [paused](https://github.com/TimmyMC/PlanBan/issues/232). The
+terminal board replaces it for now.
+
+![The paused desktop app: columns of issue cards](docs/board.png)
+
+</details>
+
+## Status
+
+Milestones 1–3 are complete: the headless command center, the workflow engine and the desktop app,
+which is now paused. New interface work goes into the terminal board.
+
+- **Terminal board** — `clabby board` shows every issue with its agent and pull request, and
+  starts agents in [Rex](docs/examples/github-live/README.md#start-work-from-the-board) panes.
 
 - **Tracker sync** — pull issues via a configurable command (your `acli`/`jira`/`gh`),
   with the tracker as the source of truth. If someone changes a status that Clabby set,
@@ -42,7 +70,7 @@ Working today, fully headless via the CLI:
 
 Everything external is a **command template** — no tracker, VCS host, or agent is
 hardcoded (Constitution §5, §11). The engine (`clabby-core`) has no UI dependency;
-the CLI is a thin driver, and a Tauri + React board will be another (Milestone 3).
+the CLI with its terminal board is a thin driver, and so is the desktop app.
 
 ## Quickstart (offline demo, no credentials)
 
@@ -111,14 +139,19 @@ script; worktree tests use git). On Linux they also need `tmux` 3.4 or newer.
 
 CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what's relevant:
 
-- **`Lint & test`** — `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
-- **`Coverage`** — `cargo llvm-cov --workspace --fail-under-lines 80`.
-- **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, and the Playwright board suite.
+- **`Lint & test`** — `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, unused dependencies (`cargo machete`), and `cargo test --workspace`.
+- **`Coverage`** — `cargo llvm-cov` with a floor of 85% of Rust lines, set in [`coverage-thresholds.json`](.github/coverage-thresholds.json).
+- **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, Vitest with coverage floors, and the Playwright board suite.
 - **`Board on Linux`** — runs the terminal board in a real terminal (`tmux`), and tests the box for [trials](docs/agent-pipeline.md#trial).
-- **`Desktop app`** — compiles the Tauri desktop shell (outside the Cargo workspace) and clippies it.
+- **`Desktop app`** — compiles, lints and tests the paused Tauri desktop shell (outside the Cargo workspace).
+- **`Secret scanning`** — `gitleaks` over the PR's commits. Runs on every PR.
 - **`Markdown links`** — local links and heading anchors in all Markdown. Runs on every PR.
 - **`Gate integrity`** — blocks gate weakening (deleted tests, lowered thresholds, ignored checks).
 - **`CI complete`** — aggregator; the single required status check; passes when all upstream jobs succeeded or were skipped.
+
+On `trunk`, CI also publishes the coverage above, and a weekly run of
+[`cargo-mutants`](docs/quality-roadmap.md#tier-2--test-depth-coverage--confidence) the mutation score:
+the share of deliberate bugs in the engine that the tests notice.
 
 Lints follow the default + `clippy::all` set with documentation/style nags allowed
 (see the crate roots). Run the Rust gate locally before pushing:
@@ -136,7 +169,7 @@ formatting never breaks the build):
 ./scripts/install-hooks.ps1   # or ./scripts/install-hooks.sh
 ```
 
-Development is **trunk-based**: branch, open a PR, and it auto-merges once all four
-checks pass — see [`docs/trunk-based-development.md`](./docs/trunk-based-development.md).
+Development is **trunk-based**: branch, open a PR, and it auto-merges once CI is
+green and any required approval is given — see [`docs/trunk-based-development.md`](./docs/trunk-based-development.md).
 (For running the real GitHub workflow locally, [`act`](https://github.com/nektos/act)
 executes it in Docker.)
