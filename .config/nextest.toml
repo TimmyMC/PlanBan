@@ -1,0 +1,10 @@
+# Only the mutation tests use nextest, see .cargo/mutants.toml.
+# The engine's own tests are the quickest and the most likely to notice a mistake in it.
+[[profile.default.overrides]]
+filter = "package(clabby-core)"
+priority = 100
+
+# Mostly about the screen, and slow.
+[[profile.default.overrides]]
+filter = "binary_id(clabby::bin/clabby)"
+priority = -100

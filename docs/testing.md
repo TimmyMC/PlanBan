@@ -162,12 +162,13 @@ out=$(mktemp -d)
 echo "Mutation results in $out"
 git diff --output="$out/core.diff" origin/trunk...HEAD -- ':(glob)crates/core/src/**/*.rs'
 if test -s "$out/core.diff"; then
-  cargo mutants -p clabby-core --in-diff "$out/core.diff" --output "$out" --minimum-test-timeout 300
+  cargo mutants -p clabby-core --in-diff "$out/core.diff" --output "$out"
 fi
 ```
 
 An empty diff skips the check. The default scratch copy keeps mutations out of
-your checkout. Leave `--in-place` off. Cargo mutants reads `.cargo/mutants.toml`
+your checkout. Leave `--in-place` off. It also needs
+[cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/). Cargo mutants reads `.cargo/mutants.toml`
 automatically, so workspace tests (including CLI tests) can catch engine mistakes.
 
 Read `$out/mutants.out/missed.txt`. For each survivor, test the observable
