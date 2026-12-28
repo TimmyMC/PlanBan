@@ -38,6 +38,9 @@ You have about 12 minutes, so start with what matters most.
    find or clean up, even if the request doesn't mention it.
 3. Make at least one mistake or cause an error, such as a wrong key or an unknown issue.
 4. Judge what you saw:
+   - Does it ask for attention only when the operator has something to do? Each `!`, warning color
+     or place under "Needs you" must be about something they can act on now, not about work that
+     goes on or sorts itself out.
    - Is it clear what to do next?
    - Does it respond quickly? Each tool takes a second or two by itself, which doesn't count.
    - Do keys do what you would guess, and the same as in the rest of the program?
