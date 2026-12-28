@@ -842,7 +842,7 @@ impl Board {
             || agent.is_some_and(|a| a.needs_operator())
             || refining.is_some_and(|a| a.needs_operator())
             || review.is_some_and(|r| r.attention)
-            || self.blocked.contains_key(&row.issue.key)
+            || self.cleanup_blocked(&row.issue.key).is_some()
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -1204,8 +1204,12 @@ impl Board {
         }
     }
 
+    /// Why a cleanup needs the operator. Waiting for an agent that still works does not.
     fn cleanup_blocked(&self, key: &str) -> Option<String> {
         let reason = self.blocked.get(key)?;
+        if reason == workspace::PANE_OPEN && self.agents.get(key) == Some(&Activity::Working) {
+            return None;
+        }
         Some(format!("cleanup blocked: {reason}"))
     }
 
@@ -1674,6 +1678,28 @@ mod tests {
                 ..Released::default()
             },
             open: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_cleanup_that_waits_for_a_working_agent_needs_nobody() {
+        let mut b = board();
+        let blocked = synced(&b, &[("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")]);
+        b.finish_sync(Ok(blocked));
+        let agents = |activity| Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into());
+        b.set_agents(agents(Activity::Working));
+        for narrow in [false, true] {
+            b.set_narrow(narrow);
+            let s = screen(&b, 200, 40);
+            assert!(!s.contains(workspace::PANE_OPEN), "{s}");
+            assert!(s.contains("cleanup blocked: 3 file(s)"), "{s}");
+            assert!(s.contains("1 need"), "{s}");
+        }
+        for activity in [Activity::Idle, Activity::Unknown] {
+            b.set_agents(agents(activity));
+            let s = screen(&b, 200, 40);
+            assert!(s.contains(workspace::PANE_OPEN), "{activity:?}:\n{s}");
+            assert!(s.contains("2 need"), "{activity:?}:\n{s}");
         }
     }
 
