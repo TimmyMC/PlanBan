@@ -275,7 +275,7 @@ mod tests {
         let (late, abandoned) = tokio::join!(slow(5), abandoned);
         assert!(late.unwrap_err().to_string().contains("5 seconds"));
         assert!(abandoned.is_err());
-        let beats = || std::fs::metadata(tmp.path().join("beats")).unwrap().len();
+        let beats = || std::fs::metadata(tmp.path().join("beats")).map_or(0, |file| file.len());
         let before = beats();
         assert!(before > 0, "it never started");
         tokio::time::sleep(Duration::from_secs(2)).await;
