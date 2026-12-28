@@ -14,7 +14,7 @@
 #   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run   |     run
 #     coverage-thresholds.json (= &ci)    |           |          |          |         |
 #   scripts/**, other .github/**, uc.md,  |    -      |    -     |    -     |    -    |     run
-#     .cargo/mutants.toml                 |           |          |          |         |
+#     .cargo/mutants.toml, .config/nextest|           |          |          |         |
 #   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -    |      -
 #
 # `Board on Linux` runs whenever Lint&test does.
@@ -71,4 +71,5 @@ any_code:
   - 'scripts/**'
   - '.github/**'
   - '.cargo/mutants.toml'
+  - '.config/nextest.toml'
   - 'docs/use-cases.md'

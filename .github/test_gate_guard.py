@@ -32,7 +32,7 @@ BASE = {
     ".github/test_gate_guard.py": "# the tests\n",
     # The real ones, so that a rename that blinds the guard fails here.
     **{path: (ROOT / path).read_text(encoding="utf-8")
-       for path in (SESSIONS, ".cargo/mutants.toml", ".github/coverage-thresholds.json")},
+       for path in (SESSIONS, ".cargo/mutants.toml", ".config/nextest.toml", ".github/coverage-thresholds.json")},
 }
 
 
@@ -142,9 +142,10 @@ class GateGuard(unittest.TestCase):
     def test_any_change_to_the_gate_machinery(self):
         for path in ("crates/cli/tests/use_case_coverage.rs", "ui/src/use-case-coverage.test.ts",
                      "crates/core/tests/architecture.rs", "crates/cli/tests/cli_docs.rs", "scripts/gate-guard.sh",
-                     ".github/test_gate_guard.py", ".cargo/mutants.toml", ".github/coverage-thresholds.json", WORKFLOW):
+                     ".github/test_gate_guard.py", ".cargo/mutants.toml", ".config/nextest.toml",
+                     ".github/coverage-thresholds.json", WORKFLOW):
             self.catches("gate/CI machinery", path, BASE[path] + "\n")
-        for path in (".cargo/mutants.toml", ".github/coverage-thresholds.json"):
+        for path in (".cargo/mutants.toml", ".config/nextest.toml", ".github/coverage-thresholds.json"):
             with self.subTest(moved=path):
                 self.assertEqual(self.guard({path: None, "moved": BASE[path]})[2], [path])
 
