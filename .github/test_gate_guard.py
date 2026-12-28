@@ -28,6 +28,7 @@ BASE = {
     "docs/use-cases.md": "| Status | `cli_blackbox::status` |\n| Move | `flow/move` |\n",
     "scripts/gate-guard.sh": "# the guard\n",
     "scripts/ci.sh": "cargo fmt --check\ncargo clippy -- -D warnings\npnpm install --frozen-lockfile\n",
+    "docs/ci.md": "CI runs `clippy -D warnings`.\n",
     "Cargo.toml": '[dependencies]\nserde = "1.0.0"\n',
     WORKFLOW: "steps:\n  - uses: actions/checkout@v6\n",
     ".github/test_gate_guard.py": "# the tests\n",
@@ -155,6 +156,7 @@ class GateGuard(unittest.TestCase):
             self.catches("strictness flag", "scripts/ci.sh", self.edit("scripts/ci.sh", flag, ""))
 
     def test_moving_a_strict_command_is_fine(self):
+        self.passes({"docs/ci.md": "CI is strict.\n"})
         self.passes({"scripts/ci.sh": self.edit("scripts/ci.sh", "cargo clippy", "  cargo clippy")})
         self.passes({"scripts/ci.sh": None, "scripts/all.sh": "echo start\n" + BASE["scripts/ci.sh"]})
 
@@ -204,7 +206,7 @@ class GateGuard(unittest.TestCase):
         self.passes({"docs/use-cases.md": self.edit("docs/use-cases.md", "| Status |", "| Show the status |")})
         self.passes({"src/lib.rs": TEST + "// If it is missing, ignore\n// the error.\nfn ignore() { ignored(1) }\n"
                                           'const STEPS: &str = "hide, ignore, build";\n',
-                     "README.md": "Never add `#[ignore]`.\n"})
+                     "README.md": "Never add `#[ignore]` or `it.skip()`, or lower `--fail-under-lines 85`.\n"})
         for old, new in (("const SHORTEN_FOR", "/// Not LENGTH, WRITTEN.\nconst SHORTEN_FOR"),
                          ("fn random(", "fn new_step() {}\n\nfn random("),
                          ("release 1 killed after 5, release 1 failed", "release 1 killed after 6, release 1 failed")):

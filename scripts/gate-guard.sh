@@ -29,8 +29,9 @@ HEAD="$(git rev-parse --verify --quiet "$HEAD^{commit}")" &&
   { echo "Gate guard: can't compare ${2:-HEAD} with $BASE." >&2; exit 2; }
 range="${base_commit}...${HEAD}"
 # Line-level heuristics scan everything *except* this script and its tests — otherwise
-# the pattern literals in them (`.only(`, `fail-under-lines`, …) match themselves.
-scan=(':(exclude)scripts/gate-guard.sh' ':(exclude).github/test_gate_guard.py')
+# the pattern literals in them (`.only(`, `fail-under-lines`, …) match themselves. Markdown
+# only talks about checks.
+scan=(':(exclude)*.md' ':(exclude)scripts/gate-guard.sh' ':(exclude).github/test_gate_guard.py')
 # The diff of these pathspecs, also of files that Git takes for binary.
 diff_of() { git diff --text "$range" -- "$@" | tr -d '\000'; }
 scan_diff="$(diff_of "${scan[@]}")"
