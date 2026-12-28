@@ -1,12 +1,12 @@
-name: Re-run CI on owner approval
+name: Re-run the gate guard on owner approval
 
-# Whichever happens last (approval or CI failure) retries the existing
-# gate-only failure. A new push starts a fresh run with its own approvals.
+# Whichever happens last (approval or the guard's failure) retries the failed
+# run in place. A new push starts a fresh run with its own approvals.
 on:
   pull_request_review:
     types: [submitted]
   workflow_run:
-    workflows: ["CI complete"]
+    workflows: ["Gate integrity"]
     types: [completed]
 
 permissions:
@@ -20,9 +20,9 @@ concurrency:
 
 jobs:
   rerun:
-    name: Re-run failed CI so gate-integrity re-evaluates
+    name: Re-run the failed gate guard
     # Filter at job level so non-owner and non-approval events skip without starting a
-    # runner. Keep the OWNERS list in sync with ci-complete.yml's gate-integrity job.
+    # runner. Keep the owner in sync with gate-integrity.yml.
     if: >-
       (github.event_name == 'pull_request_review' &&
        github.event.review.state == 'approved' &&
@@ -31,42 +31,33 @@ jobs:
        github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     steps:
-      - name: Re-run the PR's failed CI run in place
+      - name: Re-run the PR's failed guard in place
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
           PR: ${{ github.event.pull_request.number }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           if [ -z "$PR" ]; then
-            PR=$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefOid \
+            PR=$(gh pr list --state open --limit 100 --json number,headRefOid \
               --jq "[.[] | select(.headRefOid==\"$HEAD_SHA\")][0].number // empty")
           fi
           [ -n "$PR" ] || exit 0
-          if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(gh run list --repo "$REPO" --workflow ci-complete.yml --event pull_request \
-              --commit "$HEAD_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          fi
-          [ -n "$RUN_ID" ] || exit 0
 
-          run=$(gh run view "$RUN_ID" --repo "$REPO" --json attempt,conclusion,jobs,headSha)
+          current=$(gh pr view "$PR" --json headRefOid,state,reviews)
           if ! jq -e --arg head "$HEAD_SHA" '
-            .headSha == $head and .attempt == 1 and .conclusion == "failure" and
-            any(.jobs[]; .name == "Gate integrity" and .conclusion == "failure") and
-            all(.jobs[]; .name == "Gate integrity" or .name == "CI complete" or
-                .conclusion == "success" or .conclusion == "skipped")
-          ' <<< "$run" >/dev/null; then
-            echo "No first-attempt gate-only failure to retry."; exit 0
-          fi
-
-          current=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,state,reviews)
-          if jq -e --arg head "$HEAD_SHA" '
             .state == "OPEN" and .headRefOid == $head and
             ([.reviews[] | select(.author.login == "TimmyMC" and .commit.oid == $head)
               | .state | select(. == "APPROVED" or . == "CHANGES_REQUESTED" or . == "DISMISSED")]
               | last == "APPROVED")
           ' <<< "$current" >/dev/null; then
-            gh run rerun "$RUN_ID" --failed --repo "$REPO"
+            echo "The owner has not approved this commit."; exit 0
           fi
+
+          # Reopening the PR leaves an older failure that would hold up the merge too.
+          # Only first attempts, so that a guard that keeps failing isn't repeated forever.
+          gh run list --workflow gate-integrity.yml --event pull_request_target --commit "$HEAD_SHA" \
+              --json databaseId,attempt,conclusion \
+              --jq '.[] | select(.attempt == 1 and .conclusion == "failure") | .databaseId' |
+            while read -r run; do gh run rerun "$run" --failed; done

@@ -1,25 +1,24 @@
 # Path filters for the CI complete workflow (consumed by dorny/paths-filter in the
-# `changes` job). Defined here, once, with YAML anchors so `any_code` is derived from
-# the others and can never drift out of sync.
+# `changes` job). Defined here, once, with YAML anchors for the shared paths.
 #
 # Change-to-impact matrix (jobs that run when a path changes):
 #
-#   Path changed                          | Lint&test | Coverage | Frontend | Desktop | Gate integrity
-#   --------------------------------------|-----------|----------|----------|---------|---------------
-#   crates/**, Cargo.*, diesel.toml       |    run    |   run    |    -     |   run   |     run
-#   rust-toolchain.toml                   |    run    |   run    |    -     |   run   |     run
-#   docs/cli/**, .github/ux-trial/**      |    run    |   run    |    -     |   run   |     run
-#   ui/**                                 |    -      |    -     |   run    |   run   |     run
-#   src-tauri/**                          |    -      |    -     |    -     |   run   |     run
-#   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run   |     run
-#     coverage-thresholds.json (= &ci)    |           |          |          |         |
-#   scripts/**, other .github/**, uc.md,  |    -      |    -     |    -     |    -    |     run
-#     .cargo/mutants.toml                 |           |          |          |         |
-#   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -    |      -
+#   Path changed                          | Lint&test | Coverage | Frontend | Desktop
+#   --------------------------------------|-----------|----------|----------|---------
+#   crates/**, Cargo.*, diesel.toml       |    run    |   run    |    -     |   run
+#   rust-toolchain.toml                   |    run    |   run    |    -     |   run
+#   docs/cli/**, .github/ux-trial/**      |    run    |   run    |    -     |   run
+#   ui/**                                 |    -      |    -     |   run    |   run
+#   src-tauri/**                          |    -      |    -     |    -     |   run
+#   .github/workflows/**, filters.yml,    |    run    |   run    |   run    |   run
+#     coverage-thresholds.json (= &ci)    |           |          |          |
+#   scripts/**, other .github/**, uc.md,  |    -      |    -     |    -     |    -
+#     .cargo/mutants.toml                 |           |          |          |
+#   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -
 #
 # `Board on Linux` runs whenever Lint&test does.
 #
-# The `ci-complete` aggregator always runs and is the single required status check, so a
+# The `ci-complete` aggregator always runs and is the required status check for these jobs, so a
 # PR that skips every job above still reports green.
 
 # CI definition files that change how the build jobs themselves run: the workflow, the
@@ -27,8 +26,7 @@
 # Folded into rust/frontend/desktop below so editing any of them re-runs the affected
 # jobs — otherwise a workflow-logic or threshold edit would ship untested (the very job
 # it changes would be path-filtered out). Other .github/** files (dependabot, CODEOWNERS,
-# issue templates) don't change job behavior, so they only hit gate-integrity via
-# any_code's `.github/**` below.
+# issue templates) don't change job behavior.
 ci: &ci
   - '.github/workflows/**'
   - '.github/*ci_policy.py'
@@ -61,14 +59,3 @@ desktop:
   - 'src-tauri/**'
   - *rust
   - *frontend
-
-# Gate-integrity must run whenever any gate-relevant file changes. Built from the anchors
-# above plus the non-build paths, so adding a path to `rust`/`frontend` updates this too.
-any_code:
-  - *rust
-  - *frontend
-  - 'src-tauri/**'
-  - 'scripts/**'
-  - '.github/**'
-  - '.cargo/mutants.toml'
-  - 'docs/use-cases.md'
