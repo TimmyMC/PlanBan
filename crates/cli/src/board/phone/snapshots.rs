@@ -323,13 +323,10 @@ fn wide_board() -> Board {
         ("GH-29", Activity::Working),
     ];
     board.set_agents(Ok(agents.map(|(key, a)| (key.to_owned(), a)).into()));
-    let reviews = [
-        ("GH-27", "#44 approved", "1a7f37"),
-        ("GH-29", "#45 checks running", "1a7f37"),
-    ];
-    let reviews = reviews.map(|(key, text, color)| {
+    let reviews = [("GH-27", "#44 approved"), ("GH-29", "#45 checks running")];
+    let reviews = reviews.map(|(key, text)| {
         let mut review = review(text, false);
-        review.color = Some(color.into());
+        review.color = Some("1a7f37".into());
         (key.to_owned(), review)
     });
     board.set_reviews(Ok(reviews.into()));

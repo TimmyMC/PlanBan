@@ -23,12 +23,10 @@ def mutation_score(folder, parts):
 
 
 def badge(label, percent):
-    color = next(color for least, color in ((90, "brightgreen"), (80, "green"), (60, "yellow"), (0, "red"))
-                 if percent >= least)
-    return {"schemaVersion": 1, "label": label, "message": f"{round(percent)}%", "color": color}
+    return {"schemaVersion": 1, "label": label, "message": f"{round(percent)}%", "color": "blue"}
 
 
-def publish(label, percent, remote="origin", tries=5):
+def publish(label, percent, remote="origin"):
     """Replace one file and keep the others. If another job pushes first, start again from its commit."""
     content = json.dumps(badge(label, percent)) + "\n"
     with tempfile.TemporaryDirectory() as folder:
@@ -40,7 +38,7 @@ def publish(label, percent, remote="origin", tries=5):
             return subprocess.run(["git", *args], env=env, check=True, text=True, stdout=subprocess.PIPE,
                                   **options).stdout.strip()
         blob = git("hash-object", "-w", "--stdin", input=content)
-        for attempt in range(1, tries + 1):
+        for attempt in range(1, 6):
             parent = git("ls-remote", remote, BRANCH).split("\t")[0]
             if parent:
                 git("fetch", "--quiet", "--depth=1", remote, parent)
@@ -52,7 +50,7 @@ def publish(label, percent, remote="origin", tries=5):
                 git("push", "--quiet", remote, f"{commit}:{BRANCH}")
                 return
             except subprocess.CalledProcessError:
-                if attempt == tries:
+                if attempt == 5:
                     raise
                 time.sleep(attempt)
 

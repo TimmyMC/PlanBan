@@ -34,8 +34,7 @@ class Score(unittest.TestCase):
 
     def test_a_badge_shows_a_whole_percentage(self):
         self.assertEqual(badges.badge("mutation", 95.75),
-                         {"schemaVersion": 1, "label": "mutation", "message": "96%", "color": "brightgreen"})
-        self.assertEqual(badges.badge("coverage", 0)["color"], "red")
+                         {"schemaVersion": 1, "label": "mutation", "message": "96%", "color": "blue"})
 
 
 class Publish(unittest.TestCase):

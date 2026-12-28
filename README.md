@@ -170,6 +170,6 @@ formatting never breaks the build):
 ```
 
 Development is **trunk-based**: branch, open a PR, and it auto-merges once CI is
-green and it is approved — see [`docs/trunk-based-development.md`](./docs/trunk-based-development.md).
+green and any required approval is given — see [`docs/trunk-based-development.md`](./docs/trunk-based-development.md).
 (For running the real GitHub workflow locally, [`act`](https://github.com/nektos/act)
 executes it in Docker.)
