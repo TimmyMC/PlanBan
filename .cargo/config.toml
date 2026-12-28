@@ -1,3 +1,4 @@
 # With the `line-tables-only` of Cargo.toml, a crash on a Mac names no functions.
+# This wins over CARGO_PROFILE_DEV_DEBUG, so for a debugger use 2 here instead.
 [target.aarch64-apple-darwin]
 rustflags = ["-Cdebuginfo=1"]

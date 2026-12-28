@@ -65,7 +65,11 @@ impl Manager for Connections {
     type Error = ConnectionError;
 
     async fn create(&self) -> ConnectionResult<AsyncConn> {
-        setup_connection(&self.0).await
+        let mut conn = AsyncConn::establish(&self.0).await?;
+        conn.batch_execute(CONNECTION_PRAGMAS)
+            .await
+            .map_err(ConnectionError::CouldntSetupConfiguration)?;
+        Ok(conn)
     }
 
     async fn recycle(&self, _: &mut AsyncConn, _: &Metrics) -> RecycleResult<ConnectionError> {
@@ -866,16 +870,6 @@ fn run_migrations(url: &str) -> Result<()> {
     conn.run_pending_migrations(MIGRATIONS)
         .map_err(|e| Error::Migration(e.to_string()))?;
     Ok(())
-}
-
-/// Establish a pooled async connection with the per-connection PRAGMAs applied
-/// (notably `busy_timeout`, which must be set on every connection).
-async fn setup_connection(url: &str) -> ConnectionResult<AsyncConn> {
-    let mut conn = AsyncConn::establish(url).await?;
-    conn.batch_execute(CONNECTION_PRAGMAS)
-        .await
-        .map_err(ConnectionError::CouldntSetupConfiguration)?;
-    Ok(conn)
 }
 
 // ---- row -> model mappers ---------------------------------------------------
