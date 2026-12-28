@@ -15,12 +15,12 @@ export function comment({ head, report, session, pictures, run }) {
     return `## Trial of the program\n\nThe trial could not run on ${head}, so nobody used the program. This does not count as passed. [Why](${run})`;
   }
   const safe = report
-    .slice(0, 50_000)
     // An invisible space keeps mentions, HTML and pictures from working, also inside code.
     .replace(/@(?=\w)|<(?=[a-z/!?])|!(?=\[)/gi, "$&\u200b")
     .replace(/!\u200b(\[[^\]]*\])\((screen-\d+\.png)\)/g, (all, text, name) =>
       pictures[name] ? `!${text}(${pictures[name]})` : all,
-    );
+    )
+    .slice(0, 60_000); // GitHub takes 65,536
   const { usage = {}, duration_ms = 0 } = session;
   const read = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
   const cost = [
@@ -39,8 +39,10 @@ function api(path, body) {
 }
 
 /** Pictures need an address to show up in a comment. Outside refs/heads they are no branch. */
-function upload(folder, head) {
-  const names = readdirSync(folder).filter((name) => /^screen-\d+\.png$/.test(name));
+function upload(folder, head, report) {
+  const names = readdirSync(folder).filter(
+    (name) => /^screen-\d+\.png$/.test(name) && report.includes(`(${name})`),
+  );
   if (!names.length) return {};
   const tree = names.map((path) => {
     const content = readFileSync(`${folder}/${path}`).toString("base64");
@@ -60,7 +62,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [pr, head, folder, run] = process.argv.slice(2);
   const read = (name) => (existsSync(`${folder}/${name}`) ? readFileSync(`${folder}/${name}`, "utf8") : "");
   const report = read("report.md");
-  const pictures = report ? upload(folder, head) : {};
+  const pictures = report ? upload(folder, head, report) : {};
   const session = report ? JSON.parse(read("session.json")) : {};
   api(`issues/${pr}/comments`, { body: comment({ head, report, session, pictures, run }) });
 }

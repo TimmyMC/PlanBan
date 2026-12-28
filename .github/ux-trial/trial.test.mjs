@@ -126,6 +126,8 @@ test("a report shows only its own pictures and mentions nobody", () => {
   assert.deepEqual(body.match(/<[a-z!]+/gi), ["<!", "<sub"]);
   assert.ok(!body.includes("@TimmyMC") && body.includes("a < b"));
   assert.match(body, /1\.5 minutes, 5 tokens read, 7 from cache, 3 written/);
+  assert.ok(comment({ head: "abc", report: "<a>".repeat(30_000), session, pictures: {}, run: "R" }).length < 65_536);
+
   const failed = comment({ head: "abc", report: "", run: "R" });
   assert.match(failed, /could not run.*not count as passed/s);
   assert.ok(!failed.includes(marker("abc")));

@@ -17,12 +17,15 @@ export function request({ body, closingIssuesReferences: closes }) {
 
 /** The text of an issue. A pull request would say how something was built. */
 function issue(number) {
+  const quiet = { encoding: "utf8", stdio: "pipe" };
   try {
-    const found = execFileSync("gh", ["api", `repos/{owner}/{repo}/issues/${number}`], { encoding: "utf8" });
+    const found = execFileSync("gh", ["api", `repos/{owner}/{repo}/issues/${number}`], quiet);
     if (JSON.parse(found).pull_request) return "";
-    return execFileSync("node", ["scripts/read-issue.mjs", String(number)], { encoding: "utf8" });
-  } catch {
-    return ""; // its author lacks write access, or it doesn't exist
+    return execFileSync("node", ["scripts/read-issue.mjs", String(number)], quiet);
+  } catch (error) {
+    // Anything else, such as a lost connection, must not lead to the wrong request.
+    if (!/HTTP 4(04|10)|lacks write access/.test(error.stderr)) throw error;
+    return "";
   }
 }
 
