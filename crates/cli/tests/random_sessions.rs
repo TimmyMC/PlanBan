@@ -1037,11 +1037,17 @@ fn main() -> ExitCode {
     };
     let minutes: Option<u64> = option("--minutes").map(|n| n.parse().unwrap());
     let steps = option("--replay");
+    // nextest only runs what is listed here. It asks a second time for the ignored tests.
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            println!("random_sessions: test");
+        }
+        return ExitCode::SUCCESS;
+    }
     // `cargo test NAME` passes the name to every test program.
     if args
         .get(1)
         .is_some_and(|name| !name.starts_with('-') && !"random_sessions".contains(name.as_str()))
-        || args.iter().any(|arg| arg == "--list")
     {
         return ExitCode::SUCCESS;
     }

@@ -76,10 +76,10 @@ jobs:
 
       # Pinned for week-over-week reproducibility (mutation operators change between
       # releases). Bump deliberately alongside reviewing any resulting churn.
-      - name: Install cargo-mutants
+      - name: Install cargo-mutants and cargo-nextest
         uses: taiki-e/install-action@v2.91.5
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
 
       - name: Run cargo-mutants on crates/core
         shell: pwsh
