@@ -207,7 +207,10 @@ without the on-screen keyboard:
 - Tap an issue or a button, and swipe up or down to move through the list.
 - With arrow keys, up and down choose an issue, left and right choose a button, and Enter presses it.
 - Starting an agent takes two presses in a row, also with `s`.
-- `Use codex`, on an issue to start or refine, switches the agent. The top of the board shows it.
+- Tap the agent at the top (`codex ▾`) to choose from the agents in `[start.launch]`.
+  A check marks the current agent. Tap a name or use ↑ and ↓ then Enter. Tap outside
+  or press Esc to cancel. Like `t`, this saves the choice for Start, Refine, + Idea
+  and automatic starts. A single agent appears without a menu.
 - `Issue ↗` opens the issue's page, in the GitHub app if the phone has it.
 
 There is no details view at this width. Labels have the color GitHub gives them.

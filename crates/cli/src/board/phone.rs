@@ -34,10 +34,12 @@ pub(super) enum Target {
     Card(String),
     Button(usize),
     Idea,
+    AgentMenu,
+    Agent(usize),
 }
 
-/// The new idea button, with its outline.
-const IDEA_WIDTH: u16 = 10;
+/// Width of each header control including its outline.
+const CONTROL_WIDTH: u16 = 10;
 
 pub(super) type Hits = Vec<(Rect, Target)>;
 
@@ -57,7 +59,6 @@ type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
 enum Button {
     Go,
     Start,
-    SwitchAgent,
     Refine,
     Issue,
 }
@@ -117,10 +118,6 @@ impl Board {
             return vec![];
         };
         let mut buttons = vec![];
-        let other = self
-            .next_starter()
-            .filter(|a| Some(*a) != self.starter.as_ref());
-        let switch = other.map(|agent| (format!("Use {agent}"), Button::SwitchAgent));
         let key = &row.issue.key;
         let started = agent_name(row);
         let status = Some(&row.issue.local_status);
@@ -139,7 +136,6 @@ impl Board {
             (Some(_), _) => buttons.push((format!("Go to {started}"), Button::Go)),
             (None, Some(agent)) if self.first.get(1) == status => {
                 buttons.push((or_confirm(format!("Start {agent}")), Button::Start));
-                buttons.extend(switch.clone());
             }
             _ => {}
         }
@@ -148,10 +144,8 @@ impl Board {
         } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
         {
             match &self.starter {
-                // The buttons to start and switch already name the agents.
                 Some(agent) if buttons.is_empty() => {
                     buttons.push((format!("Refine with {agent}"), Button::Refine));
-                    buttons.extend(switch);
                 }
                 _ => buttons.push(("Refine".to_owned(), Button::Refine)),
             }
@@ -183,10 +177,6 @@ impl Board {
                 };
                 self.notice = Some(format!("press again to {what} {key}"));
                 self.armed = Some(key);
-                Action::None
-            }
-            Button::SwitchAgent => {
-                self.toggle_starter();
                 Action::None
             }
             Button::Issue => {
@@ -224,6 +214,17 @@ impl Board {
 
     /// `None` leaves the key to the board's common keys.
     pub(super) fn on_phone_key(&mut self, code: KeyCode) -> Option<Action> {
+        if let Some(i) = self.agent_menu.take() {
+            match code {
+                KeyCode::Up => self.agent_menu = Some(i.saturating_sub(1)),
+                KeyCode::Down => self.agent_menu = Some((i + 1).min(self.starters.len() - 1)),
+                KeyCode::Enter => self.starter = Some(self.starters[i].clone()),
+                KeyCode::Esc => {}
+                KeyCode::Char('t' | 'q' | 'c') => return None,
+                _ => self.agent_menu = Some(i),
+            }
+            return Some(Action::None);
+        }
         let armed = self.disarm();
         let buttons = self.buttons();
         let last = buttons.len().saturating_sub(1);
@@ -265,56 +266,105 @@ impl Board {
                         }
                     }
                     Some((_, Target::Idea)) => return Action::Refine(None),
-                    None => {}
+                    Some((_, Target::AgentMenu)) => {
+                        self.agent_menu = Some(self.starter_index().unwrap_or(0));
+                    }
+                    Some((_, Target::Agent(i))) => {
+                        self.starter = Some(self.starters[*i].clone());
+                        self.agent_menu = None;
+                    }
+                    None => self.agent_menu = None,
                 }
                 return Action::None;
             }
             _ => return Action::None,
         };
+        if self.agent_menu.is_some() {
+            return self.on_phone_key(step).unwrap_or(Action::None);
+        }
         self.disarm();
         self.focus = 0;
         self.move_selection(step);
         Action::None
     }
 
-    /// Draw the new idea button at the right of the header, if ideas can be refined. Returns
-    /// what is left of the header and what can be tapped.
-    pub(super) fn draw_idea(&self, frame: &mut Frame, header: Rect) -> (Rect, Hits) {
-        if !self.ideas || !self.narrow {
-            return (header, vec![]);
+    pub(super) fn draw_phone(&self, frame: &mut Frame) -> Drawn {
+        let mut drawn = self.phone_content(frame);
+        if let Some(cursor) = self.agent_menu {
+            let Some(&(button, _)) = drawn.hits.iter().find(|(_, t)| *t == Target::AgentMenu)
+            else {
+                return drawn;
+            };
+            // Only choices receive taps while the menu covers the board.
+            drawn.hits.clear();
+            let area = frame.area();
+            let rows = usize::from(area.bottom().saturating_sub(button.bottom()));
+            let first = (cursor + 1).saturating_sub(rows);
+            let width = self
+                .starters
+                .iter()
+                .map(|a| Line::from(a.as_str()).width() + 4)
+                .max()
+                .unwrap_or_default();
+            let width = width.max(12).min(area.width.into()) as u16;
+            let x = button.right().saturating_sub(width);
+            for (y, i) in (button.bottom()..area.bottom()).zip(first..self.starters.len()) {
+                let agent = &self.starters[i];
+                let rect = Rect::new(x, y, width, 1);
+                let mark = if Some(agent) == self.starter.as_ref() {
+                    "✓"
+                } else {
+                    " "
+                };
+                let line = Paragraph::new(format!(" {mark} {agent}"))
+                    .white()
+                    .on_dark_gray();
+                frame.render_widget(ratatui::widgets::Clear, rect);
+                frame.render_widget(if cursor == i { line.reversed() } else { line }, rect);
+                drawn.hits.push((rect, Target::Agent(i)));
+            }
         }
-        let columns = [Constraint::Min(0), Constraint::Length(IDEA_WIDTH)];
-        let [rest, mut area] = Layout::horizontal(columns).spacing(1).areas(header);
-        area.height = area.height.min(3);
-        let mut text = Paragraph::new("+ Idea").centered();
-        if area.height == 3 {
-            text = text.block(Block::bordered().border_type(BorderType::Rounded));
-        }
-        frame.render_widget(text, area);
-        (rest, vec![(area, Target::Idea)])
+        drawn
     }
 
-    pub(super) fn draw_phone(&self, frame: &mut Frame) -> Drawn {
+    fn phone_content(&self, frame: &mut Frame) -> Drawn {
         let area = frame.area();
         let width = usize::from(area.width);
-        let message = self.error.as_ref().or(self.notice.as_ref());
-        let beside = if self.ideas { IDEA_WIDTH + 1 } else { 0 };
-        let beside = width.saturating_sub(usize::from(beside));
-        let message = message.map_or_else(Vec::new, |m| pack(&m.replace('\n', " "), " ", beside));
-        let counts = self.counts();
-        // Leave the list its room whatever a command had to say.
-        // A word too long for a line, such as a path, wraps onto more of them.
-        let wrapped = |l: &String| l.chars().count().div_ceil(beside.max(1));
-        let agent = self.starter.as_ref().filter(|_| self.ideas);
-        let agent = agent.map_or_else(String::new, |agent| format!(" | agent: {agent}"));
-        let state = [self.sync_state() + &agent];
-        let below = if message.is_empty() {
-            &state[..]
+        let mut controls = vec![];
+        if let Some(agent) = self.starter.as_ref().filter(|_| !self.starters.is_empty()) {
+            let menu = self.starters.len() > 1 || self.starter_index().is_none();
+            let suffix = if menu { " ▾" } else { "" };
+            let limit = (width / 3).max(CONTROL_WIDTH.into()) - 2;
+            let label = format!(
+                "{}{suffix}",
+                clip(agent, limit - Line::from(suffix).width())
+            );
+            let size = CONTROL_WIDTH.max(Line::from(label.as_str()).width() as u16 + 2);
+            controls.push((label, menu.then_some(Target::AgentMenu), size));
+        }
+        if self.ideas {
+            controls.push(("+ Idea".to_owned(), Some(Target::Idea), CONTROL_WIDTH));
+        }
+        let beside = area.width.saturating_sub(
+            controls.iter().map(|c| c.2).sum::<u16>() + u16::from(!controls.is_empty()),
+        );
+        let mut lines = vec![self.counts()];
+        if let Some(m) = self.error.as_ref().or(self.notice.as_ref()) {
+            let color = if self.error.is_some() {
+                Color::Red
+            } else {
+                Color::Reset
+            };
+            lines.extend(
+                pack(&m.replace('\n', " "), " ", beside.into())
+                    .into_iter()
+                    .map(|l| Line::from(l).bold().fg(color)),
+            );
         } else {
-            &message
-        };
-        let rows = below.iter().map(wrapped).sum::<usize>().clamp(1, 5) as u16;
-        let header = 1 + u16::from(counts.width() > beside) + rows;
+            lines.push(Line::from(self.sync_state()).dim());
+        }
+        let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
+        let header = lines.line_count(beside.max(1)).min(8) as u16;
         let tall = area.height >= 40;
         let chips = match self.selected_row() {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
@@ -330,7 +380,7 @@ impl Board {
             .map_or(1, |chips| chips.rows() + u16::from(git.is_some()));
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
-        let header = header.max(if self.ideas { button } else { 0 });
+        let header = header.max(if controls.is_empty() { 0 } else { button });
         let [header, list, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),
@@ -338,19 +388,33 @@ impl Board {
         ])
         .areas(area);
 
-        let mut lines = vec![counts];
-        if message.is_empty() {
-            lines.push(Line::from(state[0].as_str()).dim());
+        let mut hits = vec![];
+        frame.render_widget(
+            lines,
+            Rect {
+                width: beside,
+                ..header
+            },
+        );
+        let mut x = header.right();
+        for (label, target, size) in controls.into_iter().rev() {
+            x = x.saturating_sub(size);
+            let rect = Rect::new(
+                x,
+                header.y,
+                size.min(header.width),
+                button.min(header.height),
+            );
+            let mut text = Paragraph::new(label).centered();
+            if rect.height == 3 {
+                text = text.block(Block::bordered().border_type(BorderType::Rounded));
+            }
+            frame.render_widget(text, rect);
+            hits.extend(target.map(|t| (rect, t)));
         }
-        let color = if self.error.is_some() {
-            Color::Red
-        } else {
-            Color::Reset
-        };
-        lines.extend(message.into_iter().map(|l| Line::from(l).bold().fg(color)));
-        let (header, mut hits) = self.draw_idea(frame, header);
-        let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
-        frame.render_widget(lines, header);
+        if self.rows.is_empty() {
+            self.draw_columns(frame, list);
+        }
 
         hits.extend(self.draw_groups(frame, list));
         let Some(row) = self.selected_row() else {
@@ -585,10 +649,13 @@ pub(super) fn write_link(
 }
 
 fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if Line::from(text).width() <= width {
         return text.to_owned();
     }
-    let start: String = text.chars().take(width.saturating_sub(1)).collect();
+    let mut start: String = text.chars().take(width.saturating_sub(1)).collect();
+    while !start.is_empty() && Line::from(start.as_str()).width() >= width {
+        start.pop();
+    }
     format!("{}…", start.trim_end())
 }
 
