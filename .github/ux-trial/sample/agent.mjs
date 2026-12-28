@@ -17,7 +17,7 @@ if (name === "delivered") {
   process.exit();
 }
 
-const issues = "/trial/docs/examples/jira/issues.json";
+const issues = new URL("docs/examples/jira/issues.json", import.meta.url);
 const report = (state) => process.stdout.write(`\x1b]7501;state=${state}:app=stand-in\x1b\\`);
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 const say = (text) => console.log(`\n${text}\n`);
@@ -56,7 +56,14 @@ async function refine(line) {
   complete(`Saved as ${added}. Nothing is left to do.`);
 }
 
+let merged = false;
+const checking = "Checking trunk. Type permission to request access or finish to end.";
 async function build(line) {
+  if (merged) {
+    if (line === "finish") return stop(`Verified ${key}. Nothing is left to do.`);
+    report("working");
+    return say(checking);
+  }
   await work();
   if (line !== "finish") return stop("Changed nothing. Type finish to deliver the work.");
   writeFileSync(`${key}.txt`, "work\n");
@@ -68,7 +75,8 @@ async function build(line) {
   // Like on GitHub, a merged issue is closed and no longer listed.
   const all = JSON.parse(readFileSync(issues, "utf8"));
   writeFileSync(issues, JSON.stringify(all.filter((i) => i.key !== key), null, 2));
-  stop(`Pushed and merged ${key}. Nothing is left to do.`);
+  merged = true;
+  say(`Pushed and merged ${key}. ${checking}`);
 }
 
 console.log(`Stand-in agent ${name}: ${mode} ${key ?? ""}
@@ -91,7 +99,8 @@ for await (const line of input) {
   const text = line.trim();
   if (text === "exit") process.exit();
   if (text === "ask" || text === "permission") {
-    say(text === "ask" ? "Which color do you prefer?" : "May I delete the folder build/? (yes/no)");
+    if (merged && text === "permission") say("May I run the final checks? Type finish to allow and finish.");
+    else say(text === "ask" ? "Which color do you prefer?" : "May I delete the folder build/? (yes/no)");
     report(`blocked:kind=${text === "ask" ? "question" : "permission"}`);
   } else if (text) await (mode === "start" ? build(text) : refine(text));
   input.prompt();

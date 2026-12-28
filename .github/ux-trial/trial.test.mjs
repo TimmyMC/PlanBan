@@ -11,6 +11,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { comment, marker } from "./post.mjs";
 import { request } from "./request.mjs";
+import "./agent.test.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const box = `ux-trial-test-${process.pid}`;

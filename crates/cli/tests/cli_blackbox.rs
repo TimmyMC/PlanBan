@@ -1911,6 +1911,8 @@ launch.two = ["agent-two", "Refine {{ key }}"]
             json!([]),
             json!([{"state": "idle"}]),
             json!([{"state": "blocked", "kind": "question"}]),
+            json!([{"state": "working"}]),
+            json!([{"state": "blocked", "kind": "permission"}]),
             json!([{"state": "done"}, {"id": "sub", "state": "working"}]),
         ] {
             report(records);
