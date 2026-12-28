@@ -52,14 +52,14 @@ jobs:
   mutants:
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    name: cargo-mutants (core, part ${{ matrix.shard }} of 0-3)
+    name: cargo-mutants (core, part ${{ matrix.shard }} of 0-7)
     runs-on: windows-latest
-    # Each part tests a quarter of the mutants and writes its own summary and artifact.
-    # The 4 must match the /4 below and the 4 of the score.
+    # Each part tests an eighth of the mutants and writes its own summary and artifact.
+    # The 8 must match the /8 below and the 8 of the score.
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
 
@@ -84,7 +84,7 @@ jobs:
       - name: Run cargo-mutants on crates/core
         shell: pwsh
         run: |
-          cargo mutants -d crates/core --in-place -vV --shard ${{ matrix.shard }}/4 --sharding round-robin
+          cargo mutants -d crates/core --in-place -vV --shard ${{ matrix.shard }}/8 --sharding round-robin
           # cargo-mutants exit codes: 0 clean, 1 usage error, 2 missed mutants,
           # 3 some tests timed out, 4 baseline (unmutated) tests failed.
           # Report-only: surface missed mutants (2) and timeouts (3) without failing
@@ -105,7 +105,7 @@ jobs:
           $unviable = Lines "$out/unviable.txt"
 
           $sum = $env:GITHUB_STEP_SUMMARY
-          Add-Content $sum "## Mutation testing — crates/core, part ${{ matrix.shard }} of 0-3"
+          Add-Content $sum "## Mutation testing — crates/core, part ${{ matrix.shard }} of 0-7"
           Add-Content $sum ""
           Add-Content $sum "| Outcome | Count |"
           Add-Content $sum "| --- | ---: |"
@@ -150,6 +150,6 @@ jobs:
         with:
           pattern: mutants-out-*
           path: parts
-      - run: python3 .github/badges.py mutation parts 4
+      - run: python3 .github/badges.py mutation parts 8
         continue-on-error: true
         timeout-minutes: 5

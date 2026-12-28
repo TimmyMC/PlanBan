@@ -162,7 +162,7 @@ out=$(mktemp -d)
 echo "Mutation results in $out"
 git diff --output="$out/core.diff" origin/trunk...HEAD -- ':(glob)crates/core/src/**/*.rs'
 if test -s "$out/core.diff"; then
-  cargo mutants -p clabby-core --in-diff "$out/core.diff" --output "$out"
+  cargo mutants -p clabby-core --in-diff "$out/core.diff" --output "$out" --minimum-test-timeout 300
 fi
 ```
 

@@ -54,7 +54,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ planned
   while Playwright e2e has a separate, report-only track (`ui/coverage-e2e`) that is never
   merged into the unit number.
 - 🚧 **Mutation testing** (#23) — a scheduled (weekly) `cargo-mutants` run on `core` (too
-  slow per-PR), checked by the `core` and CLI tests in four parallel parts, in `.github/workflows/mutants.yml` with tuning in `.cargo/mutants.toml`.
+  slow per-PR), checked by the `core` and CLI tests in eight parallel parts, in `.github/workflows/mutants.yml` with tuning in `.cargo/mutants.toml`.
   Validates that tests *catch* bugs, not just execute. v1 is report-only: results land as a
   `$GITHUB_STEP_SUMMARY` table plus an uploaded `mutants.out` artifact, and the score in the
   README, which CI keeps on the `badges` branch next to the coverage. Auto-filing a

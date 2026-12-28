@@ -13,10 +13,7 @@ exclude_globs = ["src/schema.rs", "migrations/**"]
 # compiled CLI in crates/cli. Without them, most of start.rs is reported as missed.
 test_workspace = true
 
-# Leave out the board's own tests, which are in the CLI's binary. They take half of the time.
-additional_cargo_test_args = ["--lib", "--test", "*"]
-
-# Any mutant can run all of the tests above, but the automatic limit only measures those of
-# crates/core. A run that is cut off counts as caught, so the limit must be far above the
-# time they all take, about 2 minutes in CI.
-minimum_test_timeout = 600
+# Each mutant runs the tests of the whole workspace, but the automatic limit only measures
+# those of crates/core. A run that is cut off counts as caught, so the limit must be far
+# above the time they all take, over 3 minutes in CI.
+minimum_test_timeout = 900
