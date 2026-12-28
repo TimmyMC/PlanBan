@@ -8,7 +8,7 @@
 "▌ outline                               "
 "                                        "
 "In progress ────────────────────────────"
-"  GH-15  codex working                  "
+"  GH-15  Merged · Verifying trunk       "
 "  Reconcile mandatory cleanup after a   "
 "  merge that somebody finished by hand  "
 "                                        "

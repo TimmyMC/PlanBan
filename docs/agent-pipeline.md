@@ -16,7 +16,7 @@ and the owner approves protected changes.
    follows the steps below in the worktree it was given; the session that started it is done.
    Without Rex, claim the issue with `claim.mjs`, create a worktree yourself, and tell the
    operator that the board cannot open the agent.
-3. **Build.** Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
+3. **Build.** [Report each step](#report-progress) from here on. Read the issue only with `node scripts/read-issue.mjs N`. It leaves out
    comments from people without write access, because anyone can comment. Use a dedicated worktree from current `origin/trunk`. Record the
    issue, branch and worktree path.
 
@@ -139,6 +139,28 @@ and the owner approves protected changes.
    [reports completion](../.claude/skills/refine-issue/SKILL.md#8-report-completion). Report only
    after the PR is merged or given up, trunk is verified, the run is checked and your own worktrees
    are removed. Never report with an open question or undelivered work.
+
+### Report progress
+
+In a pane that Clabby opened, `CLABBY` holds the path of its program. Whenever your step changes,
+report it in Bash, so that the operator sees it on the board without opening your pane:
+
+```bash
+[ -z "$CLABBY" ] || "$CLABBY" report building
+```
+
+[The reference](cli/reference.md#clabby-report) lists every step. Only the main agent reports, not
+its subagents. The board shows the report as it is, so keep it true:
+
+- Report each step as you start it, also when you go back to one. For problems that you solve
+  yourself, use `fixing-checks`, `fixing-review` or `fixing-conflicts`.
+- After the merge, report `verifying`, then `cleaning-up` as your very last step.
+- Before you end a turn, report why you wait, even if you reported the same before. Use `waiting-checks` and `waiting-review` only if
+  something will wake you. A turn that ends without a reason alerts the operator.
+- `needs-approval`, `needs-answer` and `needs-help` alert the operator at once, also while you
+  watch for the outcome yourself. Report the next step as soon as you go on.
+- Still ask with your question tool. The board notices that without a report.
+- If a report fails, go on with the work.
 
 Interrupt only for a decision, missing access, required human review,
 exhausted retries or unsafe cleanup. Give the direct link and smallest action.

@@ -56,6 +56,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | `t` | `start KEY --agent NAME` | Switches the agent that `s`, `f` and `n` open, such as Claude or Codex. The header shows it and the board remembers it |
 | `f` | `refine KEY` | Opens an agent that [refines the issue](#refine-an-issue) with you, or returns to it. `--agent NAME` chooses the agent |
 | `n` | | Opens an agent that [refines a new idea](#refine-an-issue) with you |
+| | `report STEP` | For agents: reports [what they are doing](#what-agents-report) or why they wait |
 | | `done` | For agents: reports that a [refining session](#refine-an-issue) is complete, so that its pane closes. `--undo` withdraws it |
 | `g` | `focus KEY` | Goes to that agent's pane. From the board, [on the device you use](#go-to-an-agent) |
 | `a` | | Selects the next issue needing attention |
@@ -89,8 +90,20 @@ reports to Rex. This changes nothing in the tracker.
 | `disconnected` | No pane is open: it was closed, or the agent could not be opened. Press `s` to reopen the agent |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
-`turn finished` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
+`turn finished`, `disconnected` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the
 header. Press `a` to select the next one, then `g` to go to its pane.
+
+### What agents report
+
+An agent also reports its step in fixed words, such as `Fixing failed checks` or
+`Merged · Verifying trunk`. The board shows that instead of `working`. [The reference](../../cli/reference.md#clabby-report)
+lists every step. Writing to Claude withdraws the
+report. For any agent that stopped and then goes on, the board ignores the old one.
+
+- **Waiting for checks or a review** needs nobody, even though the agent's turn has ended.
+- **Needs your answer, approval or help** marks the card at once, even while the agent works.
+- **Any other step** marks the card once the agent stops, because nothing explains why it did.
+  After `Cleaning up` the board first tries to remove the workspace.
 
 ### Go to an agent
 
@@ -110,7 +123,7 @@ Claude or Codex, opens in a pane beside the board and follows
 and saves that in the issue once you approve the text. It never authorizes work, so approve the
 issue afterwards as described above.
 
-While the pane is open, the board shows `refining` with the agent's state, and marks the issue when
+While the pane is open, the board shows `refining` with the agent's state, or [what it reports](#what-agents-report), and marks the issue when
 the agent waits for your answer. `f` and `g` both return to it, whichever agent it uses. Closing the
 pane ends it, and nothing you did not approve is saved.
 
@@ -118,6 +131,8 @@ For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens
 `/refine-issue New idea:` typed, so describe the idea behind it and press Enter. Codex asks for the
 idea, so answer it. Approve the final text to save it as a new issue. Pressed again, it returns to
 the pane that still waits for an idea, or opens another once that one has its idea.
+
+A new idea has a card named `New idea` until its pane closes. `g` goes to it.
 
 An agent without a command under `[refine.launch]` or `[refine.idea]` in `work.toml` opens nothing,
 and the board says so.
@@ -175,6 +190,9 @@ looks [as often as you need it](#how-often-it-refreshes), and only reads from Gi
 
 A dot before the text shows the state in GitHub's colors: green for open, purple for merged
 and red for closed without merging.
+
+`changes requested`, `has conflicts` and failed checks get no `!` while the issue's agent is
+working, because it fixes them by itself. If only `Gate integrity` failed, it can't.
 
 The first line that applies is shown. Pull requests from forks are ignored. An issue without a
 pull request has no such line.

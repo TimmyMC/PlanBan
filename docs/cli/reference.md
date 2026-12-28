@@ -21,6 +21,7 @@ Commands:
   board     Browse and start issues on a keyboard-driven board
   start     Start an agent on an issue in its own worktree and Rex pane, or reopen it there
   refine    Refine an issue with an agent in a Rex pane, or go back to that conversation
+  report    For agents: report the current step, or why you wait, so that the board shows it. Each report replaces the last one, and a new prompt clears it
   done      For agents: report that all work in this idea or refining pane is complete. An open board then closes the pane once the turn ends
   focus     Focus an issue's agent in Rex, or the board when no issue is given
   release   Remove an issue's workspace if nothing would be lost. Without an issue, releases every workspace whose work has been delivered, and closes the panes of their finished agents
@@ -122,6 +123,44 @@ Options:
       --agent <AGENT>    Agent from [refine.launch] (default: the one in [start]). An open conversation keeps its own
       --config <CONFIG>  Path to clabby.toml (default: discovered from the current directory upward)
   -h, --help             Print help
+
+```
+
+## `clabby report`
+
+```console
+$ clabby report --help
+For agents: report the current step, or why you wait, so that the board shows it. Each report replaces the last one, and a new prompt clears it
+
+Usage: clabby[EXE] report [OPTIONS] <STEP>
+
+Arguments:
+  <STEP>
+          Possible values:
+          - reading:          Reading the request and the code
+          - drafting:         Writing the text of an issue
+          - saving:           Saving an issue in the tracker
+          - building:         Changing code or docs
+          - testing:          Running checks on this machine
+          - reviewing:        Having the change reviewed before it is published
+          - publishing:       Pushing and opening the pull request
+          - fixing-checks:    Fixing checks that failed
+          - fixing-review:    Fixing what a reviewer found
+          - fixing-conflicts: Resolving conflicts with trunk
+          - verifying:        The change is merged, and trunk is being verified
+          - cleaning-up:      Removing what the work leaves behind, as the last step
+          - waiting-checks:   Waiting for checks to finish. Nobody has to act
+          - waiting-review:   Waiting for an automatic review. Nobody has to act
+          - needs-answer:     The operator has to answer a question that is not in the question tool
+          - needs-approval:   The operator has to approve something
+          - needs-help:       Stuck: missing access, no attempts left or an unsafe cleanup
+
+Options:
+      --config <CONFIG>
+          Path to clabby.toml (default: discovered from the current directory upward)
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 ```
 

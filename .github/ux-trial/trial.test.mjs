@@ -87,7 +87,7 @@ test("an idea is followed from the tap to its end", async () => {
 
   await use("type", { text: "dark mode", pane });
   await use("press", { key: "enter", pane });
-  await until("the agent has a draft", (panes) => panes.includes("Refine a new idea (done)"));
+  await until("the agent has a draft", (panes) => panes.includes("Refine a new idea (Needs your answer) (done)"));
   await use("type", { text: "yes", pane });
   await use("press", { key: "enter", pane });
   await until("the finished idea's pane closes", (panes) => !panes.includes("Refine a new idea"));

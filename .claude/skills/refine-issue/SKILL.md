@@ -11,6 +11,10 @@ Read [tracker conventions](../../../docs/agents/issue-tracker.md),
 [label roles](../../../docs/agents/triage-labels.md) and
 [the operator's taste](../../../docs/taste.md) first.
 
+[Report your step](../../../docs/agent-pipeline.md#report-progress) as it changes: `reading` in §1
+and §2, `drafting` in §4 and `saving` in §6. Before you end a turn with a question in plain text,
+report `needs-answer`.
+
 The operator spends their time on the grilling, and the rest should run by itself. The result is
 one issue that an agent can build without asking again, and that says why it is wanted. GitHub
 stays unchanged until the operator approves the final text. That approval covers saving the issue

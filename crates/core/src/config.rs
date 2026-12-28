@@ -151,6 +151,7 @@ pub struct StartConfig {
     /// Reports how far the reviews of all started issues have come. Sees `runs`, a list
     /// with `key`, `branch` and `worktree_path`, and prints one JSON object with
     /// `{"text": "...", "attention": false}` by key, without the issues that have none.
+    /// An optional `"fixable": true` holds the attention back while the issue's agent works.
     /// An optional `"color": "RRGGBB"` puts a dot in that color before the text.
     /// `{"error": "..."}` says that this one could not be read.
     #[serde(default)]

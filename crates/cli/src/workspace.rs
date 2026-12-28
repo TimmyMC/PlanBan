@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
+use clabby::{Report, Step};
 use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
@@ -21,11 +22,7 @@ const REFINE: &str = "Refine ";
 /// Stands in for the issue key in the label of a pane that refines a new idea.
 const NEW_IDEA: &str = "a new idea";
 
-/// Ends the label of a refining pane whose agent reported that all its work is complete.
-/// The report lives in Rex, so it is about exactly this pane and is gone when that closes.
-const COMPLETE: &str = " (complete, closes by itself)";
-
-/// Tells the agent in a refining pane which program to report to. Only Clabby sets it.
+/// Tells the agent in a pane which program to report to. Only Clabby sets it.
 const PROGRAM: &str = "CLABBY";
 
 /// Why a workspace is kept while its agent may still use it.
@@ -107,7 +104,7 @@ async fn try_start(
             let cwd = Path::new(&run.worktree_path);
             let runs = db.open_runs().await?;
             let agents: Vec<_> = runs.iter().filter_map(|r| pane(r).ok()?).collect();
-            rex::launch(&here, &agents, &run.label(), cwd, &argv, None).await?
+            rex::launch(&here, &agents, &run.label(), cwd, &argv, &program()?).await?
         }
     };
     start::launched(db, &mut run, serde_json::to_string(&pane)?).await?;
@@ -137,7 +134,7 @@ pub async fn refine(
     let label = key.unwrap_or(NEW_IDEA);
     for (_, pane) in refining
         .iter()
-        .filter(|(open, _)| reported(open).0 == label)
+        .filter(|(open, _)| Report::split(open).0 == label)
     {
         if key.is_some() || asking == Some(pane) || awaits_idea(pane).await? {
             return Ok((pane.clone(), true));
@@ -148,13 +145,17 @@ pub async fn refine(
     let agents = runs.iter().filter_map(|r| pane(r).ok()?);
     let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();
     let label = format!("{REFINE}{label}");
-    let program = std::env::current_exe().context("finding the path of Clabby")?;
-    let env = format!("{PROGRAM}={}", program.display());
-    let pane = rex::launch(&here, &beside, &label, &cwd, &argv, Some(&env)).await?;
+    let pane = rex::launch(&here, &beside, &label, &cwd, &argv, &program()?).await?;
     // Closing at once means that the command failed, so that is no expected answer.
     let shown = rex::focus(&pane).await;
     shown.map_err(|e| anyhow!("{e:#}"))?;
     Ok((pane, false))
+}
+
+/// The environment variable for the agent's pane.
+fn program() -> Result<String> {
+    let program = std::env::current_exe().context("finding the path of Clabby")?;
+    Ok(format!("{PROGRAM}={}", program.display()))
 }
 
 /// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.
@@ -176,55 +177,72 @@ pub struct Asking {
 
 impl Asking {
     /// Note what the panes for ideas are doing. Returns whether this one still waits.
-    pub fn still(&mut self, ideas: &[(Pane, Activity)]) -> bool {
-        let mine = ideas.iter().find(|(pane, _)| *pane == self.pane);
-        let activity = mine.map(|(_, activity)| *activity);
+    pub fn still(&mut self, ideas: &[Idea]) -> bool {
+        let mine = ideas.iter().find(|(pane, ..)| *pane == self.pane);
+        let activity = mine.map(|(_, activity, _)| *activity);
         self.rested |= matches!(activity, Some(Activity::Idle | Activity::TurnFinished));
         // Working, or already asking for something.
         !(self.rested && activity > Some(Activity::TurnFinished))
     }
 }
 
-/// The issue key in the label of a refining pane, and whether its agent reported completion.
-fn reported(label: &str) -> (&str, bool) {
-    let key = label.strip_suffix(COMPLETE);
-    (key.unwrap_or(label), key.is_some())
+/// The label of the pane this runs in, and the pane, if Clabby opened it for an agent.
+async fn own_pane() -> Result<Option<(String, Pane)>> {
+    if std::env::var_os(PROGRAM).is_none() {
+        return Ok(None);
+    }
+    let Some(here) = rex::here().await? else {
+        return Ok(None);
+    };
+    let panes = rex::labelled(&here.session, "").await?;
+    Ok(panes.into_iter().find(|(_, pane)| *pane == here))
 }
 
-/// Report that the work of the refining pane this runs in is complete, or withdraw that.
-/// Returns what to tell the agent, if anything changed.
+/// Show the operator which step the agent in this pane is at. Replaces its last report.
+pub async fn report(step: Step) -> Result<()> {
+    let own = own_pane().await?;
+    let (label, pane) = own.context("nothing to do: Clabby did not open this pane")?;
+    let (base, before) = Report::split(&label);
+    rex::rename(&pane, &Report::new(step, before).label(base)).await
+}
+
+/// Report that the work of the refining pane this runs in is complete. `undo` withdraws any
+/// report, because the operator wrote something new. Returns what to tell the agent.
 pub async fn done(undo: bool) -> Result<Option<&'static str>> {
-    let elsewhere = "nothing to do: Clabby did not open this pane for an idea or for refining";
-    let here = rex::here().await?.context(elsewhere)?;
-    let panes = rex::labelled(&here.session, REFINE).await?;
-    let mine = panes.into_iter().find(|(_, pane)| *pane == here);
-    let mine = mine.filter(|_| std::env::var_os(PROGRAM).is_some());
-    let (label, pane) = mine.context(elsewhere)?;
-    let (key, was_reported) = reported(&label);
+    let own = own_pane().await?;
+    let own = own.filter(|(label, _)| undo || label.starts_with(REFINE));
+    let (label, pane) =
+        own.context("nothing to do: Clabby did not open this pane for an idea or for refining")?;
+    let (base, before) = Report::split(&label);
+    let complete = before.is_some_and(|report| report.step == Step::Complete);
     if undo {
-        if !was_reported {
-            return Ok(None);
+        if before.is_some() {
+            rex::rename(&pane, base).await?;
         }
-        rex::rename(&pane, &format!("{REFINE}{key}")).await?;
-        return Ok(Some(
-            "Your completion report was withdrawn. Report again once everything is done.",
-        ));
+        let withdrawn =
+            "Your completion report was withdrawn. Report again once everything is done.";
+        return Ok(complete.then_some(withdrawn));
     }
-    if !was_reported {
-        rex::rename(&pane, &format!("{REFINE}{key}{COMPLETE}")).await?;
+    if !complete {
+        rex::rename(&pane, &Report::new(Step::Complete, None).label(base)).await?;
     }
     Ok(Some(
         "Reported. An open board closes this pane once your turn ends.",
     ))
 }
 
+/// A pane for a new idea, with what its agent is doing and reported.
+pub type Idea = (Pane, Activity, Option<Report>);
+
 /// The refining sessions of this Rex session.
 #[derive(Default)]
 pub struct Refining {
     /// What each open one is doing, by issue key.
     pub open: HashMap<String, Activity>,
-    /// What each one for a new idea is doing.
-    pub ideas: Vec<(Pane, Activity)>,
+    /// What each agent reported, by issue key.
+    pub steps: HashMap<String, Report>,
+    /// Those for a new idea, which has no issue yet.
+    pub ideas: Vec<Idea>,
     /// Whether one was just closed.
     pub closed: bool,
 }
@@ -239,26 +257,30 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<Refining> {
     let mut reads = tokio::task::JoinSet::new();
     for (label, pane) in rex::labelled(&here.session, REFINE).await? {
         reads.spawn(async move {
-            let (key, complete) = reported(&label);
+            let (key, step) = Report::split(&label);
             // Read after the label, so a message sent since then shows as a working agent.
             let activity = rex::activity(&pane).await;
             log::outcome("refining check", Some(key), None, &activity);
             let activity = activity.unwrap_or(Activity::Unknown);
             let mut closed = false;
+            let complete = step.is_some_and(|report| report.step == Step::Complete);
             if complete && activity == Activity::TurnFinished {
                 let result = rex::close(&pane).await;
                 log::outcome("closing a complete pane", Some(key), None, &result);
                 closed = result.is_ok();
             }
-            (key.to_owned(), pane, activity, closed)
+            (key.to_owned(), pane, activity, step, closed)
         });
     }
-    for (key, pane, activity, closed) in reads.join_all().await {
+    for (key, pane, activity, step, closed) in reads.join_all().await {
         refining.closed |= closed;
-        if key == NEW_IDEA {
-            refining.ideas.push((pane, activity));
+        if closed || activity == Activity::Disconnected {
+            continue;
         }
-        if !closed && activity != Activity::Disconnected {
+        if key == NEW_IDEA {
+            refining.ideas.push((pane, activity, step));
+        } else {
+            refining.steps.extend(step.map(|step| (key.clone(), step)));
             refining.open.insert(key, activity);
         }
     }
@@ -275,6 +297,25 @@ pub async fn next(
     let mut running = db.open_runs().await?;
     running.retain(|r| !blocked.contains_key(&r.issue_key));
     Ok(start::next(config, &running).await?)
+}
+
+/// What the agent of every open run reported last, by issue key. Read-only.
+pub async fn steps(db: &Db) -> Result<HashMap<String, Report>> {
+    let mut steps = HashMap::new();
+    let mut sessions: HashMap<String, Vec<(String, Pane)>> = HashMap::new();
+    for run in db.open_runs().await? {
+        // One that can't be read is logged with the agent's state.
+        let Ok(Some(pane)) = pane(&run) else { continue };
+        if !sessions.contains_key(&pane.session) {
+            let open = rex::labelled(&pane.session, "").await?;
+            sessions.insert(pane.session.clone(), open);
+        }
+        let mut open = sessions[&pane.session].iter();
+        let label = open.find(|(_, p)| *p == pane).map(|(label, _)| label);
+        let step = label.and_then(|label| Report::split(label).1);
+        steps.extend(step.map(|step| (run.issue_key, step)));
+    }
+    Ok(steps)
 }
 
 /// What the agent of every open run is doing right now, by issue key. Read-only.
@@ -303,7 +344,14 @@ pub async fn activities(config: &Config, db: &Db) -> Result<HashMap<String, Acti
             (run.issue_key, activity)
         });
     }
-    Ok(reads.join_all().await.into_iter().collect())
+    let mut found: HashMap<_, _> = reads.join_all().await.into_iter().collect();
+    let gone = |activity: &&mut Activity| **activity == Activity::Disconnected;
+    // A cleanup closes the pane before it releases the run, which needs nobody.
+    if found.values_mut().any(|a| gone(&a)) && start::lock(config).is_err() {
+        let gone = found.values_mut().filter(gone);
+        gone.for_each(|activity| *activity = Activity::Unchecked);
+    }
+    Ok(found)
 }
 
 /// Whether a launch that ended without recording a pane left one open.
@@ -363,6 +411,7 @@ pub fn unknown_review() -> Review {
     Review {
         text: "PR state unknown".to_owned(),
         attention: false,
+        fixable: false,
         color: None,
     }
 }
@@ -569,7 +618,7 @@ mod tests {
                     pane: pane.clone(),
                     rested: false,
                 };
-                let ideas = |activity| [(asked.clone(), activity)];
+                let ideas = |activity| [(asked.clone(), activity, None)];
                 let mut still = |activity| asking.still(&ideas(activity));
                 assert!(before.iter().all(|activity| still(*activity)), "{before:?}");
                 assert!(!still(has_idea), "{before:?}, then {has_idea:?}");

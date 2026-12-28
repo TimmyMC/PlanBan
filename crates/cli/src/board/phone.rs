@@ -436,7 +436,7 @@ impl Board {
         };
         let needs_you = format!("{} need you", count(NEEDS_YOU));
         let rest = if self.first.is_empty() {
-            format!("   {} issue(s)", self.rows.len())
+            format!("   {} issue(s)", self.issues())
         } else {
             let (busy, ready) = (count(IN_PROGRESS), count(READY));
             format!("   {busy} in progress   {ready} ready")
@@ -493,7 +493,7 @@ impl Board {
                             None => text,
                         };
                         let text = Span::from(text);
-                        let text = if review.attention {
+                        let text = if self.review_needs_operator(key) {
                             text.fg(color)
                         } else {
                             text.dim()

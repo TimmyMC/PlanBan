@@ -8,6 +8,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use clabby::{Report, Step};
 use clabby_core::model::SessionStatus;
 use fontdue::Font;
 use ratatui::backend::TestBackend;
@@ -273,6 +274,7 @@ fn board() -> Board {
         ("GH-15".to_owned(), Activity::Working),
     ];
     board.set_agents(Ok(agents.into()));
+    board.set_steps([("GH-15".to_owned(), Report::new(Step::Verifying, None))].into());
     board.set_rows(rows);
     board.cell = Some(CELL);
     board
@@ -323,6 +325,12 @@ fn wide_board() -> Board {
         ("GH-29", Activity::Working),
     ];
     board.set_agents(Ok(agents.map(|(key, a)| (key.to_owned(), a)).into()));
+    let steps = [("GH-31", Step::Building), ("GH-29", Step::WaitingChecks)];
+    board.set_steps(
+        steps
+            .map(|(key, step)| (key.to_owned(), Report::new(step, None)))
+            .into(),
+    );
     let reviews = [("GH-27", "#44 approved"), ("GH-29", "#45 checks running")];
     let reviews = reviews.map(|(key, text)| {
         let mut review = review(text, false);

@@ -8,6 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use clabby::{Report, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -101,7 +102,10 @@ pub async fn find(pane: &Pane, label: &str) -> Result<Option<Pane>> {
         .iter()
         .filter(|b| match &pane.block {
             Some(block) => b["block_id"] == block.as_str(),
-            None => b["label"] == label,
+            // Its agent may have reported a step already.
+            None => b["label"]
+                .as_str()
+                .is_some_and(|l| Report::split(l).0 == label),
         })
         .collect();
     match matches[..] {
@@ -139,7 +143,7 @@ pub async fn launch(
     label: &str,
     cwd: &Path,
     argv: &[String],
-    env: Option<&str>,
+    env: &str,
 ) -> Result<Pane> {
     let cwd = cwd.to_str().context("workspace path is not valid text")?;
     let block = here.block.as_deref().context("the pane has no block")?;
@@ -165,9 +169,10 @@ pub async fn launch(
         "--shell=none",
         "-c",
         cwd,
+        "--env",
+        env,
+        "--",
     ];
-    args.extend(env.iter().flat_map(|env| ["--env", *env]));
-    args.push("--");
     args.extend(argv.iter().map(String::as_str));
     let created = query(&args).await?;
     Ok(Pane {
@@ -224,13 +229,28 @@ pub enum Activity {
 }
 
 impl Activity {
-    /// A finished turn counts: an agent that asks something in plain text ends its
-    /// turn, and nothing in the report tells that apart from finished work.
-    pub fn needs_operator(self) -> bool {
-        matches!(
-            self,
-            Activity::TurnFinished | Activity::NeedsAttention | Activity::NeedsPermission
-        )
+    /// Whether the operator has to act, given what the agent itself reported. An end of the turn
+    /// that no report explains counts: the agent may have asked something in plain text.
+    pub fn needs_operator(self, step: Option<Step>) -> bool {
+        match self {
+            Activity::NeedsAttention | Activity::NeedsPermission | Activity::Disconnected => true,
+            Activity::Unchecked => false,
+            _ if step.is_some_and(Step::needs_operator) => true,
+            Activity::TurnFinished => !step.is_some_and(Step::waits),
+            // The operator has seen that turn end, but the agent was not done.
+            Activity::Idle => step.is_some_and(|s| !s.waits() && s != Step::Complete),
+            Activity::Working | Activity::Unknown => false,
+        }
+    }
+
+    /// The report, unless what the agent is doing contradicts it or matters more.
+    pub fn current(self, step: Option<Step>) -> Option<Step> {
+        let waiting = |s: &Step| s.waits() || s.needs_operator();
+        step.filter(|s| match self {
+            Activity::Working => *s != Step::Complete,
+            Activity::TurnFinished | Activity::Idle | Activity::Unknown => waiting(s),
+            _ => false,
+        })
     }
 
     pub fn as_str(self) -> &'static str {

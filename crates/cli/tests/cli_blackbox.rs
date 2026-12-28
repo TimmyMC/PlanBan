@@ -1008,10 +1008,9 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         p.run(&["refine", "PROJ-2"]).success();
         p.run(&["start", "PROJ-1"]).success();
         let env = p.panes()[0]["env"].as_str().unwrap().to_owned();
+        assert_eq!(p.panes()[2]["env"], json!(env), "both can report");
         let program = PathBuf::from(env.strip_prefix("CLABBY=").unwrap());
         assert!(program.is_file(), "the agent can run {program:?}");
-        assert_eq!(p.panes()[2]["env"], Value::Null);
-
         let labels = || {
             let panes = p.panes();
             let labels = panes
@@ -1056,6 +1055,48 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         // A pane that only has a similar label.
         unset("CLABBY").stderr(contains(elsewhere));
         assert_eq!(labels(), before);
+    }
+
+    #[test]
+    fn an_agent_reports_its_step_until_the_next_report_or_prompt() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let own = || p.panes()[0]["label"].as_str().unwrap().to_owned();
+        let label = own();
+        let agent = |args: &[&str]| {
+            let mut cmd = p.command(args);
+            cmd.current_dir(p.path("origin.git")); // outside the project's folder
+            cmd.env("CLABBY", "clabby").env("REX_BLOCK", "block:100");
+            cmd
+        };
+        for (step, text) in [
+            ("fixing-checks", "Fixing failed checks"),
+            // Repeated, so that the board can tell it from an old one.
+            ("fixing-checks", "Fixing failed checks…"),
+            ("verifying", "Merged · Verifying trunk"),
+        ] {
+            agent(&["report", step]).assert().success().stdout("");
+            assert_eq!(own(), format!("{label} ({text})"));
+        }
+        // The report does not hide the agent from a second start.
+        p.run(&["start", "PROJ-1"])
+            .success()
+            .stdout(contains("already running"));
+        // What the hook runs when the operator writes something.
+        for _ in 0..2 {
+            agent(&["done", "--undo"]).assert().success().stdout("");
+            assert_eq!(own(), label);
+        }
+
+        for word in ["thinking hard", "complete"] {
+            let refused = agent(&["report", word]).assert().failure();
+            refused.stderr(contains("possible values"));
+        }
+        for name in ["CLABBY", "REX_BLOCK"] {
+            let refused = agent(&["report", "building"]).env_remove(name).assert();
+            refused.failure().stderr(contains("did not open this pane"));
+        }
+        assert_eq!(own(), label);
     }
 
     #[test]

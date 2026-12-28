@@ -42,6 +42,9 @@ async fn main() -> Result<()> {
     if let Command::Done { undo } = cli.command {
         return cmd_done(undo).await; // its pane may be outside the project's folder
     }
+    if let Command::Report { step } = cli.command {
+        return workspace::report(step).await;
+    }
     let config = load_config(cli.config.as_deref())?;
     let log = log::install(&config, &cli.command);
     let key = issue_key(&cli.command).map(str::to_owned);
@@ -113,6 +116,7 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             Ok(())
         }
         Command::Done { undo } => cmd_done(undo).await,
+        Command::Report { step } => workspace::report(step).await,
         Command::Focus { key } => match key {
             Some(key) => rex::focus(&workspace::agent_pane(db, &key).await?)
                 .await
