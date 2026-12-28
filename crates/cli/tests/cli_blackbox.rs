@@ -1071,7 +1071,8 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         };
         for (step, text) in [
             ("fixing-checks", "Fixing failed checks"),
-            ("fixing-checks", "Fixing failed checks"),
+            // Repeated, so that the board can tell it from an old one.
+            ("fixing-checks", "Fixing failed checks…"),
             ("verifying", "Merged · Verifying trunk"),
         ] {
             agent(&["report", step]).assert().success().stdout("");

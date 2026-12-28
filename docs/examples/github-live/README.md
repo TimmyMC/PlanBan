@@ -97,9 +97,8 @@ header. Press `a` to select the next one, then `g` to go to its pane.
 
 An agent also reports its step in fixed words, such as `Fixing failed checks` or
 `Merged · Verifying trunk`. The board shows that instead of `working`. [The reference](../../cli/reference.md#clabby-report)
-lists every step. Clabby keeps the report in the title of the agent's pane in Rex, so it goes when
-the pane closes. Writing to Claude withdraws it. For any agent that stopped and then works again,
-the board ignores its old report.
+lists every step. Writing to Claude withdraws the
+report. For any agent that stopped and then goes on, the board ignores the old one.
 
 - **Waiting for checks or a review** needs nobody, even though the agent's turn has ended.
 - **Needs your answer, approval or help** marks the card at once, even while the agent works.

@@ -13,7 +13,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 
 mod step;
 
-pub use step::Step;
+pub use step::{Report, Step};
 
 #[derive(Parser)]
 #[command(

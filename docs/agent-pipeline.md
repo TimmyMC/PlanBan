@@ -155,7 +155,7 @@ its subagents. The board shows the report as it is, so keep it true:
 - Report each step as you start it, also when you go back to one. For problems that you solve
   yourself, use `fixing-checks`, `fixing-review` or `fixing-conflicts`.
 - After the merge, report `verifying`, then `cleaning-up` as your very last step.
-- Before you end a turn, report why you wait. Use `waiting-checks` and `waiting-review` only if
+- Before you end a turn, report why you wait, even if you reported the same before. Use `waiting-checks` and `waiting-review` only if
   something will wake you. A turn that ends without a reason alerts the operator.
 - `needs-approval`, `needs-answer` and `needs-help` alert the operator at once, also while you
   watch for the outcome yourself. Report the next step as soon as you go on.

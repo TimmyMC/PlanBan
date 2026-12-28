@@ -8,7 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use clabby::Step;
+use clabby::{Report, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -105,7 +105,7 @@ pub async fn find(pane: &Pane, label: &str) -> Result<Option<Pane>> {
             // Its agent may have reported a step already.
             None => b["label"]
                 .as_str()
-                .is_some_and(|l| Step::split(l).0 == label),
+                .is_some_and(|l| Report::split(l).0 == label),
         })
         .collect();
     match matches[..] {
@@ -232,14 +232,13 @@ impl Activity {
     /// Whether the operator has to act, given what the agent itself reported. An end of the turn
     /// that no report explains counts: the agent may have asked something in plain text.
     pub fn needs_operator(self, step: Option<Step>) -> bool {
-        let step = step.filter(|s| *s != Step::Complete);
         match self {
             Activity::NeedsAttention | Activity::NeedsPermission | Activity::Disconnected => true,
             Activity::Unchecked => false,
             _ if step.is_some_and(Step::needs_operator) => true,
             Activity::TurnFinished => !step.is_some_and(Step::waits),
             // The operator has seen that turn end, but the agent was not done.
-            Activity::Idle => step.is_some_and(|s| !s.waits()),
+            Activity::Idle => step.is_some_and(|s| !s.waits() && s != Step::Complete),
             Activity::Working | Activity::Unknown => false,
         }
     }

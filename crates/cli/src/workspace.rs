@@ -5,7 +5,7 @@ use std::future::Future;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clabby::Step;
+use clabby::{Report, Step};
 use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
@@ -134,7 +134,7 @@ pub async fn refine(
     let label = key.unwrap_or(NEW_IDEA);
     for (_, pane) in refining
         .iter()
-        .filter(|(open, _)| Step::split(open).0 == label)
+        .filter(|(open, _)| Report::split(open).0 == label)
     {
         if key.is_some() || asking == Some(pane) || awaits_idea(pane).await? {
             return Ok((pane.clone(), true));
@@ -202,11 +202,8 @@ async fn own_pane() -> Result<Option<(String, Pane)>> {
 pub async fn report(step: Step) -> Result<()> {
     let own = own_pane().await?;
     let (label, pane) = own.context("nothing to do: Clabby did not open this pane")?;
-    let (base, before) = Step::split(&label);
-    if before != Some(step) {
-        rex::rename(&pane, &step.label(base)).await?;
-    }
-    Ok(())
+    let (base, before) = Report::split(&label);
+    rex::rename(&pane, &Report::new(step, before).label(base)).await
 }
 
 /// Report that the work of the refining pane this runs in is complete. `undo` withdraws any
@@ -216,17 +213,18 @@ pub async fn done(undo: bool) -> Result<Option<&'static str>> {
     let own = own.filter(|(label, _)| undo || label.starts_with(REFINE));
     let (label, pane) =
         own.context("nothing to do: Clabby did not open this pane for an idea or for refining")?;
-    let (base, before) = Step::split(&label);
+    let (base, before) = Report::split(&label);
+    let complete = before.is_some_and(|report| report.step == Step::Complete);
     if undo {
         if before.is_some() {
             rex::rename(&pane, base).await?;
         }
         let withdrawn =
             "Your completion report was withdrawn. Report again once everything is done.";
-        return Ok((before == Some(Step::Complete)).then_some(withdrawn));
+        return Ok(complete.then_some(withdrawn));
     }
-    if before != Some(Step::Complete) {
-        rex::rename(&pane, &Step::Complete.label(base)).await?;
+    if !complete {
+        rex::rename(&pane, &Report::new(Step::Complete, None).label(base)).await?;
     }
     Ok(Some(
         "Reported. An open board closes this pane once your turn ends.",
@@ -234,7 +232,7 @@ pub async fn done(undo: bool) -> Result<Option<&'static str>> {
 }
 
 /// A pane for a new idea, with what its agent is doing and reported.
-pub type Idea = (Pane, Activity, Option<Step>);
+pub type Idea = (Pane, Activity, Option<Report>);
 
 /// The refining sessions of this Rex session.
 #[derive(Default)]
@@ -242,7 +240,7 @@ pub struct Refining {
     /// What each open one is doing, by issue key.
     pub open: HashMap<String, Activity>,
     /// What each agent reported, by issue key.
-    pub steps: HashMap<String, Step>,
+    pub steps: HashMap<String, Report>,
     /// Those for a new idea, which has no issue yet.
     pub ideas: Vec<Idea>,
     /// Whether one was just closed.
@@ -259,13 +257,14 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<Refining> {
     let mut reads = tokio::task::JoinSet::new();
     for (label, pane) in rex::labelled(&here.session, REFINE).await? {
         reads.spawn(async move {
-            let (key, step) = Step::split(&label);
+            let (key, step) = Report::split(&label);
             // Read after the label, so a message sent since then shows as a working agent.
             let activity = rex::activity(&pane).await;
             log::outcome("refining check", Some(key), None, &activity);
             let activity = activity.unwrap_or(Activity::Unknown);
             let mut closed = false;
-            if step == Some(Step::Complete) && activity == Activity::TurnFinished {
+            let complete = step.is_some_and(|report| report.step == Step::Complete);
+            if complete && activity == Activity::TurnFinished {
                 let result = rex::close(&pane).await;
                 log::outcome("closing a complete pane", Some(key), None, &result);
                 closed = result.is_ok();
@@ -301,7 +300,7 @@ pub async fn next(
 }
 
 /// What the agent of every open run reported last, by issue key. Read-only.
-pub async fn steps(db: &Db) -> Result<HashMap<String, Step>> {
+pub async fn steps(db: &Db) -> Result<HashMap<String, Report>> {
     let mut steps = HashMap::new();
     let mut sessions: HashMap<String, Vec<(String, Pane)>> = HashMap::new();
     for run in db.open_runs().await? {
@@ -313,7 +312,7 @@ pub async fn steps(db: &Db) -> Result<HashMap<String, Step>> {
         }
         let mut open = sessions[&pane.session].iter();
         let label = open.find(|(_, p)| *p == pane).map(|(label, _)| label);
-        let step = label.and_then(|label| Step::split(label).1);
+        let step = label.and_then(|label| Report::split(label).1);
         steps.extend(step.map(|step| (run.issue_key, step)));
     }
     Ok(steps)

@@ -87,20 +87,39 @@ impl Step {
             Step::NeedsAnswer | Step::NeedsApproval | Step::NeedsHelp
         )
     }
+}
+
+/// A step as an agent reported it. The same step reported again is a different report, so that
+/// it can't be mistaken for one from before the agent went on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    pub step: Step,
+    /// Flips with every repeat.
+    pub again: bool,
+}
+
+impl Report {
+    #[must_use]
+    pub fn new(step: Step, last: Option<Report>) -> Self {
+        let again = last.is_some_and(|last| last.step == step && !last.again);
+        Report { step, again }
+    }
 
     /// The pane label that carries this report. It lives in Rex, so it is about exactly this
     /// pane and is gone when that closes.
     #[must_use]
     pub fn label(self, base: &str) -> String {
-        format!("{base} ({})", self.as_str())
+        let again = if self.again { "…" } else { "" };
+        format!("{base} ({}{again})", self.step.as_str())
     }
 
     /// A pane's own label, and the report it carries.
     #[must_use]
-    pub fn split(label: &str) -> (&str, Option<Step>) {
-        let found = Step::all().find_map(|step| {
-            let base = label.strip_suffix(&step.label(""))?;
-            Some((base, Some(step)))
+    pub fn split(label: &str) -> (&str, Option<Report>) {
+        let all = Step::all().flat_map(|step| [false, true].map(|again| Report { step, again }));
+        let found = all.into_iter().find_map(|report| {
+            let base = label.strip_suffix(&report.label(""))?;
+            Some((base, Some(report)))
         });
         found.unwrap_or((label, None))
     }
@@ -113,10 +132,17 @@ mod tests {
     #[test]
     fn every_report_can_be_read_back_from_a_label() {
         for step in Step::all() {
-            assert_eq!(Step::split(&step.label("GH-1 #2")), ("GH-1 #2", Some(step)));
+            let first = Report::new(step, None);
+            let second = Report::new(step, Some(first));
+            assert_ne!(first, second);
+            assert_eq!(Report::new(step, Some(second)), first);
+            for report in [first, second] {
+                let label = report.label("GH-1 #2");
+                assert_eq!(Report::split(&label), ("GH-1 #2", Some(report)));
+            }
         }
         for plain in ["GH-1 #2", "GH-1 (Building) #2", "GH-1 (building)", ""] {
-            assert_eq!(Step::split(plain), (plain, None));
+            assert_eq!(Report::split(plain), (plain, None));
         }
     }
 }
