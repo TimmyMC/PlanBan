@@ -1429,6 +1429,83 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     }
 
     #[test]
+    fn automatic_cleanup_rechecks_the_commit_before_close_and_release() {
+        for event in ["program_status", "close"] {
+            let p = Project::new();
+            p.run(&["start", "PROJ-1"]).success();
+            p.commit("wt/PROJ-1", "delivered");
+            let mut panes = p.panes();
+            panes[0]["records"] = json!([{"state": "done"}]);
+            p.set_rex("blocks", json!(panes));
+            p.write("delivered.mjs", ALL_DELIVERED);
+            // Switch to a clean, pushed commit during the activity check or pane close.
+            p.write(
+                "change-head.mjs",
+                r#"import { execFileSync, spawnSync } from 'node:child_process';
+                   import { existsSync, writeFileSync } from 'node:fs';
+                   if (process.argv.includes(process.env.CHANGE_AT))
+                       execFileSync('git', ['-C', '../wt/PROJ-1', 'reset', '--soft', 'origin/main']);
+                   // Try the first step of replacing the run once its pane has closed.
+                   if (existsSync('../closing') && !existsSync('../contender')) {
+                       writeFileSync('../contender', '');
+                       const result = spawnSync(process.env.TEST_CLABBY, ['release', 'PROJ-1']);
+                       writeFileSync('../contender', result.stderr);
+                   }
+                   if (process.argv.includes('close')) writeFileSync('../closing', '');
+                   await import('./fake-rex.mjs');"#,
+            );
+            p.command(&["release"])
+                .env("CLABBY_REX", "node ../change-head.mjs")
+                .env("CHANGE_AT", event)
+                .env("TEST_CLABBY", env!("CARGO_BIN_EXE_clabby"))
+                .assert()
+                .success();
+            assert!(p.worktree_exists(), "{event}");
+            assert_eq!(p.panes().len(), usize::from(event == "program_status"));
+            if event == "close" {
+                let error = std::fs::read_to_string(p.path("contender")).unwrap();
+                assert!(
+                    error.contains("another start or release is in progress"),
+                    "{error}"
+                );
+            }
+            assert_eq!(p.git("wt/PROJ-1", &["log", "-1", "--pretty=%s"]), "seed");
+        }
+    }
+
+    #[test]
+    fn automatic_cleanup_keeps_a_replacement_even_at_a_delivered_commit() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.commit("wt/PROJ-1", "first attempt");
+        p.git("wt/PROJ-1", &["push", "-q", "origin", "HEAD"]);
+        // The second issue puts the replacement's base commit in the same delivery batch.
+        p.run(&["start", "PROJ-2"]).success();
+        p.rex(json!({"blocks": []}));
+        p.set_status(0, "Ready");
+        p.write(
+            "delivered.mjs",
+            r#"import { execFileSync } from 'node:child_process';
+               import { writeFileSync } from 'node:fs';
+               for (const action of ['release', 'start'])
+                   execFileSync(process.env.TEST_CLABBY, [action, 'PROJ-1']);
+               writeFileSync('../rex.json', '{"blocks":[]}');
+               console.log(process.argv.slice(2).join(' '));"#,
+        );
+        p.command(&["release"])
+            .env("TEST_CLABBY", env!("CARGO_BIN_EXE_clabby"))
+            .assert()
+            .success()
+            .stdout(contains("Released PROJ-2"));
+        assert!(p.worktree_exists());
+        assert_eq!(
+            p.git("wt/PROJ-1", &["branch", "--show-current"]),
+            "work/PROJ-1-2"
+        );
+        p.run(&["release", "PROJ-1"]).success();
+    }
+
+    #[test]
     fn delivered_work_is_released_but_later_commits_are_kept() {
         let p = Project::new();
         p.run(&["start", "PROJ-1"]).success();
@@ -1746,6 +1823,31 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         assert!(p.worktree_exists());
         let asked = std::fs::read_to_string(p.path("asked.log")).unwrap();
         assert_eq!(asked, "x");
+    }
+
+    #[test]
+    fn interrupted_cleanup_keeps_a_workspace_restored_during_the_pane_check() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let mut panes = p.panes();
+        panes[0]["records"] = json!([{"state": "done"}]);
+        p.set_rex("blocks", json!(panes));
+        std::fs::rename(p.path("wt/PROJ-1"), p.path(ASIDE)).unwrap();
+        p.write(
+            "restore.mjs",
+            r#"import { existsSync, renameSync } from 'node:fs';
+               const aside = '../wt/PROJ-1~releasing';
+               if (process.argv.includes('program_status') && existsSync(aside))
+                   renameSync(aside, '../wt/PROJ-1');
+               await import('./fake-rex.mjs');"#,
+        );
+        p.command(&["release"])
+            .env("CLABBY_REX", "node ../restore.mjs")
+            .assert()
+            .success();
+        assert!(p.worktree_exists());
+        assert_eq!(p.panes().len(), 1);
+        assert_eq!(p.releases(), 0);
     }
 
     #[test]
