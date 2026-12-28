@@ -1,0 +1,3 @@
+# With the `line-tables-only` of Cargo.toml, a crash on a Mac names no functions.
+[target.aarch64-apple-darwin]
+rustflags = ["-Cdebuginfo=1"]
