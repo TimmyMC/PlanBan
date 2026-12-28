@@ -49,8 +49,10 @@ async function refine(line) {
     step("drafting");
     draft = line.replace("/refine-issue New idea:", "").trim() || "Untitled idea";
     await work();
+    step("needs-answer");
     return stop(`Draft: ${draft}\nType yes to save it, or describe what to change.`);
   }
+  step("saving");
   await work(2);
   if (mode === "refine") return complete(`Saved ${key}. Nothing is left to do.`);
   const all = JSON.parse(readFileSync(issues, "utf8"));
