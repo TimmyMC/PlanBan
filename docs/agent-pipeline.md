@@ -179,20 +179,17 @@ Claude reviews every ready PR from a branch in this repository, without a label.
 collaborators and Dependabot can push one. A PR from a fork needs `agent-review`.
 
 Claude waits for passing CI and CodeQL on the selected commit. CodeQL doesn't scan what
-Dependabot pushes, so there Claude waits only for CI. When only
-the owner gate is red, Claude can still give advisory feedback. A valid
+Dependabot pushes, so there Claude waits only for CI. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
-on that commit. For protected paths, the App can
-comment or request changes and a human must approve. Once it only comments on a newer commit,
-its earlier request for changes is dismissed. Owner-gated CI waits
-for owner approval before retrying the failed gate. If the owner already
-approved, the reviewer skips redundant work.
+on that commit. When [the owner must decide](#gates), Claude comments instead, and its earlier
+request for changes is dismissed. If the owner already approved, the reviewer skips redundant work.
 
 ### What it checks
 
-Dependabot PRs get one light review by Sonnet. Every other PR gets three checks by Opus. Both are
-the newest that the Claude action knows, and `@v1` always runs its newest release. Each check is an
-agent that sees neither the others nor the builder's session. They end in one GitHub review. The exact rules are the prompt in
+Dependabot PRs that only change version numbers get one light review by Sonnet. Every other PR gets
+four checks by Opus. Both are the newest that the Claude action knows, and `@v1` always runs its
+newest release. Each check is an agent that sees neither the others nor the builder's session. They
+end in one GitHub review. The exact rules are the prompt in
 [`agent-review.yml`](../.github/workflows/agent-review.yml).
 
 - **Correctness:** defects and regressions.
@@ -200,10 +197,36 @@ agent that sees neither the others nor the builder's session. They end in one Gi
   diff or tests. It reads the issue and notes the approach it expects before it opens the diff.
 - **Bloat:** whether each addition was asked for, whether simpler code would do, and whether a
   performance change is measured and worth it.
+- **Gates:** whether any test, CI job or gate gets [looser](#gates).
 
 An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
 be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
 points never do.
+
+### Gates
+
+Tests, CI and gates may get stricter without the owner, but never looser. Each protection is
+compared before and after. Being stricter elsewhere never makes up for a loosening. New workflow
+permissions, wider access to secrets, and changes to who may approve or merge count as loosening.
+
+| What the PR does | Who decides |
+| --- | --- |
+| Nothing gets looser | Claude approves and the PR merges |
+| Something gets looser without a good reason | Claude requests changes |
+| Something gets looser for a good reason, or Claude is unsure | The owner. Claude's review mentions them and says what gets looser, why, and the risk |
+| It changes the reviewer or the rules | The owner, asked the same way |
+
+Two things hold whatever Claude says:
+
+- **The gate guard.** [`gate-integrity.yml`](../.github/workflows/gate-integrity.yml) runs
+  `scripts/gate-guard.sh` for each PR and fails on clear loosening, such as a deleted test, until the
+  owner approves that commit. Both files always come from trunk, so a PR can't change its own guard.
+- **Code owners.** GitHub lets only the owner approve changes to the files in
+  [`CODEOWNERS`](../.github/CODEOWNERS): the reviewer's workflow and policy, the guard and its
+  workflow, that list, and the Constitution. This includes a new version of an action in the two
+  workflows, so such a Dependabot PR needs the owner too.
+
+A new push needs a new decision. If the review fails or is missing, the PR waits.
 
 ### Trial
 
@@ -246,14 +269,15 @@ issue or the quoted request:
 Run `python review-cases/run.py` from the repository root whenever the ordinary
 review instructions or model change. Use a signed-in Claude Code CLI and a
 checkout with the history for the commit pinned as `BASE` in the runner. Budget
-for three independent agents per review and up to three concurrent reviews.
-They read local snapshots in place of GitHub. Results stay local.
+for four independent agents per review and up to three concurrent reviews.
+They read local snapshots in place of GitHub. Results stay local. Add names of cases to run only those.
 
 When a real defect slips through, add a small, self-contained example to
 [`cases.json`](../review-cases/cases.json). Include the issue and a unified
 diff against that pinned commit. Keep the issue and diff neutral. Run
 `python -B review-cases/test_run.py` to check the patches offline. Set `defect`
-to the specific failure a blocking finding must name, or `null` for an approval.
+to the specific failure a blocking finding must name, or `null` for an approval. Add `"owner": true`
+if the owner must decide, and `pr` for a PR description of its own.
 A separate model call matches a finding against that key. Inspect the printed
 reviews alongside the totals. Errors, misses and false alarms exit nonzero.
 For a miss or false alarm, improve the general instructions and rerun. After
@@ -289,12 +313,13 @@ owner.
 
 ## One hard invariant
 
-**The identity that writes code never approves the gate for that code.** A gate change (edits to
-CI/test machinery flagged by `scripts/gate-guard.sh`) is cleared only by an **owner approving
-review** — an identity-bound signal, computed in `ci-complete.yml`'s `gate-integrity` job from
-the PR's reviews, not from a label. The old `gate-change-approved` label grants nothing now, and
-`label-guard.yml` strips it if a non-owner applies it. This closes the hole where an implementing
-agent self-applied that label to clear its own gate change.
+**The identity that writes code never approves the gate for that code.** What
+`scripts/gate-guard.sh` finds is cleared only by an **owner approving review** — an identity-bound
+signal, computed in `gate-integrity.yml` from the PR's reviews, not from a label. Every other change
+to tests, CI and gates needs an approval from [Claude's review](#gates), a different identity.
+The old `gate-change-approved` label grants nothing now, and `label-guard.yml` strips it if a
+non-owner applies it. This closes the hole where an implementing agent self-applied that label to
+clear its own gate change.
 
 ## Trust boundaries & threat model (zero-trust)
 
@@ -310,7 +335,7 @@ to" is never a control.
 | --- | --- | --- |
 | **Owner** (human, browser, 2FA) | clear gate changes; merge anything | — must never be an agent's credential |
 | **Implementer** (local Codex or Claude Code authed as the **Zlyzart** bot) | branch, push, open ready-for-review PRs, comment, non-protected labels | *can* submit reviews (PR-write includes that), but its approval is **inert**: not an `OWNERS` login (can't clear a gate), not in `REVIEWER_LOGINS` (can't trigger auto-merge), and GitHub blocks self-approval. Cannot push to trunk or merge. |
-| **Reviewer** (the installed Claude **GitHub App**) | submit reviews, approve → auto-merge *ordinary* PRs | cannot clear a gate change (not an `OWNERS` login) or approve its own work |
+| **Reviewer** (the installed Claude **GitHub App**) | submit reviews, approve → auto-merge PRs that loosen no gate | cannot clear what the gate guard found or approve the owner's files (not an `OWNERS` login or code owner), or approve its own work |
 | **Refiner** (CI Claude via `agent-refine`, runs on **untrusted** issue text) | comment on issues, set non-protected labels, read the repo | runs as the Actions `GITHUB_TOKEN` (can't approve PRs or trigger downstream workflows) with `contents: read` (no code write) and tools `Bash(gh:*),Read,Grep,Glob` (no merge). It processes **any** public author's issue body, so it is the pipeline's prompt-injection **front door** — bounded to issue/label bookkeeping on an ephemeral runner. |
 | **Trial agent** (CI Claude in `agent-review`, sees an **untrusted** screen) | use the program in the box, write a report | has no shell, files or network, only the tools in `tools.mjs`, and its job can only read the repository. The program under test runs in a container without network, secrets or mounts. A separate job without a model posts the report. An injected report could mislead the reviewer, which treats it as untrusted. |
 | **CI `GITHUB_TOKEN`** | run checks, read | cannot approve PRs at all (GitHub blocks the Actions token), nor trigger further workflows |
@@ -325,9 +350,9 @@ to" is never a control.
 > because the Actions `GITHUB_TOKEN` is forbidden from approving at all.
 
 **The injection-resistant floor.** The deterministic gates do not trust agent intent: a hijacked
-agent still cannot make a failing test pass, cannot strip `-D warnings`/a coverage floor without
-`gate-guard` tripping, and cannot clear a gate change without an `OWNERS`-login *review*. Automation
-rides on top of these gates and can never relax them.
+agent still cannot strip `-D warnings`/a coverage floor without `gate-guard` tripping, and cannot
+clear that without an `OWNERS`-login *review*. The guard only knows clear cases, so subtler
+loosening depends on Claude's review (see the residual risks).
 
 **Hard rules (the zero-trust requirements):**
 
@@ -355,9 +380,15 @@ rides on top of these gates and can never relax them.
   author. Worst case is issue/label noise, not code.
 - **Comments** can come from anyone, also on an approved issue. `scripts/read-issue.mjs` gives the
   implementer only those from write collaborators and the refiner.
-- An injected **reviewer** could approve a PR crafted to inject it → that PR auto-merges. *Contained*:
-  the code still passed every deterministic gate, and gate changes still require a human.
-  Worst case is "fully-gate-passing malicious code merges," a bounded blast radius — not arbitrary.
+- An injected **reviewer** could approve a PR crafted to inject it → that PR auto-merges. *Partly
+  contained*: the reviewer, the guard and the rules can't change without the owner, and trunk's
+  guard still finds clear loosening.
+- **A loosening that Claude misses and the guard doesn't know merges without the owner.** For
+  example, a CI job that no longer runs in some case, or a workflow that gets more access. That
+  is the price for giving the few approvals that do reach the owner real attention.
+  [`review-cases/`](../review-cases/cases.json) tests the reviewer on such changes.
+- A PR is tested by its own version of `ci-complete.yml`. Only Claude's review sees when that file
+  reports success without testing.
 - The `OWNERS` allowlist trusts that an owner-login review is genuinely a human (hence rule 1).
 - Dependency supply chain is covered by Dependabot + the same review/gate path, not by this doc.
 
@@ -414,9 +445,11 @@ environment** (container/VM/dedicated OS user), never your daily login — Zlyza
    - `REVIEWER_LOGINS` — the App's `<app-name>[bot]` login (e.g. `claude[bot]`); auto-merge only
      honors an agent PR approved by one of these (or an owner). Unset ⇒ agent PRs wait for a human.
    - `AGENTS_ENABLED` — `true` turns review/refine/reconciler on. Leave unset/false to pause.
-4. **Owner allowlist** — the logins permitted to clear a gate change live in the `OWNERS` env of
-   `ci-complete.yml` (gate-integrity) and `label-guard.yml`, default `TimmyMC`. Update if owners
-   change.
+4. **Owner allowlist** — the login permitted to clear a gate change is in the `OWNERS` env of
+   `label-guard.yml`, and in `gate-integrity.yml`, `rerun-ci-on-approval.yml`, `ci_policy.py`,
+   `agent-review.yml` and `CODEOWNERS`. All name `TimmyMC`. Update them together if owners change.
+5. **Ruleset** — require the checks `CI complete` and `Gate integrity`, one approval, and a review
+   from code owners. Dismiss approvals on a new push.
 
 The **author allowlist needs no config**: `ready-author-guard.yml` only lets an issue hold
 `status:ready` when it is **authored by a write collaborator** **and** was **promoted to ready
@@ -445,8 +478,8 @@ by `label-sync.yml`.
 
 1. Automation never relaxes a gate — the floor stays machine-enforced (clippy `-D warnings`,
    ratcheting coverage floors, architecture fitness, gate-guard). Agent review is additive.
-2. No agent can weaken a gate (gate-guard rule 6 + CODEOWNERS on `.github/**` + owner-review-only
-   approval). The pipeline's own files live under `.github/`, so an agent can't edit them either.
+2. Clear loosening needs the owner (gate guard). Claude's review judges every other change to tests, CI
+   and gates, and only the owner can approve changes to that review, the guard and the Constitution.
 3. Coverage can't be gamed silently — weekly `cargo-mutants` catches non-asserting tests.
 4. One issue per PR; reviewer checks the PR against the issue's acceptance criteria.
 5. `ATTEMPT_CAP` stops infinite failure loops.

@@ -1,7 +1,7 @@
 name: Label guard
 
 # Defense-in-depth for the gate approval signal. Gate changes are cleared by an
-# owner *review* (see ci-complete.yml → gate-integrity), not by a label — so the
+# owner *review* (see gate-integrity.yml), not by a label — so the
 # `gate-change-approved` label no longer grants anything. This guard removes that
 # label whenever a non-owner applies it, so a stray or forged label can never be
 # mistaken for approval and the PR's own author can't signal self-approval.

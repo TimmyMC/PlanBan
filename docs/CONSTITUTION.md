@@ -93,7 +93,14 @@ strategy is layered:
   machine-checked flow registry and platform smoke tests. Keep the existing
   frontend gates while React/Tauri ships. Before removing that stack, map each
   supported behavior to a passing replacement test or an explicitly approved
-  retirement. Changes to gates and protected files require owner review.
+  retirement.
+
+Tests and gates may get stricter without the owner, but never looser. The builder of a change
+never approves it. An independent review compares each protection before and after, and a
+stricter one never makes up for a looser one. Only the owner may accept a loosening, or approve
+changes to that review, to the guard that finds clear loosening, and to this document. The
+[remaining risk](agent-pipeline.md#trust-boundaries--threat-model-zero-trust) is that both
+miss a loosening.
 
 Tests run on every commit; the trunk stays green (§12).
 

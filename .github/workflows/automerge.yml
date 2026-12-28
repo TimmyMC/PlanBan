@@ -4,14 +4,14 @@ name: Auto-merge
 # and a designated reviewer or the owner approves. The owner's own PRs need no approval here.
 #
 # Two triggers, one decision:
-#   * workflow_run (CI complete success) — the original path. Gating here means
-#     every CI job already finished green before merge is even considered; no
-#     ordering footgun, no dependence on branch-protection settings.
+#   * workflow_run (CI complete, CodeQL or Gate integrity success) — the original path.
+#     Gating here means every CI job already finished green before merge is even
+#     considered; no ordering footgun, no dependence on branch-protection settings.
 #   * pull_request_review (submitted) — needed because an approval usually lands
 #     *after* CI finished, so the workflow_run that validated the code ran before
 #     the approval existed. Re-checking on the approval closes that gap.
-# Either way the merge step re-verifies: not draft, no `do-not-merge`, CI complete
-# is green, and the author/approval rule below is satisfied.
+# Either way the merge step re-verifies: not draft, no `do-not-merge`, CI complete and
+# the gate guard are green, and the author/approval rule below is satisfied.
 #
 # After a merge this dispatches CI and the random sessions on trunk: GitHub's recursion guard blocks `push`
 # events from GITHUB_TOKEN merges, but not workflow_dispatch. While that CI is red, only
@@ -23,12 +23,12 @@ name: Auto-merge
 #   * any other PR, also from Dependabot → also needs an APPROVED review from a reviewer
 #     identity (repo var REVIEWER_LOGINS) or the owner.
 #     An agent can't self-approve (distinct identity + GitHub blocks self-approval),
-#     and an agent approval can NEVER clear a gate change — that still needs an
-#     owner review, enforced separately in ci-complete.yml's gate-integrity job.
+#     and an agent approval can NEVER clear what the gate guard found — that still
+#     needs an owner review, enforced separately in gate-integrity.yml.
 
 on:
   workflow_run:
-    workflows: ["CI complete", "CodeQL"] # the ruleset waits for both
+    workflows: ["CI complete", "CodeQL", "Gate integrity"] # any of them can finish last
     types: [completed]
   pull_request_review:
     types: [submitted]
@@ -49,17 +49,15 @@ jobs:
   merge:
     name: merge passing PR
     runs-on: ubuntu-latest
-    # workflow_run: a successful CI run for a PR. We accept CI runs triggered by
-    # pull_request *and* pull_request_review, because a gate-change PR's "CI complete"
-    # re-runs on the owner's approval (to re-evaluate gate-integrity) — that re-run is
-    # what flips it green, and automerge must fire on it. review: an approval landing
+    # workflow_run: a successful run for a PR. The gate guard runs on pull_request_target,
+    # and again once the owner approves what it found. review: an approval landing
     # after CI already finished. The merge step re-verifies everything either way.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        (github.event.workflow_run.event == 'pull_request' ||
-        github.event.workflow_run.event == 'pull_request_review' ||
+        github.event.workflow_run.event == 'pull_request_target' ||
         github.event.workflow_run.event == 'dynamic')) ||
       (github.event_name == 'pull_request_review' &&
        github.event.review.state == 'approved')
@@ -97,17 +95,19 @@ jobs:
           case ",$labels," in *",do-not-merge,"*) echo "PR #$pr held by do-not-merge — skip."; exit 0 ;; esac
 
           # 3) CI complete must be green (re-checked for the review-triggered path).
-          # Take the LATEST "CI complete" run, not the first in the rollup: a gate-change
-          # PR fails CI complete on the pre-approval push, so after the owner approves and
-          # it re-runs green, BOTH a stale FAILURE and the fresh SUCCESS sit on the commit.
-          # Indexing [0] could grab the stale failure and wrongly decline the merge. Also
-          # wait if any "CI complete" run is still in flight.
+          # Take the LATEST "CI complete" run, not the first in the rollup: a commit can
+          # hold both a stale FAILURE and a fresh SUCCESS. Also wait if any is in flight.
           ci=$(gh pr view "$pr" --json statusCheckRollup --jq '
                  [.statusCheckRollup[] | select(.name == "CI complete")]
                  | if any(.status != "COMPLETED") then "PENDING"
                    else (sort_by(.completedAt) | last | .conclusion) // "PENDING"
                    end')
           if [ "$ci" != "SUCCESS" ]; then echo "PR #$pr: CI complete is $ci — wait."; exit 0; fi
+
+          # The guard's own run from trunk. A PR could add a job with the same name.
+          guard=$(gh run list --workflow gate-integrity.yml --event pull_request_target --commit "$head" \
+                    --limit 1 --json conclusion --jq '.[0].conclusion // ""')
+          if [ "$guard" != "success" ]; then echo "PR #$pr: Gate integrity is ${guard:-pending} — wait."; exit 0; fi
 
           # 4) Eligibility.
           eligible=false

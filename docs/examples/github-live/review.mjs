@@ -8,7 +8,7 @@ import { graphql } from "./graphql.mjs";
 
 // GitHub's own colors for each state of a pull request.
 const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
-// The owner clears this check by approving the pull request.
+// The owner clears this check by approving the pull request, once Claude's review asks for it.
 const GATE = "Gate integrity";
 // This check only repeats the result of the others.
 const SUMMARY = "CI complete";
@@ -32,8 +32,8 @@ const pulls = ({ alias, branch }) => `
     nodes {
       number state isCrossRepository mergeable reviewDecision headRefOid
       baseRef { compare(headRef: ${JSON.stringify(branch)}) { behindBy } }
-      reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
-        nodes { authorAssociation state submittedAt commit { oid } }
+      reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+        nodes { author { login } authorAssociation state submittedAt commit { oid } }
       }
       own: commits(last: 100) { nodes { commit { oid } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -83,10 +83,16 @@ function latestChecks(pull) {
 // When the owner approved the current commit, or nothing if that is not their latest decision.
 function ownerApproval(pull) {
   const decisions = (pull.reviews?.nodes ?? []).filter(
-    (review) => review.authorAssociation === "OWNER" && review.commit?.oid === pull.headRefOid,
+    (review) => review.authorAssociation === "OWNER" && review.state !== "COMMENTED" && review.commit?.oid === pull.headRefOid,
   );
   const last = decisions.at(-1);
   return last?.state === "APPROVED" ? last.submittedAt : undefined;
+}
+
+// Claude only comments on the current commit when the owner must decide.
+function asksOwner(pull) {
+  const own = (review) => review.author?.login === "claude" && review.commit?.oid === pull.headRefOid;
+  return (pull.reviews?.nodes ?? []).findLast(own)?.state === "COMMENTED";
 }
 
 function progress(pull, branch) {
@@ -104,10 +110,12 @@ function progress(pull, branch) {
   const failed = checks.filter((check) => check.failed);
   const running = checks.some((check) => check.running);
   const real = failed.filter((check) => check.name !== SUMMARY);
+  const approved = Date.parse(ownerApproval(pull));
+  if (!approved && asksOwner(pull) && real.every((check) => check.name === GATE)) return ["needs your approval", true];
   if (real.length === 1 && real[0].name === GATE) {
-    const approved = Date.parse(ownerApproval(pull));
-    if (!approved) return ["needs your approval", true];
-    // GitHub reruns the gate by itself, but only once the other checks are done.
+    // Claude may still ask for changes instead.
+    if (!approved) return [running ? "checks running" : "waiting for review", false];
+    // GitHub reruns the gate by itself.
     const since = Math.max(approved, ...checks.map((check) => Date.parse(check.completedAt) || 0));
     const expected = running || Date.now() - since < RERUN_WAIT;
     if (approved > Date.parse(real[0].startedAt) && expected) return ["checks running", false];

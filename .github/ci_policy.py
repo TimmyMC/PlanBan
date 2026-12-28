@@ -6,11 +6,12 @@ import subprocess
 import sys
 
 ATTEMPT_CAP = 3
+OWNER = "@TimmyMC"
 
 
 def jobs_pass(jobs):
     flags = jobs.get("changes", {}).get("outputs", {})
-    filters = {"gate-integrity": "any_code", "check": "rust", "coverage": "rust",
+    filters = {"check": "rust", "coverage": "rust",
                "board-linux": "rust", "frontend": "frontend", "desktop": "desktop"}
     if any(flags.get(key) not in ("true", "false") for key in filters.values()):
         return False
@@ -43,10 +44,10 @@ def next_unreviewed(prs, tried=()):
         return any(r["author"]["login"] == "claude" and r["commit"]["oid"] == pr["headRefOid"]
                    for r in pr["reviews"])
     return min((pr["number"] for pr in prs if wants_review(pr) and not reviewed(pr)
-                and pr["headRefOid"] not in tried and review_ready(pr, pr["headRefOid"], advisory=True)), default=None)
+                and pr["headRefOid"] not in tried and review_ready(pr, pr["headRefOid"])), default=None)
 
 
-def review_ready(pr, head, advisory=False):
+def review_ready(pr, head):
     if pr["headRefOid"] != head:
         return False
     checks = pr["statusCheckRollup"]
@@ -62,22 +63,46 @@ def review_ready(pr, head, advisory=False):
     results = {c["name"]: c["conclusion"] for c in ci}
     if len(results) != len(ci):
         return False
-    if results.get("CI complete") == "SUCCESS":
-        return True
-    # Owner approval may be the only thing holding up the aggregate.
-    return (advisory and results.get("CI complete") == results.get("Gate integrity") == "FAILURE"
-            and all(result in ("SUCCESS", "SKIPPED") for name, result in results.items()
-                    if name not in ("CI complete", "Gate integrity")))
+    return results.get("CI complete") == "SUCCESS"
 
 
-def verdict(reviews, head, advisory):
+def only_pins(diff):
+    """Whether a diff changes nothing but version numbers, as Dependabot does. Someone else may
+    have pushed to its branch."""
+    def numbers_aside(lines):
+        return sorted(re.sub(r"\b[0-9a-f]{40}\b|\d[\w.+-]*", "0", line) for line in lines)
+    files = re.split(r"^diff --git ", diff, flags=re.M)[1:]
+    for file in files:
+        header, *hunks = re.split(r"^@@ .*\n", file, flags=re.M)
+        path = re.match(r"a/(\S+) b/\1\nindex \S+ \d+\n--- .*\n\+\+\+ .*\n$", header)
+        if not path or not hunks:  # new, deleted, moved or binary
+            return False
+        path = path[1]
+        if path.endswith(("Cargo.lock", "pnpm-lock.yaml")):
+            continue
+        lines = [line for hunk in hunks for line in hunk.splitlines()]
+        removed, added = ([line[1:] for line in lines if line.startswith(side)] for side in "-+")
+        workflow = path.startswith(".github/workflows/")
+        if not workflow and not path.endswith(("Cargo.toml", "package.json", "rust-toolchain.toml")):
+            return False
+        if workflow and not all(re.match(r"\s*(- )?uses: \S+@", line) for line in removed + added):
+            return False
+        if numbers_aside(removed) != numbers_aside(added):
+            return False
+    return bool(files)
+
+
+def verdict(reviews, head, human):
+    """Claude's decision on this commit. A comment only counts when it asks the owner to decide.
+    `human` means that the gate guard leaves the approval to the owner."""
     for review in reversed(reviews):
         if review["user"]["login"] != "claude[bot]" or review["commit_id"] != head:
             continue
         state = review["state"]
         if state == "DISMISSED":
             return None
-        if state == "CHANGES_REQUESTED" or state == ("COMMENTED" if advisory else "APPROVED"):
+        if (state == "CHANGES_REQUESTED" or state == "APPROVED" and not human
+                or state == "COMMENTED" and OWNER in review["body"]):
             return state
     return None
 
@@ -86,7 +111,7 @@ def gh(*args):
     return json.loads(subprocess.check_output(["gh", *args]))
 
 
-def review(command, number, head, mode):
+def review(command, number, head, human):
     pr = gh("pr", "view", number, "--json", "headRefOid,author,statusCheckRollup")
     if pr["headRefOid"] != head:
         if command == "prepare":
@@ -94,11 +119,11 @@ def review(command, number, head, mode):
         # Claude may have reviewed a commit pushed meanwhile. Only the newest one counts.
         head = pr["headRefOid"]
     pages = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/" + number + "/reviews")
-    result = verdict([r for page in pages for r in page], head, mode == "true")
+    result = verdict([r for page in pages for r in page], head, human == "true")
     if command == "prepare":
         if result:
             print("Already reviewed:", result)
-        elif review_ready(pr, head, advisory=mode == "true"):
+        elif review_ready(pr, head):
             print("ready")
         else:
             print("Waiting for successful CI and CodeQL")
@@ -150,6 +175,8 @@ if __name__ == "__main__":
         sys.exit(not wants_review(json.load(sys.stdin)))
     elif sys.argv[1:] == ["trial"]:
         sys.exit(not wants_trial(json.load(sys.stdin)))
+    elif sys.argv[1:] == ["pins"]:
+        sys.exit(not only_pins(sys.stdin.read()))
     elif sys.argv[1:2] == ["next"]:
         fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
                   "reviews,statusCheckRollup")

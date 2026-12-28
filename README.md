@@ -146,7 +146,7 @@ CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what
 - **`Desktop app`** — compiles, lints and tests the paused Tauri desktop shell (outside the Cargo workspace).
 - **`Secret scanning`** — `gitleaks` over the PR's commits. Runs on every PR.
 - **`Markdown links`** — local links and heading anchors in all Markdown. Runs on every PR.
-- **`Gate integrity`** — blocks gate weakening (deleted tests, lowered thresholds, ignored checks).
+- **`Gate integrity`** — blocks clear gate loosening (deleted tests, lowered thresholds, ignored checks).
 - **`CI complete`** — aggregator; the single required status check; passes when all upstream jobs succeeded or were skipped.
 
 On `trunk`, CI also publishes the coverage above, and a weekly run of

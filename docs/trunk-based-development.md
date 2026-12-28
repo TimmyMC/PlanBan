@@ -51,16 +51,16 @@ The auto-merge job starts only after **every** CI job passes:
 | `Desktop app`       | compiles the Tauri desktop shell + `clippy -D warnings`    |
 | `Secret scanning`   | gitleaks over the diff                                     |
 | `Markdown links`    | local links and heading anchors in all Markdown (Lychee)   |
-| `Gate integrity`    | no test/gate weakening (`scripts/gate-guard.sh`)           |
+| `Gate integrity`    | no clear test/gate loosening (`scripts/gate-guard.sh`)     |
 
 The desktop shell lives outside the cargo workspace (WebView2 system deps), so the
 workspace `cargo test --workspace` deliberately doesn't touch it — the `Desktop app`
 job is what gates that crate so it can't silently stop compiling.
 
-If a PR deliberately changes the test/gate surface, `Gate integrity` stays red until an
+If a PR clearly loosens a test or gate, `Gate integrity` stays red until an
 **owner approves the PR with a review** — an identity-bound signal (not a label an agent
-could self-apply). The approval re-runs CI and clears the gate; see the "Gate guard"
-section of [`AGENTS.md`](../AGENTS.md).
+could self-apply). The approval re-runs that check. It is a workflow of its own that always comes
+from trunk; see [who decides about gates](agent-pipeline.md#gates).
 
 The coverage bar is **80% line coverage**, measured across the workspace by
 `cargo-llvm-cov`. Measured coverage is ~82%; the 80% floor leaves a small buffer
@@ -75,7 +75,7 @@ blocks direct pushes to `trunk` and requires the checks at the GitHub level. It'
 *setting*, not a file, so it isn't applied by cloning:
 
 **Settings → Branches → Add rule** for `trunk` → require pull requests and require
-the `CI complete` status check (not strict: leave "up to date" off). `enforce_admins` is left off, so you can
+the `CI complete` and `Gate integrity` status checks (not strict: leave "up to date" off). `enforce_admins` is left off, so you can
 still push a direct hotfix to `trunk` in a pinch.
 
 Do **not** also enable GitHub's native "Allow auto-merge" and click *Enable

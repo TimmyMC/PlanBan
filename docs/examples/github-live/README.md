@@ -165,7 +165,7 @@ looks [as often as you need it](#how-often-it-refreshes), and only reads from Gi
 | `#231 closed without merging` | | yes |
 | `#231 changes requested` | A reviewer wants changes | yes |
 | `#231 has conflicts` | It conflicts with trunk | yes |
-| `#231 needs your approval` | Only `Gate integrity` failed, and the owner clears it by approving. After that, the board shows `checks running` while GitHub gets to the rerun, or the failure if none starts within 10 minutes | yes |
+| `#231 needs your approval` | Claude asks the owner to decide, because a test or gate gets looser or only the owner may approve the change. If `Gate integrity` failed, approving clears it. After that, the board shows `checks running` while GitHub gets to the rerun, or the failure if none starts within 10 minutes | yes |
 | `#231 failed: Lint & test` | These checks failed | yes |
 | `#231 checks running` | | |
 | `#231 waiting for review` | GitHub does not count the current commit as approved, even if a review job passed | |

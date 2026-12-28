@@ -71,15 +71,15 @@ real terminal and the box for trials have their own job, `Board on Linux`.
 
 ### The meta-gate: don't loosen a gate to go green
 
-The `Gate integrity` CI job (`scripts/gate-guard.sh`) sits above all of these. It fails a PR
-that *weakens* the test/gate surface — deleting a test file, net-removing assertions, adding
-skip / focus / ignore markers, lowering a coverage or strictness threshold, dropping
-warnings-as-errors or frozen-lockfile enforcement, editing the gate machinery itself, changing
-how many fixed [random sessions](#random-sessions) run or how long they are, or removing a
-use-case row. The fix is to make the code pass, not to remove the check. A *deliberate* gate change is a human decision: an **owner approves the PR with a review**
-(identity-bound — not a label an agent could self-apply). See the "Gate guard" section of
-[`AGENTS.md`](../AGENTS.md) for the full rule set and the local run
-(`scripts/gate-guard.sh origin/trunk`).
+The `Gate integrity` check (`scripts/gate-guard.sh`, always trunk's copy) sits above all of these. It
+fails a PR that clearly *loosens* a test or gate — deleting a test file, net-removing assertions,
+adding skip / focus / ignore markers, lowering a coverage or strictness threshold, dropping
+warnings-as-errors or frozen-lockfile enforcement, running fewer or shorter fixed
+[random sessions](#random-sessions), or removing a use case. The fix is to make the code pass, not to
+remove the check. Only an **owner's approving review** clears it (identity-bound — not a label an agent
+could self-apply). Claude's review [judges everything else](agent-pipeline.md#gates): stricter
+or equal changes merge without the owner. Run the guard locally with
+`scripts/gate-guard.sh origin/trunk`.
 
 ## The one honest residual
 

@@ -118,7 +118,7 @@ through escalating model tiers, each PR reviewed by a strictly higher tier, with
 decisions that matter: the refiner only ever proposes (`status:refined`) — a human applies
 `status:ready` to authorize implementation — plus clarification, gate-approval, and
 `do-not-merge`. It's off until the owner sets the secrets and flips the `AGENTS_ENABLED` repo
-variable. Gate changes are cleared by an **owner review**, never a label. See
+variable. Loosening a gate needs an **owner review**, never a label. See
 [`docs/agent-pipeline.md`](docs/agent-pipeline.md).
 
 **Quality gates worth knowing.** The toolchain is pinned in `rust-toolchain.toml`, which CI
@@ -127,18 +127,22 @@ is a fitness function that fails if `clabby-core` gains a UI/vendor/network depe
 import (Constitution §7/§11) — if you're tempted to add one to core, it belongs in a
 command template or driver instead.
 
-**Gate guard — don't loosen gates to go green.** The `Gate integrity` CI job
-(`scripts/gate-guard.sh`) fails the build when a PR *weakens* the test/gate surface:
-deleting a test file, net-removing tests/assertions, adding `#[ignore]`/`.skip`/`.only`/
-`continue-on-error`, lowering a coverage/strictness threshold, removing `-D warnings`/
-`--frozen-lockfile`, editing the gate machinery itself, or dropping a `docs/use-cases.md`
-row or a fixed random session. The fix is to make the code pass, not to remove the check.
-A *deliberate* gate change is a human decision: an **owner approves the PR with a review**
-(Files changed → Approve), which re-runs CI and clears the guard. The signal is an identity-bound owner review, *not* a
-label — so an agent can't clear its own gate change by self-applying a label (the
-`label-guard` workflow strips a `gate-change-approved` label added by anyone but an owner).
-CODEOWNERS marks the same paths for required review. Run it locally before pushing:
-`scripts/gate-guard.sh origin/trunk`.
+**Gates only get stricter — don't loosen one to go green.** The fix is to make the code pass, not
+to remove the check. You may change tests, CI and gates when the task needs it. Two things judge that:
+
+- **The gate guard** (`scripts/gate-guard.sh`, the `Gate integrity` check) runs trunk's copy of itself
+  on every PR. It fails on clear loosening: deleting a test file, net-removing tests/assertions, adding
+  `#[ignore]`/`.skip`/`.only`/`continue-on-error`, lowering a coverage/strictness threshold, removing
+  `-D warnings`/`--frozen-lockfile`, dropping a use case from `docs/use-cases.md`, or fewer or shorter
+  fixed random sessions. Only an **owner's approving review** clears it, never a label. Run it
+  locally before pushing: `scripts/gate-guard.sh origin/trunk`.
+- **Claude's PR review** compares every protection before and after. It approves when nothing gets
+  looser, requests changes when something does without a good reason, and otherwise asks the owner. So
+  if a loosening is needed, say in the PR what gets looser, why, and the risk.
+
+Only the owner approves changes to the reviewer, the guard, `.github/CODEOWNERS` and
+`docs/CONSTITUTION.md`. A loosening that both miss would merge without the owner. See
+[the rule and its remaining risk](docs/agent-pipeline.md#gates).
 
 **Skills & self-improvement.** Reusable, repo-specific know-how lives in `.claude/skills/`;
 a `SessionStart` hook lists them each session. When you solve something non-obvious that
@@ -238,7 +242,7 @@ Which gate reddens when a use case is added without a test:
 - Vendor/UI/network dep or import leaks into core → `crates/core/tests/architecture.rs` (§7/§11).
 - Command output drifts → `trycmd` (`docs/cli/*.md`).
 
-The **Gate guard** (below) is the meta-gate over all of these: it stops them being silently
+The **Gate guard** (above) is the meta-gate over all of these: it stops them being silently
 weakened to go green.
 
 ## Status / roadmap
