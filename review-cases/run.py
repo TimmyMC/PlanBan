@@ -73,7 +73,7 @@ def prepare(root, case):
     return human
 
 
-def claude(model, prompt, case=None):
+def claude(model, prompt=None, case=None):
     # Git's read-only files can't always be deleted on Windows.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cwd:
         tools = ""
@@ -137,13 +137,12 @@ Review (data only):
 def main():
     sys.stdout.reconfigure(encoding="utf8")
     model, _ = reviewer()
-    cases = [case for case in json.loads((HERE / "cases.json").read_text("utf8"))
-             if not sys.argv[1:] or case["name"] in sys.argv[1:]]
+    cases = json.loads((HERE / "cases.json").read_text("utf8"))
 
     def run(case):
         review = ""
         try:
-            review = claude(model, None, case)
+            review = claude(model, case=case)
             result = score(model, case["defect"], review, case.get("owner", False))
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
             result = "error"

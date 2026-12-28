@@ -270,7 +270,7 @@ Run `python review-cases/run.py` from the repository root whenever the ordinary
 review instructions or model change. Use a signed-in Claude Code CLI and a
 checkout with the history for the commit pinned as `BASE` in the runner. Budget
 for four independent agents per review and up to three concurrent reviews.
-They read local snapshots in place of GitHub. Results stay local. Add names of cases to run only those.
+They read local snapshots in place of GitHub. Results stay local.
 
 When a real defect slips through, add a small, self-contained example to
 [`cases.json`](../review-cases/cases.json). Include the issue and a unified
@@ -478,8 +478,7 @@ by `label-sync.yml`.
 
 1. Automation never relaxes a gate — the floor stays machine-enforced (clippy `-D warnings`,
    ratcheting coverage floors, architecture fitness, gate-guard). Agent review is additive.
-2. Clear loosening needs the owner (gate guard). Claude's review judges every other change to tests, CI
-   and gates, and only the owner can approve changes to that review, the guard and the Constitution.
+2. No gate gets looser without the owner ([Gates](#gates)).
 3. Coverage can't be gamed silently — weekly `cargo-mutants` catches non-asserting tests.
 4. One issue per PR; reviewer checks the PR against the issue's acceptance criteria.
 5. `ATTEMPT_CAP` stops infinite failure loops.

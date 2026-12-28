@@ -57,10 +57,8 @@ The desktop shell lives outside the cargo workspace (WebView2 system deps), so t
 workspace `cargo test --workspace` deliberately doesn't touch it — the `Desktop app`
 job is what gates that crate so it can't silently stop compiling.
 
-If a PR clearly loosens a test or gate, `Gate integrity` stays red until an
-**owner approves the PR with a review** — an identity-bound signal (not a label an agent
-could self-apply). The approval re-runs that check. It is a workflow of its own that always comes
-from trunk; see [who decides about gates](agent-pipeline.md#gates).
+`Gate integrity` is a workflow of its own that always comes from trunk. It stays red until the owner
+approves; see [who decides about gates](agent-pipeline.md#gates).
 
 The coverage bar is **80% line coverage**, measured across the workspace by
 `cargo-llvm-cov`. Measured coverage is ~82%; the 80% floor leaves a small buffer

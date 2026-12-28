@@ -71,15 +71,9 @@ real terminal and the box for trials have their own job, `Board on Linux`.
 
 ### The meta-gate: don't loosen a gate to go green
 
-The `Gate integrity` check (`scripts/gate-guard.sh`, always trunk's copy) sits above all of these. It
-fails a PR that clearly *loosens* a test or gate — deleting a test file, net-removing assertions,
-adding skip / focus / ignore markers, lowering a coverage or strictness threshold, dropping
-warnings-as-errors or frozen-lockfile enforcement, running fewer or shorter fixed
-[random sessions](#random-sessions), or removing a use case. The fix is to make the code pass, not to
-remove the check. Only an **owner's approving review** clears it (identity-bound — not a label an agent
-could self-apply). Claude's review [judges everything else](agent-pipeline.md#gates): stricter
-or equal changes merge without the owner. Run the guard locally with
-`scripts/gate-guard.sh origin/trunk`.
+The `Gate integrity` check sits above all of these. It fails a PR that clearly loosens a test or
+gate until the owner approves it. [Claude's review judges the rest](agent-pipeline.md#gates). Run it
+locally with `scripts/gate-guard.sh origin/trunk`, which also lists what it looks for.
 
 ## The one honest residual
 
