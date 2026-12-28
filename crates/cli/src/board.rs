@@ -49,6 +49,8 @@ use timer::Timer;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
+/// Why a cleanup is still blocked once its agent has finished.
+const NEEDS_SYNC: &str = "waiting for a sync";
 const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
 /// How often to check what the operator is looking at or an agent is changing.
@@ -816,7 +818,7 @@ impl Board {
             let agent = self.agents.get(key);
             let finished = matches!(agent, Some(Activity::Disconnected | Activity::TurnFinished));
             if finished && reason == workspace::PANE_OPEN {
-                *reason = "waiting for a sync".to_owned();
+                *reason = NEEDS_SYNC.to_owned();
                 found = true;
             }
         }
@@ -842,7 +844,7 @@ impl Board {
             || agent.is_some_and(|a| a.needs_operator())
             || refining.is_some_and(|a| a.needs_operator())
             || review.is_some_and(|r| r.attention)
-            || self.blocked.contains_key(&row.issue.key)
+            || self.cleanup_blocked(&row.issue.key).is_some()
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -1204,8 +1206,13 @@ impl Board {
         }
     }
 
+    /// Why a cleanup needs the operator. Waiting for an agent that still works does not.
     fn cleanup_blocked(&self, key: &str) -> Option<String> {
         let reason = self.blocked.get(key)?;
+        let agent = [workspace::PANE_OPEN, NEEDS_SYNC].contains(&reason.as_str());
+        if agent && self.agents.get(key) == Some(&Activity::Working) {
+            return None;
+        }
         Some(format!("cleanup blocked: {reason}"))
     }
 
@@ -1675,6 +1682,34 @@ mod tests {
             },
             open: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn a_cleanup_that_waits_for_a_working_agent_needs_nobody() {
+        let mut b = board();
+        let blocked = synced(&b, &[("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")]);
+        b.finish_sync(Ok(blocked));
+        let agents = |activity| Ok(["A-2", "A-3"].map(|k| (k.to_owned(), activity)).into());
+        b.set_agents(agents(Activity::Working));
+        for narrow in [false, true] {
+            b.set_narrow(narrow);
+            let s = screen(&b, 200, 40);
+            assert!(!s.contains(workspace::PANE_OPEN), "{s}");
+            assert!(s.contains("cleanup blocked: 3 file(s)"), "{s}");
+            assert!(s.contains("1 need"), "{s}");
+        }
+        for activity in [Activity::Idle, Activity::Unknown] {
+            b.set_agents(agents(activity));
+            let s = screen(&b, 200, 40);
+            assert!(s.contains(workspace::PANE_OPEN), "{activity:?}:\n{s}");
+            assert!(s.contains("2 need"), "{activity:?}:\n{s}");
+        }
+        // It finished, and then went on before the sync.
+        b.set_agents(agents(Activity::TurnFinished));
+        assert!(b.unblock_finished());
+        b.set_agents(agents(Activity::Working));
+        let s = screen(&b, 200, 40);
+        assert!(!s.contains(NEEDS_SYNC) && s.contains("1 need"), "{s}");
     }
 
     #[test]

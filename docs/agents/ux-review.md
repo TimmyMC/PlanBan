@@ -38,10 +38,17 @@ You have about 12 minutes, so start with what matters most.
    find or clean up, even if the request doesn't mention it.
 3. Make at least one mistake or cause an error, such as a wrong key or an unknown issue.
 4. Judge what you saw:
+   - Does it ask for attention exactly when the operator has something to do? Each `!`, warning color
+     or place under "Needs you" must be about something they can act on now, not about work that
+     goes on or sorts itself out. Whatever does wait for them must be there.
+   - Is everything on the screen true now, and does it agree with itself? Look for messages that stay
+     too long, old states and buttons that no longer fit.
    - Is it clear what to do next?
-   - Does it respond quickly? Each tool takes a second or two by itself, which doesn't count.
+   - Does each key or tap visibly do something, and quickly? Each tool takes a second or two by itself, which doesn't count.
    - Do keys do what you would guess, and the same as in the rest of the program?
    - Do errors say what to do?
+   - Does it ask before work could be lost, and otherwise not?
+   - Are the words plain, and does the part that matters stay visible when text is cut off?
    - Are text and layout polished, without clutter?
 
 If something could not be tried, say so. That includes the main action of the change and the end of
