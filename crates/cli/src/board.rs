@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, Utc};
+use clabby::Step;
 use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
@@ -169,7 +170,7 @@ where
     let asking: RefCell<Option<Asking>> = RefCell::default();
     // Ends with what to tell the operator, if anything.
     let mut focusing: Option<Task<Result<Option<String>>>> = None;
-    let mut polling: Option<Task<(Result<Activities>, Result<Refining>)>> = None;
+    let mut polling: Option<Task<(Result<Steps>, Result<Activities>, Result<Refining>)>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut reviewing: Option<Task<Result<Reviews>>> = None;
@@ -306,7 +307,7 @@ where
                     Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
                     _ => continue, // a resize just redraws
                 };
-                match action {
+                match board.for_idea(action) {
                     Action::Quit => return Ok(()),
                     Action::Refresh => {
                         board.refresh(starting.is_some());
@@ -336,6 +337,13 @@ where
                                 Ok(None)
                             };
                             workspace::logged(db, "focus", Some(&key), go).await
+                        }));
+                    }
+                    Action::Show(pane) => {
+                        focusing = Some(Box::pin(async move {
+                            let show = async { rex::show(&pane, &rex::device().await?).await };
+                            workspace::logged(db, "going to an idea", None, show).await?;
+                            Ok(None)
                         }));
                     }
                     // Dropping one that is about to open a pane could open a second one.
@@ -414,15 +422,23 @@ where
                 let here = saved.pane.clone();
                 polling = Some(Box::pin(async move {
                     let refining = workspace::refining(config, here);
-                    tokio::join!(workspace::activities(config, db), refining)
+                    // The report first, so that work that went on since shows as a working agent.
+                    let agents = async {
+                        let steps = workspace::steps(db).await;
+                        (steps, workspace::activities(config, db).await)
+                    };
+                    let ((steps, agents), refining) = tokio::join!(agents, refining);
+                    (steps, agents, refining)
                 }));
             }
             () = sleep_until(wake) => {}
-            (agents, refining) = finished(&mut polling) => {
+            (steps, agents, refining) = finished(&mut polling) => {
                 polling = None;
+                log::outcome("checking reports", None, None, &steps);
                 log::outcome("checking agents", None, None, &agents);
                 log::outcome("checking refining sessions", None, None, &refining);
                 board.set_agents(agents);
+                board.set_steps(steps.unwrap_or_default());
                 if board.unblock_finished() {
                     // If it still finds the pane in use, the next poll asks again.
                     syncs.soon();
@@ -433,7 +449,7 @@ where
                 if let Ok(refining) = &refining {
                     asking.borrow_mut().take_if(|a| !a.still(&refining.ideas));
                 }
-                update(&mut board.refining, refining.map(|r| r.open));
+                board.set_refining(refining);
             }
             found = finished(&mut reviewing) => {
                 reviewing = None;
@@ -499,6 +515,9 @@ fn is_input(event: &Event) -> bool {
 
 /// Live states by issue key.
 type Activities = HashMap<String, Activity>;
+
+/// What agents reported, by issue key.
+type Steps = HashMap<String, Step>;
 
 type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -656,6 +675,8 @@ enum Action {
     Focus(String),
     /// Open or return to the conversation that refines an issue, or open one for a new idea.
     Refine(Option<String>),
+    /// Go to this pane.
+    Show(Pane),
     /// Open a web page.
     Open(String),
     Quit,
@@ -667,8 +688,19 @@ struct Board {
     rows: Vec<OverviewRow>,
     /// Live state of each open run by issue key; never saved.
     agents: HashMap<String, Activity>,
+    /// What the agents of open runs reported.
+    steps: Steps,
+    /// The agents that reported to be cleaning up and ended their turn, and whether that still
+    /// waits for the sync that removes their workspace.
+    finishing: BTreeMap<String, bool>,
     /// Live state of each open refining session by issue key; never saved.
     refining: HashMap<String, Activity>,
+    refining_steps: Steps,
+    /// What agents had reported when they last stopped.
+    rested: Steps,
+    refining_rested: Steps,
+    /// The panes of new ideas by the key of the card that stands in for an issue.
+    idea_panes: BTreeMap<String, Pane>,
     /// The statuses an issue can be refined from.
     refinable: Vec<String>,
     /// Whether a new idea can be refined.
@@ -713,7 +745,13 @@ impl Board {
             states,
             rows: Vec::new(),
             agents: HashMap::new(),
+            steps: HashMap::new(),
+            finishing: BTreeMap::new(),
             refining: HashMap::new(),
+            refining_steps: HashMap::new(),
+            rested: HashMap::new(),
+            refining_rested: HashMap::new(),
+            idea_panes: BTreeMap::new(),
             refinable: Vec::new(),
             ideas: false,
             reviews: HashMap::new(),
@@ -783,6 +821,15 @@ impl Board {
 
     fn set_rows(&mut self, rows: Vec<OverviewRow>) {
         self.rows = rows;
+        // Where an issue would start.
+        let status = self.refinable.first().cloned().unwrap_or_default();
+        let ideas = self.idea_panes.keys().map(|key| OverviewRow {
+            issue: Issue::new(key, "Started from an idea", &status),
+            sessions: vec![],
+            worktree_path: None,
+            git: None,
+        });
+        self.rows.extend(ideas);
         if self.selected_row().is_none() {
             self.details = None;
             let first = self.columns().iter().find_map(|(_, r)| r.first().copied());
@@ -810,6 +857,58 @@ impl Board {
         update(&mut self.agents, agents);
     }
 
+    /// Take over what the agents reported, after what they are doing.
+    fn set_steps(&mut self, steps: Steps) {
+        self.steps = steps;
+        forget_old(&mut self.steps, &mut self.rested, &self.agents);
+    }
+
+    /// Take over what the refining sessions are doing. A new idea gets a card like an issue, which
+    /// keeps its name while its pane is open.
+    fn set_refining(&mut self, refining: Result<Refining>) {
+        let Ok(mut refining) = refining else {
+            let unread = refining.map(|r| r.open);
+            return update(&mut self.refining, unread);
+        };
+        let before = std::mem::take(&mut self.idea_panes);
+        self.rows.retain(|r| !before.contains_key(&r.issue.key));
+        let open = |pane: &Pane| refining.ideas.iter().any(|(p, ..)| p == pane);
+        self.idea_panes = before.into_iter().filter(|(_, pane)| open(pane)).collect();
+        for (pane, activity, step) in std::mem::take(&mut refining.ideas) {
+            let known = self.idea_panes.iter().find(|(_, p)| **p == pane);
+            let key = known.map(|(key, _)| key.clone()).unwrap_or_else(|| {
+                let mut names = (1..).map(|n| match n {
+                    1 => "New idea".to_owned(),
+                    n => format!("New idea {n}"),
+                });
+                let free = names.find(|name| !self.idea_panes.contains_key(name));
+                free.expect("there is always a next number")
+            });
+            refining.open.insert(key.clone(), activity);
+            refining.steps.extend(step.map(|step| (key.clone(), step)));
+            self.idea_panes.insert(key, pane);
+        }
+        self.refining = refining.open;
+        self.refining_steps = refining.steps;
+        let rested = &mut self.refining_rested;
+        forget_old(&mut self.refining_steps, rested, &self.refining);
+        let rows = std::mem::take(&mut self.rows);
+        self.set_rows(rows);
+    }
+
+    /// What an action means for a new idea, which has a pane but no issue yet.
+    fn for_idea(&mut self, action: Action) -> Action {
+        let pane = |key: &String| self.idea_panes.get(key).cloned();
+        match &action {
+            Action::Refine(Some(key)) => pane(key).map_or(action, Action::Show),
+            Action::Start(key) if pane(key).is_some() => {
+                self.notice = Some("this idea is not an issue yet; press g to go to it".to_owned());
+                Action::None
+            }
+            _ => action,
+        }
+    }
+
     /// Find cleanups that only waited for an agent that has since finished or gone. Returns whether
     /// there are any, so a sync can finish them. They stay marked in case it fails.
     fn unblock_finished(&mut self) -> bool {
@@ -822,7 +921,23 @@ impl Board {
                 found = true;
             }
         }
+        let cleaned = |key: &String| {
+            self.agents.get(key) == Some(&Activity::TurnFinished)
+                && self.steps.get(key) == Some(&Step::CleaningUp)
+        };
+        self.finishing.retain(|key, _| cleaned(key));
+        for key in self.agents.keys().filter(|key| cleaned(key)) {
+            if !self.finishing.contains_key(key) {
+                self.finishing.insert(key.clone(), true);
+                found = true;
+            }
+        }
         found
+    }
+
+    /// Whether the agent is done and only Clabby's own cleanup is left.
+    fn is_finishing(&self, key: &str) -> bool {
+        self.finishing.get(key) == Some(&true)
     }
 
     fn set_reviews(&mut self, reviews: Result<HashMap<String, Review>>) {
@@ -837,14 +952,22 @@ impl Board {
     }
 
     fn needs_attention(&self, row: &OverviewRow) -> bool {
-        let agent = self.agents.get(&row.issue.key);
-        let refining = self.refining.get(&row.issue.key);
-        let review = self.reviews.get(&row.issue.key);
+        let key = &row.issue.key;
+        let step = |steps: &Steps| steps.get(key).copied();
+        let agent = self.agents.get(key).filter(|_| !self.is_finishing(key));
+        let refining = self.refining.get(key);
         needs_attention(row)
-            || agent.is_some_and(|a| a.needs_operator())
-            || refining.is_some_and(|a| a.needs_operator())
-            || review.is_some_and(|r| r.attention)
-            || self.cleanup_blocked(&row.issue.key).is_some()
+            || agent.is_some_and(|a| a.needs_operator(step(&self.steps)))
+            || refining.is_some_and(|a| a.needs_operator(step(&self.refining_steps)))
+            || self.review_needs_operator(key)
+            || self.cleanup_blocked(key).is_some()
+    }
+
+    /// Whether the operator has to act on the review. Not while the agent works on it.
+    fn review_needs_operator(&self, key: &str) -> bool {
+        let working = self.agents.get(key) == Some(&Activity::Working);
+        let review = self.reviews.get(key);
+        review.is_some_and(|r| r.attention && !(r.fixable && working))
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
@@ -895,6 +1018,7 @@ impl Board {
     fn finish_sync(&mut self, result: Result<Synced>) {
         self.syncing = false;
         self.fresh = result.is_ok();
+        self.finishing.values_mut().for_each(|waits| *waits = false);
         match result {
             Ok(synced) => {
                 self.error = synced.released.error;
@@ -1110,6 +1234,11 @@ impl Board {
         state
     }
 
+    /// How many issues there are, without the cards of new ideas.
+    fn issues(&self) -> usize {
+        self.rows.len() - self.idea_panes.len()
+    }
+
     fn header(&self) -> Vec<Line<'_>> {
         let mut state = self.sync_state();
         if let Some(agent) = &self.starter {
@@ -1125,7 +1254,7 @@ impl Board {
         let second = match (&self.error, &self.notice) {
             (Some(e), _) => message(e, Color::Red),
             (None, Some(n)) => message(n, Color::Yellow),
-            (None, None) => Line::from(format!("{} issue(s), {attention}", self.rows.len())),
+            (None, None) => Line::from(format!("{} issue(s), {attention}", self.issues())),
         };
         vec![
             Line::from(format!("{state} | {}", self.project)).bold(),
@@ -1193,8 +1322,23 @@ impl Board {
             && !self.agents.contains_key(&row.issue.key)
     }
 
+    /// What the agent of an issue reported, if that is still true.
+    fn step(&self, key: &str) -> Option<Step> {
+        if self.is_finishing(key) {
+            return Some(Step::CleaningUp);
+        }
+        let (activity, steps) = match self.agents.get(key) {
+            Some(activity) => (activity, &self.steps),
+            None => (self.refining.get(key)?, &self.refining_steps),
+        };
+        activity.current(steps.get(key).copied())
+    }
+
     fn agent_state(&self, row: &OverviewRow) -> String {
         let name = agent_name(row);
+        if let Some(step) = self.step(&row.issue.key) {
+            return step.as_str().to_owned();
+        }
         match self.agents.get(&row.issue.key) {
             Some(activity) => format!("{name} {}", activity.as_str()),
             None if self.refining.contains_key(&row.issue.key) => {
@@ -1210,7 +1354,8 @@ impl Board {
     fn cleanup_blocked(&self, key: &str) -> Option<String> {
         let reason = self.blocked.get(key)?;
         let agent = [workspace::PANE_OPEN, NEEDS_SYNC].contains(&reason.as_str());
-        if agent && self.agents.get(key) == Some(&Activity::Working) {
+        let working = self.agents.get(key) == Some(&Activity::Working);
+        if agent && (working || self.is_finishing(key)) {
             return None;
         }
         Some(format!("cleanup blocked: {reason}"))
@@ -1221,7 +1366,8 @@ impl Board {
         if row.issue.diverged {
             warnings.push("diverged");
         }
-        if missing_from_sync(row, self.synced_from) {
+        let idea = self.idea_panes.contains_key(&row.issue.key);
+        if !idea && missing_from_sync(row, self.synced_from) {
             warnings.push("not in last sync");
         }
         warnings
@@ -1250,7 +1396,11 @@ impl Board {
         for warning in self.warnings(row) {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
         }
-        lines.push(Line::from(format!("Agent:    {}", self.agent_state(row))));
+        let mut agent = self.agent_state(row);
+        if self.step(&issue.key).is_some() {
+            agent = format!("{}: {agent}", agent_name(row));
+        }
+        lines.push(Line::from(format!("Agent:    {agent}")));
         if let Some(review) = self.reviews.get(&issue.key) {
             let dot = dot(review).map(|color| format!("{DOT} ").fg(color));
             let text = Span::from(review.text.clone());
@@ -1281,6 +1431,23 @@ fn update(states: &mut Activities, new: Result<Activities>) {
     match new {
         Ok(new) => *states = new,
         Err(_) => states.values_mut().for_each(|a| *a = Activity::Unchecked),
+    }
+}
+
+/// Drop the reports of agents that work again after they stopped, until they report anew. Not
+/// every harness withdraws them by itself.
+fn forget_old(steps: &mut Steps, rested: &mut Steps, agents: &Activities) {
+    rested.retain(|key, step| steps.get(key) == Some(step));
+    for (key, activity) in agents {
+        match activity {
+            Activity::TurnFinished | Activity::Idle => {
+                rested.extend(steps.get(key).map(|step| (key.clone(), *step)));
+            }
+            Activity::Working if rested.contains_key(key) => {
+                steps.remove(key);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1579,9 +1746,10 @@ mod tests {
         b.set_agents(Ok(agents.map(|(k, a)| (k.to_owned(), a)).into()));
         let s = screen(&b, 130, 20);
         for text in [
-            "3 need attention",
+            "4 need attention",
             "! A-1",
             "! A-2",
+            "! A-3",
             "! A-4",
             "agent turn finished",
             "agent needs permission",
@@ -1590,8 +1758,7 @@ mod tests {
         ] {
             assert!(s.contains(text), "missing {text}:\n{s}");
         }
-        assert!(!s.contains("! A-3"), "{s}");
-        for expected in ["A-2", "A-4", "A-1"] {
+        for expected in ["A-2", "A-3", "A-4", "A-1"] {
             press(&mut b, KeyCode::Char('a'));
             assert_eq!(b.selected.as_deref(), Some(expected));
         }
@@ -1608,6 +1775,7 @@ mod tests {
         Review {
             text,
             attention,
+            fixable: false,
             color: None,
         }
     }
@@ -1714,6 +1882,220 @@ mod tests {
             );
             assert!(!s.contains("cleanup blocked"), "{s}");
         }
+    }
+
+    /// On a phone and on a wide screen: the count, the texts that show, and those that don't.
+    fn shows(b: &mut Board, count: &str, texts: &[&str], absent: &[&str]) {
+        for (width, height) in [(57, 30), (160, 45)] {
+            b.set_narrow(width == 57);
+            let s = screen(b, width, height);
+            assert!(s.contains(count), "missing {count}:\n{s}");
+            for text in texts {
+                assert!(s.contains(text), "missing {text}:\n{s}");
+            }
+            for text in absent {
+                assert!(!s.contains(text), "unexpected {text}:\n{s}");
+            }
+            if width == 57 {
+                let group = if count.starts_with('0') {
+                    "In progress"
+                } else {
+                    "Needs you"
+                };
+                assert!(s.contains(group), "missing {group}:\n{s}");
+            }
+        }
+    }
+
+    /// `A-2` is started, and its agent does and reports this.
+    fn started(activity: Activity, step: Option<Step>) -> Board {
+        let mut b = board();
+        b.first = vec!["Doing".into(), "To do".into()];
+        now(&mut b, activity, step);
+        b
+    }
+
+    fn now(b: &mut Board, activity: Activity, step: Option<Step>) {
+        let key = || "A-2".to_owned();
+        b.set_agents(Ok([(key(), activity)].into()));
+        b.set_steps(step.map(|step| (key(), step)).into_iter().collect());
+    }
+
+    #[test]
+    fn a_report_shows_while_it_is_true_and_only_the_operators_turn_needs_attention() {
+        use Activity::*;
+        let progress = [Step::Building, Step::FixingChecks, Step::Verifying];
+        let waits = [Step::WaitingChecks, Step::WaitingReview];
+        let needs = [Step::NeedsAnswer, Step::NeedsApproval, Step::NeedsHelp];
+        let check = |activity, step: Step, count, shown| {
+            let mut b = started(activity, Some(step));
+            let text = [step.as_str()];
+            let (texts, absent): (&[&str], &[&str]) =
+                if shown { (&text, &[]) } else { (&[], &text) };
+            shows(&mut b, count, texts, absent);
+        };
+        for step in progress {
+            check(Working, step, "0 need", true);
+            // Nothing explains why the work stopped.
+            for stopped in [TurnFinished, Idle, Disconnected] {
+                check(stopped, step, "1 need", false);
+            }
+        }
+        for activity in [Working, TurnFinished, Idle, Unknown] {
+            for step in waits {
+                check(activity, step, "0 need", true);
+            }
+            for step in needs {
+                check(activity, step, "1 need", true);
+            }
+        }
+        for step in progress.into_iter().chain(waits) {
+            check(NeedsPermission, step, "1 need", false);
+            check(NeedsAttention, step, "1 need", false);
+            check(Unchecked, step, "0 need", false);
+        }
+        shows(
+            &mut started(TurnFinished, None),
+            "1 need",
+            &["turn finished"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn an_agent_that_works_again_drops_its_old_report() {
+        for old in [Step::NeedsAnswer, Step::WaitingChecks] {
+            let mut b = started(Activity::TurnFinished, Some(old));
+            for _ in 0..2 {
+                now(&mut b, Activity::Working, Some(old));
+                shows(&mut b, "0 need", &["working"], &[old.as_str()]);
+            }
+            let new = Step::FixingChecks;
+            now(&mut b, Activity::Working, Some(new));
+            shows(&mut b, "0 need", &[new.as_str()], &[]);
+        }
+        // It waits for an approval by itself and never stopped, so the report holds.
+        let step = Some(Step::NeedsApproval);
+        let mut b = started(Activity::Working, step);
+        now(&mut b, Activity::Working, step);
+        shows(&mut b, "1 need", &["Needs your approval"], &[]);
+    }
+
+    #[test]
+    fn a_failure_the_agent_works_on_needs_nobody_until_the_work_stops() {
+        let failed = |fixable| Review {
+            fixable,
+            ..review("#7 failed: Lint", true)
+        };
+        let step = Some(Step::FixingChecks);
+        let mut b = started(Activity::Working, step);
+        b.set_reviews(Ok([("A-2".to_owned(), failed(true))].into()));
+        shows(
+            &mut b,
+            "0 need",
+            &["Fixing failed checks", "#7 failed: Lint"],
+            &[],
+        );
+        for (activity, step) in [
+            (Activity::TurnFinished, step),
+            (Activity::TurnFinished, Some(Step::WaitingReview)),
+            (Activity::Unknown, None),
+        ] {
+            now(&mut b, activity, step);
+            shows(&mut b, "1 need", &["#7 failed: Lint"], &[]);
+        }
+        // Only the operator can solve this one.
+        now(&mut b, Activity::Working, step);
+        b.set_reviews(Ok([("A-2".to_owned(), failed(false))].into()));
+        shows(&mut b, "1 need", &["#7 failed: Lint"], &[]);
+    }
+
+    #[test]
+    fn a_finished_cleanup_needs_nobody_unless_the_sync_leaves_something() {
+        let done = || started(Activity::TurnFinished, Some(Step::CleaningUp));
+        for reason in [None, Some(workspace::PANE_OPEN)] {
+            let mut b = done();
+            b.blocked = reason
+                .map(|r| ("A-2".to_owned(), r.to_owned()))
+                .into_iter()
+                .collect();
+            assert!(b.unblock_finished(), "a sync removes the workspace");
+            assert!(!b.unblock_finished(), "but only one");
+            shows(&mut b, "0 need", &["Cleaning up"], &["cleanup blocked"]);
+        }
+        for (blocked, why) in [
+            (vec![], "turn finished"),
+            (vec![("A-2", "3 file(s)")], "3 file(s)"),
+        ] {
+            let mut b = done();
+            b.unblock_finished();
+            let left = synced(&b, &blocked);
+            b.finish_sync(Ok(left));
+            assert!(!b.unblock_finished());
+            shows(&mut b, "1 need", &[why], &["Cleaning up"]);
+        }
+        // Unsafe leftovers don't wait for the agent.
+        let mut b = started(Activity::Working, Some(Step::CleaningUp));
+        let left = synced(&b, &[("A-2", "3 file(s)")]);
+        b.finish_sync(Ok(left));
+        shows(&mut b, "1 need", &["Cleaning up", "3 file(s)"], &[]);
+    }
+
+    #[test]
+    fn each_new_idea_has_a_card_that_leads_to_its_pane() {
+        let pane = |n: u8| Pane {
+            session: "session:1".into(),
+            block: Some(format!("block:{n}")),
+        };
+        let ideas = |ideas: Vec<(Pane, Activity, Option<Step>)>| {
+            Ok(Refining {
+                ideas,
+                ..Refining::default()
+            })
+        };
+        let mut b = board();
+        b.first = vec!["Doing".into(), "Ready".into()];
+        b.refinable = vec!["To do".into()];
+        let first = (pane(1), Activity::Idle, None);
+        let building = (pane(2), Activity::Working, Some(Step::Building));
+        b.set_refining(ideas(vec![first.clone(), building.clone()]));
+        // The first one still waits for its idea.
+        shows(
+            &mut b,
+            "0 need",
+            &["New idea", "New idea 2", "Building"],
+            &[],
+        );
+        b.set_narrow(false);
+        let s = screen(&b, 160, 45);
+        assert!(s.contains("4 issue(s)") && !s.contains("not in last sync"));
+
+        // Each keeps its name when the other closes, and through a sync.
+        b.selected = Some("New idea 2".into());
+        let asks = (pane(2), Activity::Working, Some(Step::NeedsAnswer));
+        b.set_refining(ideas(vec![asks]));
+        let again = synced(&board(), &[]);
+        b.finish_sync(Ok(again));
+        shows(&mut b, "1 need", &["New idea 2", "Needs your answer"], &[]);
+        for key in ['f', 'g'] {
+            let action = press(&mut b, KeyCode::Char(key));
+            assert_eq!(b.for_idea(action), Action::Show(pane(2)));
+        }
+        let start = press(&mut b, KeyCode::Char('s'));
+        assert_eq!(b.for_idea(start), Action::None);
+        assert!(b.notice.as_ref().unwrap().contains("not an issue yet"));
+
+        b.set_refining(Err(anyhow::anyhow!("no answer")));
+        shows(
+            &mut b,
+            "0 need",
+            &["New idea 2", "unknown"],
+            &["your answer"],
+        );
+        b.set_refining(ideas(vec![first]));
+        b.set_refining(ideas(vec![]));
+        assert_eq!(b.rows.len(), 4);
+        assert_eq!(b.selected.as_deref(), Some("A-1"));
     }
 
     #[test]
@@ -2262,9 +2644,11 @@ launch = { one = ["one"] }
             let older = json!([{"state": "working", "updated_at": old}]);
             let unknown = json!([{"state": "new", "updated_at": new}]);
             report("", &[("PROJ-12", older), ("PROJ-31", unknown)]);
-            let changed = ["0 need attention", "agent working", "agent unknown"];
+            let changed = ["1 need attention", "agent working", "agent unknown"];
             screen.shows(20, &changed).await;
-            screen.shows(20, &["agent disconnected"]).await; // PROJ-44 lost its pane
+            // PROJ-44 lost its pane.
+            let lost = ["! PROJ-44", "agent disconnected"];
+            screen.shows(20, &lost).await;
 
             report("all", &waiting);
             screen.shows(20, &["0 need attention"]).await;
@@ -2737,6 +3121,41 @@ idea = { one = ["one"] }
     }
 
     #[tokio::test]
+    async fn reports_reach_the_board_from_every_kind_of_pane() {
+        let (b, input) = Jumps::new().await;
+        let pane = |mut pane: Value, label: &str, state: &str| {
+            pane["label"] = json!(label);
+            pane["records"] = json!([{"state": state}]);
+            pane
+        };
+        let sent = [select("client:phone", "window:4")];
+        let script = async {
+            b.opened().await;
+            b.rex(json!({"blocks": [
+                pane(agent(), "PROJ-31 #1 (Fixing failed checks)", "working"),
+                pane(refining(), "Refine PROJ-12 (Writing the issue)", "working"),
+                pane(idea(""), "Refine a new idea (Needs your answer)", "done"),
+            ]}));
+            let all = [
+                "1 need attention",
+                "Fixing failed checks",
+                "Writing the issue",
+                "! New idea",
+                "Needs your answer",
+            ];
+            b.screen.shows(20, &all).await;
+            b.send('a');
+            b.screen.shows(5, &["> ! New idea"]).await;
+            b.send('g');
+            b.jumped(&sent).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("-C"), sent);
+        assert!(b.calls("block rename").is_empty() && b.calls("block close").is_empty());
+    }
+
+    #[tokio::test]
     async fn only_a_pane_that_reported_completion_and_ended_its_turn_is_closed() {
         let (b, input) = Jumps::new().await;
         let complete = "Refine a new idea (complete, closes by itself)";
@@ -2902,8 +3321,10 @@ launch = { one = ["one"] }
         assert_eq!(activity().await, only(Activity::Disconnected));
         // It opened after all, but was not recorded.
         let label = run.label();
-        rex(json!({"blocks": [{"block_id": "block:1", "label": label}]}));
-        assert_eq!(activity().await, only(Activity::Unchecked));
+        for label in [Step::Building.label(&label), label] {
+            rex(json!({"blocks": [{"block_id": "block:1", "label": label}]}));
+            assert_eq!(activity().await, only(Activity::Unchecked));
+        }
         rex(json!({"blocks": []}));
 
         // The agent's state comes with the failure.
@@ -2924,7 +3345,8 @@ launch = { one = ["one"] }
                 .unwrap();
         };
         let script = async {
-            screen.shows(20, &["> PROJ-12", "agent disconnected"]).await;
+            let failed = ["> ! PROJ-12", "agent disconnected"];
+            screen.shows(20, &failed).await;
             screen.gone("syncing").await;
             send('s');
             screen

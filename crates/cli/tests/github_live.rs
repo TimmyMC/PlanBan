@@ -193,7 +193,8 @@ fn the_work_profile_only_adds_managed_starts() {
     let start = work.start.unwrap();
     assert!(start.launch.contains_key(&start.agent));
     for (agent, argv) in &start.launch {
-        let resumes = argv[1].contains("An earlier agent may have been interrupted here");
+        let prompt = argv.last().unwrap();
+        let resumes = prompt.contains("An earlier agent may have been interrupted here");
         assert!(resumes, "{agent}");
     }
     // Every agent that the board can switch to can refine too.
@@ -204,8 +205,9 @@ fn the_work_profile_only_adds_managed_starts() {
     }
     let guide = "../../.claude/skills/refine-issue/SKILL.md";
     assert!(std::path::Path::new(guide).is_file());
+    // Or `clabby report` and `clabby done` would not know its pane.
+    assert_eq!(start.launch["codex"][1], "--no-daemon");
     for argv in [&refine.launch["codex"], &refine.idea["codex"]] {
-        // Or `clabby done` would not know its pane.
         assert_eq!(argv[1], "--no-daemon");
         assert!(
             argv[2].contains(guide.trim_start_matches("../")),
@@ -325,7 +327,11 @@ fn review_reports_the_first_state_that_applies() {
             _ => "3fb950",
         };
         let text = format!("#231 {text}");
-        let expected = json!({"text": text, "attention": attention, "color": color});
+        let mut expected = json!({"text": text, "attention": attention, "color": color});
+        // The agent can solve these by itself, unlike a closed pull request.
+        if attention && !text.contains("closed") {
+            expected["fixable"] = json!(true);
+        }
         assert_eq!(printed, expected);
     }
 }
@@ -501,8 +507,12 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
     ] {
         let fields = json!({"headRefOid": "head", "checks": checks, "reviews": {"nodes": reviews}});
         let printed = review(json!([pull(1, fields.clone())]), 0);
-        let expected =
+        let mut expected =
             json!({"text": format!("#1 {text}"), "attention": attention, "color": "3fb950"});
+        // An agent can't clear the gate itself.
+        if text.contains("Lint") {
+            expected["fixable"] = json!(true);
+        }
         assert_eq!(printed, expected, "{fields}");
     }
 }

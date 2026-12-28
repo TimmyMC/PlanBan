@@ -11,6 +11,10 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+mod step;
+
+pub use step::Step;
+
 #[derive(Parser)]
 #[command(
     name = "clabby",
@@ -52,6 +56,9 @@ pub enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// For agents: report the current step, or why you wait, so that the board shows it. Each
+    /// report replaces the last one, and a new prompt clears it.
+    Report { step: Step },
     /// For agents: report that all work in this idea or refining pane is complete. An open
     /// board then closes the pane once the turn ends.
     Done {

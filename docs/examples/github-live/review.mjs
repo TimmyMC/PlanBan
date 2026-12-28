@@ -89,6 +89,7 @@ function ownerApproval(pull) {
   return last?.state === "APPROVED" ? last.submittedAt : undefined;
 }
 
+// Each state has its text, whether it needs attention, and whether the agent can fix it by itself.
 function progress(pull, branch) {
   if (pull.state === "MERGED") {
     const local = localCommit(branch);
@@ -98,8 +99,8 @@ function progress(pull, branch) {
     return delivered ? ["merged", false] : ["merged, but local commits differ", true];
   }
   if (pull.state === "CLOSED") return ["closed without merging", true];
-  if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true];
-  if (pull.mergeable === "CONFLICTING") return ["has conflicts", true];
+  if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true, true];
+  if (pull.mergeable === "CONFLICTING") return ["has conflicts", true, true];
   const checks = latestChecks(pull);
   const failed = checks.filter((check) => check.failed);
   const running = checks.some((check) => check.running);
@@ -114,7 +115,9 @@ function progress(pull, branch) {
   }
   // While the gate reruns, the summary still has its old result.
   const rerunning = !real.length && checks.some((check) => check.name === GATE && check.running);
-  if (failed.length && !rerunning) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true];
+  // Only the owner can clear the gate.
+  const fixable = real.length !== 1 || real[0].name !== GATE || undefined;
+  if (failed.length && !rerunning) return [`failed: ${failed.map((check) => check.name).join(", ")}`, true, fixable];
   if (running) return ["checks running", false];
   // GitHub's own decision: a review job can pass without giving a verdict.
   if (pull.reviewDecision !== "APPROVED") return ["waiting for review", false];
@@ -131,8 +134,9 @@ function review({ alias, branch }, { repository, errors }) {
   const own = repository[alias].nodes.filter((pull) => !pull.isCrossRepository);
   const newest = own.sort((a, b) => b.number - a.number)[0];
   if (!newest) return undefined;
-  const [text, attention] = progress(newest, branch);
-  return { text: `#${newest.number} ${text}`, attention, color: COLORS[newest.state] };
+  const [text, attention, fixable] = progress(newest, branch);
+  // JSON leaves out an undefined `fixable`.
+  return { text: `#${newest.number} ${text}`, attention, fixable, color: COLORS[newest.state] };
 }
 
 try {
