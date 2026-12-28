@@ -261,22 +261,25 @@ mod tests {
     #[tokio::test]
     async fn a_slow_command_is_stopped_with_everything_it_started() {
         let tmp = tempfile::tempdir().unwrap();
-        let script = "const { writeFileSync } = require('fs');
-            writeFileSync('started', '');
-            setTimeout(() => writeFileSync('late', ''), 5000);";
+        // It shows that it is running until it ends by itself, long after the limit.
+        let script = "const { appendFileSync } = require('fs');
+            setInterval(() => appendFileSync('beats', '.'), 100);
+            setTimeout(() => process.exit(), 20000);";
         std::fs::write(tmp.path().join("slow.js"), script).unwrap();
         let slow = |limit| {
             let limit = Duration::from_secs(limit);
             run_capture_within("node slow.js", Some(tmp.path()), limit)
         };
         // One reaches its limit and the other is abandoned.
-        let abandoned = tokio::time::timeout(Duration::from_secs(3), slow(60));
-        let (late, abandoned) = tokio::join!(slow(3), abandoned);
-        assert!(late.unwrap_err().to_string().contains("3 seconds"));
+        let abandoned = tokio::time::timeout(Duration::from_secs(5), slow(60));
+        let (late, abandoned) = tokio::join!(slow(5), abandoned);
+        assert!(late.unwrap_err().to_string().contains("5 seconds"));
         assert!(abandoned.is_err());
-        assert!(tmp.path().join("started").exists());
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert!(!tmp.path().join("late").exists(), "it kept running");
+        let beats = || std::fs::metadata(tmp.path().join("beats")).map_or(0, |file| file.len());
+        let before = beats();
+        assert!(before > 0, "it never started");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(beats(), before, "it kept running");
     }
 
     // Regression: a quoted argument containing a space (e.g. a status like
