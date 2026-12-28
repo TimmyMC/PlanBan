@@ -598,7 +598,8 @@ fn a_crash_is_logged_also_in_a_background_task() {
     let text = |name: &str| log[0][name].as_str().unwrap().to_owned();
     assert!(text("message").contains("failed printing to stdout"));
     assert!(text("location").contains(".rs:"));
-    assert!(text("backtrace").contains("cmd_sync"));
+    let backtrace = text("backtrace");
+    assert!(backtrace.contains("cmd_sync"), "{backtrace}");
 
     // The task that prints the agent's output crashes first, then the command itself.
     crash(&["session", "spawn", "PROJ-12", "--agent", "echo"]);
@@ -1300,7 +1301,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         let p = Project::new();
         let push = "{{ key }} \\\"{{ status }}\\\"";
         // The tracker changes, but the command reports failure.
-        p.edit_config(push, &format!("{push} && node -e process.exit(1)"));
+        p.edit_config(push, &format!("{push} && exit 1"));
         p.run(&["start", "PROJ-1"]).failure();
         assert_eq!(p.status(0), "In Progress");
         p.run(&["start", "PROJ-1"])
@@ -1310,7 +1311,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
 
         // Discarding it lets a person make the issue ready again.
         p.run(&["release", "PROJ-1"]).success();
-        p.edit_config(&format!("{push} && node -e process.exit(1)"), push);
+        p.edit_config(&format!("{push} && exit 1"), push);
         p.set_status(0, "Ready");
         p.run(&["start", "PROJ-1"]).success();
     }
