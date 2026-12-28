@@ -237,6 +237,8 @@ jobs:
     needs: changes
     runs-on: windows-latest
     if: needs.changes.outputs.rust == 'true'
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
     steps:
       - uses: actions/checkout@v7
 
@@ -257,15 +259,12 @@ jobs:
       # Gate: line coverage must stay at/above the floor (the real gate). The floor
       # is centralized in .github/coverage-thresholds.json (shared with the frontend
       # Vitest thresholds via ui/vite.config.ts) so there's one place to ratchet.
-      # Two-phase llvm-cov: collect once, then emit lcov AND a text summary without
-      # re-running tests (--lcov and --summary-only can't be combined in one call).
-      # lcov is kept for the best-effort Codecov upload below (issue #30).
+      # Two-phase llvm-cov: collect once, then report without re-running tests.
       - name: Coverage (fail under floor)
         shell: bash
         run: |
           FLOOR=$(jq .rust_lines .github/coverage-thresholds.json)
           cargo llvm-cov --workspace --no-report
-          cargo llvm-cov report --lcov --output-path lcov.info
           # Surface the level on the PR (Checks → Coverage → Summary). $GITHUB_STEP_SUMMARY
           # is Markdown, so fence the table; this write must not mask the gate's exit code.
           {
@@ -276,15 +275,31 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --summary-only --fail-under-lines "$FLOOR"
 
-      # Best-effort upload for the README badge; never fails the gate (so a
-      # missing CODECOV_TOKEN can't block merges).
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
-        with:
-          files: lcov.info
-          fail_ci_if_error: false
+      - name: Read the percentage for the README
+        id: lines
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/trunk'
+        continue-on-error: true
+        shell: bash
+        run: |
+          lines=$(cargo llvm-cov report --json --summary-only | jq -r '.data[0].totals.lines.percent')
+          echo "lines=$lines" | tr -d '\r' >> "$GITHUB_OUTPUT"
+
+  # A failure here only leaves the old number in the README.
+  publish-coverage:
+    name: Publish coverage
+    needs: coverage
+    if: needs.coverage.outputs.lines != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+      - run: python3 .github/badges.py coverage "$LINES_COVERED"
+        continue-on-error: true
+        timeout-minutes: 5
         env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+          LINES_COVERED: ${{ needs.coverage.outputs.lines }}
 
   board-linux:
     name: Board on Linux

@@ -4,8 +4,8 @@ name: Mutation testing
 # Mutation testing validates that the suite *catches* bugs, not just that lines execute —
 # it's the complement to the line-coverage floor. It's far too slow for per-PR CI, so it
 # runs on a weekly schedule, only if something was merged since the last successful run.
-# It is report-only: results are surfaced as a job summary plus
-# an uploaded `mutants.out` artifact. (Auto-filing a tracking issue is a planned follow-up.)
+# It is report-only: results are surfaced as a job summary, an uploaded `mutants.out` artifact
+# and the score in the README. (Auto-filing a tracking issue is a planned follow-up.)
 #
 # Runs on windows-latest to match the only platform the suite is validated on (the rest of
 # CI is windows-only, and runner.rs has a load-bearing cfg(windows) shell path) — so the
@@ -17,7 +17,7 @@ on:
     - cron: "0 22 * * 5"
   workflow_dispatch: {}
 
-# Report-only: needs nothing beyond reading the repo.
+# Only the job that publishes the score may write.
 permissions:
   contents: read
   actions: read # find the last successful run
@@ -55,7 +55,7 @@ jobs:
     name: cargo-mutants (core, part ${{ matrix.shard }} of 0-3)
     runs-on: windows-latest
     # Each part tests a quarter of the mutants and writes its own summary and artifact.
-    # The 4 must match the /4 below.
+    # The 4 must match the /4 below and the 4 of the score.
     strategy:
       fail-fast: false
       matrix:
@@ -132,3 +132,24 @@ jobs:
           name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: warn
+          overwrite: true # by a rerun
+
+  # Runs only if all parts succeeded. A failure here only leaves the old score in the README.
+  publish-score:
+    name: Publish the score
+    needs: mutants
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: mutants-out-*
+          path: parts
+      - run: python3 .github/badges.py mutation parts 4
+        continue-on-error: true
+        timeout-minutes: 5

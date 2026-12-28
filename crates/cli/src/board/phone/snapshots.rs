@@ -1,5 +1,6 @@
 //! The phone board as text for its layout, and as pictures for what text cannot show:
-//! the pictures imitate Rex on an iPhone in both themes. After an intended change, run
+//! the pictures imitate Rex on an iPhone in both themes. The README shows some of them, and
+//! the wide board. After an intended change, run
 //! `SNAPSHOTS=overwrite cargo test -p clabby snapshot` and look at `snapshots/`.
 
 use std::fs::{self, File};
@@ -16,7 +17,7 @@ use ratatui::Terminal;
 
 use snapbox::{assert_data_eq, Data};
 
-use super::super::tests::{row, screen, with_session};
+use super::super::tests::{review, row, screen, with_session};
 use super::chips::{contrast, load, Canvas, Rgb};
 use super::*;
 
@@ -27,6 +28,7 @@ static BOLD: LazyLock<Font> =
 
 const CLOSED: (u16, u16) = (57, 53);
 const KEYBOARD: (u16, u16) = (57, 30);
+const WIDE: (u16, u16) = (116, 16);
 const CELL: (u16, u16) = (20, 36);
 
 struct Theme {
@@ -104,9 +106,17 @@ fn shape(symbol: &str) -> Option<fn(f32, f32) -> bool> {
     fn corner(dx: f32, dy: f32) -> bool {
         dx >= 0.0 && dy >= 0.0 && line(dx.hypot(dy) - W / 2.0)
     }
+    /// Two lines that meet in the middle and go on where `dx` and `dy` are positive.
+    fn edge(dx: f32, dy: f32) -> bool {
+        (line(dx) && dy >= -1.0) || (line(dy) && dx >= -1.0)
+    }
     Some(match symbol {
         "─" => |_, y| line(y - H / 2.0),
         "│" => |x, _| line(x - W / 2.0),
+        "┌" => |x, y| edge(x - W / 2.0, y - H / 2.0),
+        "┐" => |x, y| edge(W / 2.0 - x, y - H / 2.0),
+        "└" => |x, y| edge(x - W / 2.0, H / 2.0 - y),
+        "┘" => |x, y| edge(W / 2.0 - x, H / 2.0 - y),
         "╭" => |x, y| {
             corner(W - x, H / 2.0 + W / 2.0 - y) || (line(x - W / 2.0) && y > H / 2.0 + W / 2.0)
         },
@@ -119,6 +129,7 @@ fn shape(symbol: &str) -> Option<fn(f32, f32) -> bool> {
         "╯" => {
             |x, y| corner(x, y - H / 2.0 + W / 2.0) || (line(x - W / 2.0) && y < H / 2.0 - W / 2.0)
         }
+        "●" => |x, y| (x - W / 2.0).hypot(y - H / 2.0) <= W * 0.4,
         "▄" => |_, y| y > H / 2.0,
         "▀" => |_, y| y < H / 2.0,
         "▌" => |x, _| x < W / 2.0,
@@ -212,7 +223,7 @@ fn check(name: &str, canvas: &Canvas) {
         let new: PathBuf = std::env::temp_dir().join(format!("clabby-{name}.png"));
         fs::write(&new, canvas.png().unwrap()).unwrap();
         panic!(
-            "the phone board looks different from {}\nnow: {}\nIf intended: SNAPSHOTS=overwrite cargo test -p clabby snapshot",
+            "the board looks different from {}\nnow: {}\nIf intended: SNAPSHOTS=overwrite cargo test -p clabby snapshot",
             path.display(),
             new.display()
         );
@@ -267,6 +278,66 @@ fn board() -> Board {
     board
 }
 
+/// The board on a computer, as the README shows it.
+fn wide_board() -> Board {
+    let states = ["refined", "ready", "in-progress", "in-review"];
+    let mut board = Board::new("Demo", states.map(String::from).to_vec());
+    let mut rows = vec![
+        row("GH-41", "refined"),
+        row("GH-43", "refined"),
+        row("GH-38", "ready"),
+        row("GH-40", "ready"),
+        with_session(row("GH-31", "in-progress"), SessionStatus::Running),
+        with_session(row("GH-35", "in-progress"), SessionStatus::Running),
+        with_session(row("GH-27", "in-review"), SessionStatus::Running),
+        with_session(row("GH-29", "in-review"), SessionStatus::Running),
+    ];
+    let titles = [
+        "Search the issues",
+        "Undo the last move",
+        "Remember the column",
+        "Shorten long labels",
+        "Retry a failed sync",
+        "Show the branch name",
+        "Resume after a crash",
+        "Warn about old data",
+    ];
+    // The board shows local time, so this looks the same in every time zone.
+    let synced = "2026-01-15T09:30:00".parse::<chrono::NaiveDateTime>();
+    let synced = synced.unwrap().and_local_timezone(chrono::Local).unwrap();
+    for (n, (row, title)) in rows.iter_mut().zip(titles).enumerate() {
+        row.issue.summary = title.into();
+        row.issue.last_synced = Some(synced.to_utc());
+        for session in &mut row.sessions {
+            session.agent = Some(if n % 2 == 0 { "claude" } else { "codex" }.into());
+        }
+    }
+    board.starter = Some("claude".into());
+    board.ideas = true;
+    board.fresh = true;
+    board.synced_from = Some(synced.to_utc());
+    let agents = [
+        ("GH-31", Activity::Working),
+        ("GH-35", Activity::NeedsPermission),
+        ("GH-27", Activity::TurnFinished),
+        ("GH-29", Activity::Working),
+    ];
+    board.set_agents(Ok(agents.map(|(key, a)| (key.to_owned(), a)).into()));
+    let reviews = [
+        ("GH-27", "#44 approved", "1a7f37"),
+        ("GH-29", "#45 checks running", "1a7f37"),
+    ];
+    let reviews = reviews.map(|(key, text, color)| {
+        let mut review = review(text, false);
+        review.color = Some(color.into());
+        (key.to_owned(), review)
+    });
+    board.set_reviews(Ok(reviews.into()));
+    board.set_rows(rows);
+    board.selected = Some("GH-35".into());
+    board
+}
+
 /// Not snapbox's `file!`: in a nested git worktree that finds the outer checkout.
 fn saved(name: &str) -> Data {
     let path = folder().join(format!("{name}.txt"));
@@ -290,6 +361,13 @@ fn snapshot_of_the_phone_board_in_both_themes_and_sizes() {
     check("dark", &paint(&board, CLOSED, &DARK));
     check("light-keyboard", &paint(&board, KEYBOARD, &LIGHT));
     check("dark-keyboard", &paint(&board, KEYBOARD, &DARK));
+}
+
+#[test]
+fn snapshot_of_the_wide_board_in_both_themes() {
+    let board = wide_board();
+    check("wide-light", &paint(&board, WIDE, &LIGHT));
+    check("wide-dark", &paint(&board, WIDE, &DARK));
 }
 
 #[test]
