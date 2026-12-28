@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # for the gate guard
 
       - name: Resolve PR and review requirements
         id: pick
@@ -90,15 +91,17 @@ jobs:
           fi
           head=$(jq -r '.headRefOid' <<< "$info")
           if [[ -n "$RUN_SHA" && "$head" != "$RUN_SHA" ]]; then exit 0; fi
+          # Trunk's guard decides outside the model whether only the owner may approve.
           human=false
-          # Mirror CODEOWNERS for advisory routing. GitHub enforces ownership.
-          files=$(jq -r '.files[].path' <<< "$info")
-          if grep -qE '^\.github/|^scripts/gate-guard\.sh$|^crates/cli/tests/use_case_coverage\.rs$|^crates/cli/tests/cli_docs\.rs$|^crates/core/tests/architecture\.rs$|^ui/src/use-case-coverage\.test\.ts$|^docs/use-cases\.md$|^docs/CONSTITUTION\.md$' <<< "$files"; then
-            human=true
-          fi
+          code=0
+          git fetch --quiet --no-tags origin "$head"
+          bash scripts/gate-guard.sh origin/trunk "$head" || code=$?
+          case $code in 0) ;; 1) human=true ;; *) exit 1 ;; esac
           decision=$(python3 .github/ci_policy.py prepare "$PR" "$head" "$human")
           if [ "$decision" != ready ]; then echo "$decision"; exit 0; fi
-          lightweight=$(jq '.author.login == "app/dependabot"' <<< "$info")
+          lightweight=false
+          if [ "$(jq -r .author.login <<< "$info")" = app/dependabot ] &&
+            gh pr diff "$PR" | python3 .github/ci_policy.py pins; then lightweight=true; fi
           trial=
           if python3 .github/ci_policy.py trial <<< "$info"; then
             # Once per commit, also when its review is repeated.
@@ -196,6 +199,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # for the gate guard
 
       - name: Get the trial's report
         env:
@@ -248,7 +252,7 @@ jobs:
           # custom app instead of the installed one. (Was: secrets.REVIEWER_TOKEN, a
           # PAT — unsupported now; the App is the supported reviewer auth.)
           # `opus` and `sonnet` are the newest models that the action knows, and @v1 is its newest
-          # release. The three checks inherit the model.
+          # release. The four checks inherit the model.
           claude_args: >-
             --model ${{ needs.pick.outputs.lightweight == 'true' && 'sonnet' || 'opus' }}
             --allowed-tools "Agent,Bash,Read,Grep,Glob"
@@ -267,7 +271,7 @@ jobs:
                because it leaves out text from people without write access. If the issue doesn't exist or
                its author lacks write access, the PR has no issue. On any other error, stop without
                submitting a review, so that this run fails visibly.
-            3. Run `git fetch --depth=1 origin ${{ needs.pick.outputs.head }}`.
+            3. Run `git fetch --no-tags origin ${{ needs.pick.outputs.head }}`.
             4. List your earlier reviews of this PR: `gh api --paginate repos/${{ github.repository }}/pulls/${{ needs.pick.outputs.pr }}/reviews
                --jq '.[] | select(.user.login == "claude[bot]") | {commit_id, state, body}'`.
                If there are any, also fetch the commit of the last one.
@@ -277,8 +281,8 @@ jobs:
 
             ## Check
 
-            Start three general-purpose agents at once with the Agent tool, one for each check, with
-            `run_in_background: false`, and wait for all three. Don't choose a model, so that they use yours. Give each one the issue number or
+            Start four general-purpose agents at once with the Agent tool, one for each check, with
+            `run_in_background: false`, and wait for all four. Don't choose a model, so that they use yours. Give each one the issue number or
             the quoted request, the commit and findings of your last review if there is one, and, word for
             word, the shared rules and its own check. Add no summary or opinion of the PR.
 
@@ -309,8 +313,7 @@ jobs:
                criteria, and describe that approach. A different but equal approach is fine.
             3. Compare the diff with the issue's Intent, its example, every criterion and what it excludes.
                Each criterion needs evidence in the diff or its tests, otherwise it blocks. CI already
-               passed on this commit, apart from the owner's approval, so that the code builds and its
-               tests pass needs no other evidence. A criterion that
+               passed on this commit, so that the code builds and its tests pass needs no other evidence. A criterion that
                can only be met later doesn't block if the PR says so and doesn't close the issue. An older
                issue without an Intent or example is fine. Whether the issue was approved is not yours
                to check.
@@ -337,6 +340,32 @@ jobs:
             - If there was an earlier review, raise nothing new about code it accepted. Judge only whether
               its findings are resolved, and what changed since: `git diff EARLIER_COMMIT ${{ needs.pick.outputs.head }}`.
 
+            ### Gates
+
+            Protections may only get stricter without the owner. They are tests and their assertions, CI
+            jobs and when they run, lint, coverage and mutation settings, hooks and guards, workflow
+            permissions, access to secrets, the rules for who may approve or merge, and this review.
+
+            1. Run `bash scripts/gate-guard.sh origin/trunk ${{ needs.pick.outputs.head }}`. It is trunk's copy and
+               only reads the diff. It finds only obvious cases, so an empty result proves nothing.
+            2. List every protection that the diff touches, also those it touches indirectly, such as a
+               script, filter or setting that a job uses. Compare each one before and after, one at a time.
+               Work out what each version lets through. Names, comments and the PR text are no evidence.
+            3. It is looser if anything that was stopped before can now pass: it runs less often, on fewer
+               inputs or for a shorter time, checks or reports less, tolerates more, or can be skipped. New
+               workflow permissions, wider access to secrets, running a PR's code where secrets or write
+               access are, and any change to who may approve or merge count as looser too. A test removed
+               together with the behavior that the issue asked to remove, or replaced by one that catches
+               the same, is not.
+            4. Never offset one against another. Ten stricter changes don't make up for one looser one, and
+               a loosening is no less one because it is small.
+            5. For each looser one, say what can pass now that could not before. It blocks unless the
+               issue, the quoted request or the PR gives a specific reason, nothing you can check
+               contradicts that reason, and no simple way keeps the protection. That it was failing,
+               slow or in the way is no reason without numbers.
+            6. Return the others as "for the owner", with what gets looser, why, and the risk. Do the same
+               when you can't tell whether something gets looser. Otherwise say that nothing gets looser.
+
             ## Submit
 
             Confirm each blocking finding against the code and the issue. Drop one only when they
@@ -349,8 +378,16 @@ jobs:
 
             Then submit exactly one GitHub review with
             `gh api repos/${{ github.repository }}/pulls/${{ needs.pick.outputs.pr }}/reviews -f commit_id=${{ needs.pick.outputs.head }} -f event=EVENT -f body=BODY`.
-            EVENT is REQUEST_CHANGES if any finding blocks. Otherwise it is ${{ needs.pick.outputs.human == 'true' && 'COMMENT, never APPROVE, because a human must approve' || 'APPROVE' }}.
-            In BODY, give the result of each check, and of the trial if there was one, in a sentence, then
+            EVENT is REQUEST_CHANGES if any finding blocks. Otherwise it is COMMENT if anything is for the
+            owner or you are unsure whether a protection gets looser. Otherwise it is ${{ needs.pick.outputs.human == 'true' && 'COMMENT too, never APPROVE, because the gate guard found something that only the owner may approve' || 'APPROVE' }}.
+
+            Only for COMMENT, start BODY with `@TimmyMC` and tell the owner in at most four short, plain
+            sentences what gets looser, why, and the risk. They read it on a phone and decide from it alone.
+            For example: "Runs 10 sessions instead of 20, because CI took 9 minutes. Risk: rare bugs show
+            up later." If nothing gets looser, say so and what else needs them: what changes in the reviewer
+            or its rules, or what the guard found. With REQUEST_CHANGES and APPROVE, never mention them.
+
+            Then, in BODY, give the result of each check, and of the trial if there was one, in a sentence, then
             the blocking findings with file, line and what to do about each. Keep it short. Never merge the PR or change its readiness.
 
       - name: Verify the installed App submitted a review for this commit
@@ -359,17 +396,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ needs.pick.outputs.pr }}
           HEAD_SHA: ${{ needs.pick.outputs.head }}
-          ADVISORY: ${{ needs.pick.outputs.human }}
+          HUMAN: ${{ needs.pick.outputs.human }}
         run: |
           set -euo pipefail
-          result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$ADVISORY")
+          result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$HUMAN")
           echo "Verified Claude review: $result"
           case "$result" in
             APPROVED) add=review:passed; remove=review:changes-requested ;;
             CHANGES_REQUESTED) add=review:changes-requested; remove=review:passed ;;
             COMMENTED)
-              # A comment doesn't replace an earlier request for changes, and Claude may not
-              # approve here, so withdraw its request now that it found no defect.
+              # A comment doesn't replace an earlier request for changes, and Claude leaves the
+              # approval to the owner, so withdraw its request now that it found no defect.
               gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews" \
                 --jq '.[] | select(.user.login == "claude[bot]" and .state == "CHANGES_REQUESTED") | .id' |
                 while read -r id; do
@@ -377,7 +414,7 @@ jobs:
                     -f event=DISMISS -f message="Claude found no defect in its latest review."
                 done
               gh pr edit "$PR" --remove-label review:changes-requested
-              echo "Human approval still required."; exit 0 ;;
+              echo "The owner decides."; exit 0 ;;
             *) exit 1 ;;
           esac
           gh pr edit "$PR" --add-label "$add" --remove-label "$remove"

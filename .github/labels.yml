@@ -5,8 +5,7 @@
 # here is DELETED from the repo (and removed from any issue/PR carrying it). To
 # add, rename, recolor, or retire a label, edit this file; do not click in the UI.
 #
-# Lives under /.github, so CODEOWNERS + gate-guard rule 6 mean only the owner can
-# change the taxonomy the pipeline runs on.
+# The pipeline runs on this taxonomy.
 
 # ── Priority (pipeline picks highest priority, then oldest) ─────────────────────
 - name: "priority:critical"

@@ -64,7 +64,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ planned
 ## Tier 3 — velocity at scale (keep the gates fast)
 
 - ✅ **Path-filtered jobs** (#49) — a `changes` job (`dorny/paths-filter@v3`) maps changed
-  paths to `rust` / `frontend` / `desktop` / `any_code` (filters in `.github/filters.yml`);
+  paths to `rust` / `frontend` / `desktop` (filters in `.github/filters.yml`);
   each downstream job gates on its output, so docs-only PRs skip the Rust compile, coverage,
   and Playwright suite. The `CI complete` aggregator passes when every job succeeded or was
   skipped, giving branch protection one stable required check.

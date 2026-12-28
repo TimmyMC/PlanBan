@@ -20,5 +20,5 @@
   a human returns it.
 - **Blocker** — A prerequisite that must be resolved before work can start.
   A parent issue groups work and does not imply execution order.
-- **Gate integrity** — The CI check that requires owner review for protected
-  changes to tests and quality controls.
+- **Gate integrity** — The check that requires owner review when a change clearly
+  loosens a test or gate, or touches the reviewer or its rules.

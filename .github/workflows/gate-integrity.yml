@@ -1,0 +1,46 @@
+name: Gate integrity
+
+# Runs the gate guard on every PR. `pull_request_target` takes this file and the guard from
+# trunk, so a PR can't avoid the guard by changing it or CI. The PR's commit is only fetched
+# for its diff: never check it out or run it here.
+# rerun-ci-on-approval.yml repeats a failed run once the owner approves.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Gate integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: trunk
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only the owner's latest decision on this exact commit counts.
+      - name: Compare the PR with trunk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          GATE_CHANGE_APPROVED=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews" |
+            jq --arg head "$HEAD_SHA" '[.[][] | select(.user.login == "TimmyMC" and .commit_id == $head)
+              | .state | select(. == "APPROVED" or . == "CHANGES_REQUESTED" or . == "DISMISSED")]
+              | last == "APPROVED"')
+          export GATE_CHANGE_APPROVED
+          echo "Owner approval: $GATE_CHANGE_APPROVED"
+          git fetch --no-tags origin "$HEAD_SHA"
+          scripts/gate-guard.sh origin/trunk "$HEAD_SHA"

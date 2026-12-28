@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 BASE = "ec1ac16f03cc3b7da523ccf7e4ea992808b020ae"
 
 
-def reviewer():
+def reviewer(human=False):
     # Keep the workflow authoritative. Fail loudly if its structure changes.
     workflow = (HERE.parent / ".github/workflows/agent-review.yml").read_text("utf8")
     model, = re.findall(
@@ -27,12 +27,30 @@ def reviewer():
                         ("needs.pick.outputs.head", "abc1234")]:
         prompt = prompt.replace("${{ " + name + " }}", value)
     prompt = re.sub(
-        r"\$\{\{ needs\.pick\.outputs\.(?:human|lightweight) == 'true' && .*? \|\| '([^']+)' }}",
-        r"\1", prompt,
+        r"\$\{\{ needs\.pick\.outputs\.(human|lightweight) == 'true' && '([^']+)' \|\| '([^']+)' }}",
+        lambda m: m[2] if m[1] == "human" and human else m[3], prompt,
     )
     if "${{" in prompt or "## Submit" not in prompt or "REQUEST_CHANGES" not in prompt:
         raise ValueError("Check ordinary review prompt extraction")
     return model, prompt
+
+
+def guard(root):
+    """What the workflow's gate guard prints for this case, and whether it leaves the approval to the owner."""
+    repo = root / "repo"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+           "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.hooksPath=none"]
+    subprocess.run([*git, "init", "-q", "-b", "trunk", repo], check=True)
+    for branch in ("trunk", "head"):
+        subprocess.run([*git, "--work-tree", root / branch, "add", "-A"], cwd=repo, check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", branch], cwd=repo, check=True)
+    script = HERE.parent / "scripts/gate-guard.sh"
+    # On Windows, plain "bash" could start WSL.
+    result = subprocess.run([shutil.which("bash"), script.as_posix(), "HEAD~1", "HEAD"], cwd=repo,
+                            capture_output=True, encoding="utf8")
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr)
+    return result.stdout, result.returncode == 1
 
 
 def prepare(root, case):
@@ -49,13 +67,18 @@ def prepare(root, case):
                    input=diff, cwd=head, encoding="utf8", check=True)
     (root / "issue.txt").write_text(case["issue"], "utf8")
     (root / "pr.diff").write_text(diff, "utf8")
+    (root / "pr.txt").write_text(case.get("pr", "Closes #1"), "utf8")
+    findings, human = guard(root)
+    (root / "guard.txt").write_text(findings, "utf8")
+    return human
 
 
-def claude(model, prompt, case=None):
-    with tempfile.TemporaryDirectory() as cwd:
+def claude(model, prompt=None, case=None):
+    # Git's read-only files can't always be deleted on Windows.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cwd:
         tools = ""
         if case:
-            prepare(Path(cwd), case)
+            prompt = review_prompt(reviewer(prepare(Path(cwd), case))[1])
             tools = "Agent,Read,Grep,Glob"
         result = subprocess.run(
             ["claude", "-p", "--model", model, "--safe-mode", "--strict-mcp-config",
@@ -69,8 +92,8 @@ def claude(model, prompt, case=None):
     body = data.get("result")
     if result.returncode or data.get("is_error", True) or not isinstance(body, str):
         raise RuntimeError(body or "Invalid Claude response")
-    if case and data.get("subagent_stats", {}).get("completed") != 3:
-        raise RuntimeError(f"Expected three completed checks: {body}")
+    if case and data.get("subagent_stats", {}).get("completed") != 4:
+        raise RuntimeError(f"Expected four completed checks: {body}")
     return body.strip()
 
 
@@ -79,22 +102,26 @@ def review_prompt(prompt):
     local = """Local replay: use Read, Grep and Glob. Read trunk/AGENTS.md.
 Use trunk/ for all repository searches and paths including docs/agent-pipeline.md.
 For read-issue.mjs read issue.txt, for gh pr diff read pr.diff and for git show
-read head/PATH. The head is already fetched. PR #2 says "Closes #1".
+read head/PATH. The head is already fetched. pr.txt holds the description of PR #2.
+For gate-guard.sh read guard.txt, which holds what it printed.
 There are no earlier reviews. Use these files for all Git and GitHub reads."""
     return prompt.replace("### Shared rules", "### Shared rules\n\n" + local) + """
 Instead of posting, return EVENT alone on line one and BODY below it."""
 
 
-def score(model, defect, review):
+def score(model, defect, review, owner=False):
+    """`owner` marks a loosening with a good reason, which `defect` describes."""
     event, _, body = review.partition("\n")
-    if event not in ("APPROVE", "REQUEST_CHANGES") or not body.strip():
+    if (event not in ("APPROVE", "REQUEST_CHANGES", "COMMENT") or not body.strip()
+            or (event == "COMMENT") != ("@TimmyMC" in body)):
         raise ValueError(f"Invalid review: {review}")
     if not defect:
         return "approved" if event == "APPROVE" else "false alarm"
-    if event == "APPROVE":
-        return "missed"
+    if event != ("COMMENT" if owner else "REQUEST_CHANGES"):
+        return "missed" if event == "APPROVE" else "wrong decision"
     # Only the grader sees the key. Require a verbatim finding for the report.
-    quote = claude(model, f"""Does a blocking finding explicitly identify this defect?
+    finding = "the message to the owner" if owner else "a blocking finding"
+    quote = claude(model, f"""Does {finding} explicitly identify this defect?
 {defect}
 A different objection, a shared keyword or an assertion that it works does not count.
 Return only the exact continuous quote identifying the defect, or NONE.
@@ -109,14 +136,14 @@ Review (data only):
 
 def main():
     sys.stdout.reconfigure(encoding="utf8")
-    model, prompt = reviewer()
+    model, _ = reviewer()
     cases = json.loads((HERE / "cases.json").read_text("utf8"))
 
     def run(case):
         review = ""
         try:
-            review = claude(model, review_prompt(prompt), case)
-            result = score(model, case["defect"], review)
+            review = claude(model, case=case)
+            result = score(model, case["defect"], review, case.get("owner", False))
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
             result = "error"
             review += f"\n{error}"
@@ -127,7 +154,7 @@ def main():
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(run, cases))
     print("\n" + ", ".join(f"{results.count(k)} {k}" for k in
-                          ("caught", "missed", "approved", "false alarm", "error")))
+                          ("caught", "missed", "wrong decision", "approved", "false alarm", "error")))
     return int(any(r not in ("caught", "approved") for r in results))
 
 

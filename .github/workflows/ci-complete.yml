@@ -1,7 +1,7 @@
 name: CI complete
 
-# Only code events produce the required check. Owner approval reruns the
-# existing failed run in place via rerun-ci-on-approval.yml.
+# Only code events produce the required check. The gate guard runs separately, from trunk
+# (gate-integrity.yml).
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -37,8 +37,6 @@ jobs:
       rust: ${{ steps.base.outputs.all || steps.filter.outputs.rust }}
       frontend: ${{ steps.base.outputs.all || steps.filter.outputs.frontend }}
       desktop: ${{ steps.base.outputs.all || steps.filter.outputs.desktop }}
-      # The gate guard judges a PR; on trunk there is nothing left to approve.
-      any_code: ${{ github.event_name == 'pull_request' && steps.filter.outputs.any_code || 'false' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,100 +62,6 @@ jobs:
           # change-to-impact matrix there).
           filters: .github/filters.yml
           base: ${{ steps.base.outputs.sha }} # ignored on a PR
-
-  gate-integrity:
-    name: Gate integrity
-    needs: changes
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # Reading PR reviews + posting the unblock comment go through endpoints
-      # governed by pull-requests write for a PR.
-      pull-requests: write
-    if: needs.changes.outputs.any_code == 'true'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      # Only the owner's latest decision on this exact commit counts.
-      - name: Owner gate approval
-        id: approval
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          approved=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews" |
-            jq --arg head "$HEAD_SHA" '[.[][] | select(.user.login == "TimmyMC" and .commit_id == $head)
-              | .state | select(. == "APPROVED" or . == "CHANGES_REQUESTED" or . == "DISMISSED")]
-              | last == "APPROVED"')
-          echo "approved=$approved" >> "$GITHUB_OUTPUT"
-          echo "Owner gate approval: $approved"
-
-      - name: Guard against weakened tests/gates
-        id: guard
-        shell: bash
-        env:
-          # Use the payload path (not github.base_ref, which is empty on
-          # pull_request_review events) so the base fetch works when an owner approves.
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          GATE_CHANGE_APPROVED: ${{ steps.approval.outputs.approved }}
-        run: |
-          git fetch --no-tags origin "$BASE_REF"
-          set +e
-          output=$(GATE_GUARD_FILES_OUT=guard-files.txt scripts/gate-guard.sh "origin/$BASE_REF")
-          exit_code=$?
-          set -e
-          echo "$output"
-          # Capture the bullet-point findings + the flagged files (for diff deeplinks).
-          findings=$(printf '%s\n' "$output" | grep '^  - ' || true)
-          {
-            echo "findings<<GATE_FINDINGS_END"
-            printf '%s\n' "$findings"
-            echo "GATE_FINDINGS_END"
-            echo "files<<GATE_FILES_END"
-            cat guard-files.txt 2>/dev/null || true
-            echo "GATE_FILES_END"
-          } >> "$GITHUB_OUTPUT"
-          exit "$exit_code"
-
-      - name: Comment — action required to unblock
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          FILES: ${{ steps.guard.outputs.files }}
-        shell: bash
-        run: |
-          MARKER="<!-- gate-change-required -->"
-          # Don't spam: skip if we already posted this comment on the PR
-          existing=$(gh api "repos/$REPO/issues/$PR/comments" \
-            --jq ".[] | select(.body | startswith(\"$MARKER\")) | .id" | head -1)
-          [ -n "$existing" ] && exit 0
-          # Build clickable deeplinks to each flagged file's diff. GitHub anchors a
-          # file on the Files-changed tab as #diff-<sha256(path)>.
-          links=""
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            anchor=$(printf '%s' "$f" | sha256sum | cut -d' ' -f1)
-            links+="- [\`$f\`]($PR_URL/files#diff-$anchor)"$'\n'
-          done <<< "$FILES"
-          # Assemble the body line-by-line (indentation-independent — no heredoc).
-          lines=("$MARKER"
-            "**Gate integrity:** this PR changes CI/test machinery — an owner must approve it to unblock (CI re-runs on approval). If unintended, restore the original gate instead.")
-          if [ -n "$links" ]; then
-            lines+=("" "$links")
-          fi
-          body=$(printf '%s\n' "${lines[@]}")
-          jq -n --arg body "$body" '{body: $body}' \
-            | gh api "repos/$REPO/issues/$PR/comments" -X POST --input -
 
   secret-scan:
     name: Secret scanning
@@ -462,7 +366,7 @@ jobs:
 
   ci-complete:
     name: CI complete
-    needs: [changes, gate-integrity, secret-scan, markdown-links, check, coverage, board-linux, frontend, desktop]
+    needs: [changes, secret-scan, markdown-links, check, coverage, board-linux, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
     steps:

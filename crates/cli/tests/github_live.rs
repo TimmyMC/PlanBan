@@ -439,7 +439,7 @@ fn one_review_reports_on_every_session_and_only_unreadable_ones_fail() {
 }
 
 #[test]
-fn a_gate_change_needs_the_operator_only_until_they_approve() {
+fn the_operator_is_needed_from_claudes_question_until_they_approve() {
     let gate = |conclusion, day| check("Gate integrity", conclusion, day);
     let ci = |conclusion, day| check("CI complete", conclusion, day);
     let lint = |conclusion| check("Lint & test", conclusion, 2);
@@ -453,13 +453,34 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
         review["submittedAt"] = json!(chrono::Utc::now().to_rfc3339());
         review
     };
+    let claude = |state: &str, commit: &str| {
+        let mut review = by("NONE", state, commit, 2);
+        review["author"] = json!({"login": "claude"});
+        review
+    };
+    let asks = || claude("COMMENTED", "head");
     let needed = ("needs your approval", true);
     let running = ("checks running", false);
-    let blocked = json!([gate("FAILURE", 2), ci("FAILURE", 2)]);
+    let waiting = ("waiting for review", false);
+    let blocked = json!([gate("FAILURE", 2), ci("SUCCESS", 2)]);
+    let green = json!([gate("SUCCESS", 2), ci("SUCCESS", 2)]);
     for (checks, reviews, (text, attention)) in [
-        (blocked.clone(), json!([]), needed),
-        (json!([gate("FAILURE", 2), lint("")]), json!([]), needed),
-        // GitHub reruns the gate only after the other checks finish.
+        (blocked.clone(), json!([asks()]), needed),
+        (green.clone(), json!([asks()]), needed),
+        // Claude hasn't asked about this commit, and may want changes instead.
+        (blocked.clone(), json!([]), waiting),
+        (json!([gate("FAILURE", 2), lint("")]), json!([]), running),
+        (green.clone(), json!([claude("COMMENTED", "old")]), waiting),
+        (
+            green.clone(),
+            json!([asks(), claude("DISMISSED", "head")]),
+            waiting,
+        ),
+        (
+            json!([gate("FAILURE", 2), lint("FAILURE")]),
+            json!([asks()]),
+            ("failed: Gate integrity, Lint & test", true),
+        ),
         (
             json!([gate("FAILURE", 2), lint("")]),
             json!([approved()]),
@@ -470,27 +491,27 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
         (
             blocked.clone(),
             json!([approved()]),
-            ("failed: Gate integrity, CI complete", true),
+            ("failed: Gate integrity", true),
         ),
         (
-            json!([gate("", 4), ci("FAILURE", 2)]),
+            json!([gate("", 4), ci("SUCCESS", 2)]),
             json!([approved()]),
             running,
         ),
         // These don't count as the owner's approval of this commit.
         (
             blocked.clone(),
-            json!([by("NONE", "APPROVED", "head", 3)]),
+            json!([asks(), by("NONE", "APPROVED", "head", 3)]),
             needed,
         ),
         (
             blocked.clone(),
-            json!([by("OWNER", "APPROVED", "old", 3)]),
+            json!([asks(), by("OWNER", "APPROVED", "old", 3)]),
             needed,
         ),
         (
             blocked,
-            json!([approved(), by("OWNER", "DISMISSED", "head", 4)]),
+            json!([asks(), approved(), by("OWNER", "DISMISSED", "head", 4)]),
             needed,
         ),
         // Approving again would not help.
@@ -505,7 +526,8 @@ fn a_gate_change_needs_the_operator_only_until_they_approve() {
             ("failed: Gate integrity, Lint & test, CI complete", true),
         ),
     ] {
-        let fields = json!({"headRefOid": "head", "checks": checks, "reviews": {"nodes": reviews}});
+        let fields = json!({"headRefOid": "head", "checks": checks, "reviews": {"nodes": reviews},
+            "reviewDecision": "REVIEW_REQUIRED"});
         let printed = review(json!([pull(1, fields.clone())]), 0);
         let mut expected =
             json!({"text": format!("#1 {text}"), "attention": attention, "color": "3fb950"});

@@ -10,15 +10,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
-from ci_policy import jobs_pass, next_unreviewed, requeue, review, review_ready, verdict, wants_review, wants_trial
+from ci_policy import jobs_pass, next_unreviewed, only_pins, requeue, review, review_ready, verdict, wants_review, wants_trial
 
 
 class RequiredJobs(unittest.TestCase):
     def test_only_unaffected_jobs_can_skip(self):
-        flags = dict(rust="true", desktop="true", any_code="true", frontend="false")
+        flags = dict(rust="true", desktop="true", frontend="false")
         jobs = {name: {"result": "success"} for name in
-                ("changes", "secret-scan", "markdown-links", "gate-integrity", "check", "coverage",
-                 "board-linux", "desktop")}
+                ("changes", "secret-scan", "markdown-links", "check", "coverage", "board-linux", "desktop")}
         jobs["changes"]["outputs"] = flags
         jobs["frontend"] = {"result": "skipped"}
         self.assertTrue(jobs_pass(jobs))
@@ -119,28 +118,42 @@ class Reviewer(unittest.TestCase):
                        [ci, dict(scan, conclusion="FAILURE")]):
             self.assertFalse(review_ready(dict(pr, statusCheckRollup=checks), "abc"))
 
-    def test_only_advisory_review_can_run_while_waiting_for_owner(self):
-        def check(name, result, workflow="CI complete"):
-            return dict(name=name, workflowName=workflow, conclusion=result, status="COMPLETED")
-        checks = [check("CI complete", "FAILURE"), check("Gate integrity", "FAILURE"),
-                  check("Lint & test", "SUCCESS"), check("Analyze (rust)", "SUCCESS", "CodeQL")]
-        pr = dict(headRefOid="abc", statusCheckRollup=checks)
-        self.assertFalse(review_ready(pr, "abc"))
-        self.assertTrue(review_ready(pr, "abc", advisory=True))
-        checks.append(check("Coverage", "FAILURE"))
-        self.assertFalse(review_ready(pr, "abc", advisory=True))
+    def test_only_new_version_numbers_get_the_light_review(self):
+        def diff(path, old, new, header="index 1234567..89abcde 100644\n"):
+            return (f"diff --git a/{path} b/{path}\n{header}--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@ x\n"
+                    f" same\n-{old}\n+{new}\n")
+        workflow, pin = ".github/workflows/ci.yml", "      - uses: actions/checkout@v6"
+        cargo = diff("Cargo.toml", 'serde = "1.0.0"', 'serde = "1.0.1-rc.2"')
+        lock = diff("ui/pnpm-lock.yaml", "one", "another")
+        for good in (cargo, cargo + lock, diff(workflow, pin, pin.replace("v6", "v7.0.1")),
+                     diff(workflow, f"{pin[:-2]}{'a1' * 20} # v6", f"{pin[:-2]}{'b2' * 20} # v7")):
+            self.assertTrue(only_pins(good), good)
+        for bad in ("", diff("crates/core/src/template.rs", "a1", "a2"), cargo + diff("scripts/ci.sh", "a 1", "a 2"),
+                    diff(workflow, pin, pin.replace("actions/", "evil/")), diff(workflow, "timeout: 10", "timeout: 20"),
+                    diff("ui/package.json", '"test": "vitest"', '"test": "true"'),
+                    diff("Cargo.toml", "-- a", "-- b"),
+                    diff("Cargo.lock", "a", "b", "old mode 100644\nnew mode 100755\nindex 1234567..89abcde\n"),
+                    cargo + "diff --git a/x b/x\nnew file mode 100644\nindex 0000000..1234567\n"):
+            self.assertFalse(only_pins(bad), bad)
+
+    def test_a_red_job_is_never_ready_for_review(self):
+        red = [dict(self.GREEN[0], conclusion="FAILURE"), self.GREEN[1]]
+        self.assertFalse(review_ready(dict(self.PR, statusCheckRollup=red), "abc"))
 
     def test_only_a_verdict_from_the_reviewer_on_this_commit_counts(self):
-        review = dict(user={"login": "claude[bot]"}, commit_id="abc", state="APPROVED")
+        review = dict(user={"login": "claude[bot]"}, commit_id="abc", state="APPROVED", body="Fine.")
+        asks = dict(review, state="COMMENTED", body="@TimmyMC Runs 10 sessions instead of 20.")
+        blocks = dict(review, state="CHANGES_REQUESTED")
         self.assertEqual(verdict([review], "abc", False), "APPROVED")
-        self.assertEqual(verdict([review, dict(review, state="CHANGES_REQUESTED")],
-                                 "abc", False), "CHANGES_REQUESTED")
-        for reviews in ([], [dict(review, user={"login": "someone"})],
-                        [dict(review, commit_id="old")], [dict(review, state="COMMENTED")],
-                        [review, dict(review, state="DISMISSED")]):
-            self.assertIsNone(verdict(reviews, "abc", False))
+        for human in (False, True):
+            self.assertEqual(verdict([review, blocks], "abc", human), "CHANGES_REQUESTED")
+            self.assertEqual(verdict([asks], "abc", human), "COMMENTED")
+            for reviews in ([], [dict(review, user={"login": "someone"})], [dict(review, commit_id="old")],
+                            # A comment that doesn't ask the owner leaves nobody to decide.
+                            [dict(asks, body="Fine.")], [review, dict(review, state="DISMISSED")]):
+                self.assertIsNone(verdict(reviews, "abc", human))
+        # What the gate guard found is the owner's to approve, whatever Claude says.
         self.assertIsNone(verdict([review], "abc", True))
-        self.assertEqual(verdict([dict(review, state="COMMENTED")], "abc", True), "COMMENTED")
 
 
 class Requeue(unittest.TestCase):
