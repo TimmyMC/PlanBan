@@ -25,14 +25,15 @@ BASE = {
     "ui/src/board.test.tsx": 'it("shows", () => {\n  expect(1).toBe(1);\n});\n',
     "ui/vite.config.ts": "export default { thresholds: { lines: 90 } };\n",
     "docs/cli/status.md": "$ clabby status\n",
-    "docs/use-cases.md": "| Status | `cli_blackbox::status` |\n| Move | `flow/move` |\n",
+    "docs/use-cases.md": "| Status | `cli_blackbox::status` |\n| Status as JSON | `cli_blackbox::status` |\n| Move | `flow/move` |\n",
     "scripts/gate-guard.sh": "# the guard\n",
     "scripts/ci.sh": "cargo fmt --check\ncargo clippy -- -D warnings\npnpm install --frozen-lockfile\n",
     "docs/ci.md": "CI runs `clippy -D warnings`.\n",
     "Cargo.toml": '[dependencies]\nserde = "1.0.0"\n',
     WORKFLOW: "steps:\n  - uses: actions/checkout@v6\n",
-    ".github/test_gate_guard.py": "# the tests\n",
+    ".github/test_gate_guard.py": "def test_guard(self):\n    pass\n",
     ".github/ux-trial/trial.test.mjs": "// tests\n",
+    "review-cases/test_run.py": "# tests\n",
     # The real ones, so that a rename that blinds the guard fails here.
     **{path: (ROOT / path).read_text(encoding="utf-8")
        for path in (SESSIONS, ".cargo/mutants.toml", ".github/coverage-thresholds.json")},
@@ -93,7 +94,7 @@ class GateGuard(unittest.TestCase):
 
     def test_a_deleted_test_file(self):
         for path in ("docs/cli/status.md", "ui/src/empty.test.tsx", "ui/tests/board.spec.ts", "crates/core/tests/e2e.rs",
-                     ".github/test_gate_guard.py", ".github/ux-trial/trial.test.mjs"):
+                     "review-cases/test_run.py", ".github/ux-trial/trial.test.mjs"):
             self.catches("deleted test file", path, None)
         for path in (WORKFLOW, ".cargo/mutants.toml", ".github/coverage-thresholds.json"):
             with self.subTest(moved=path):
@@ -104,6 +105,7 @@ class GateGuard(unittest.TestCase):
     def test_fewer_tests_or_assertions(self):
         self.catches("net removal", "src/lib.rs", self.edit("src/lib.rs", "    assert_eq!(1 + 1, 2);\n", ""))
         self.catches("net removal", "src/lib.rs", self.edit("src/lib.rs", "#[test]\n", ""))
+        self.catches("net removal", ".github/test_gate_guard.py", "")
         path = "ui/src/board.test.tsx"
         self.catches("net removal", path, self.edit(path, "  expect(1).toBe(1);\n", ""))
 
@@ -154,6 +156,11 @@ class GateGuard(unittest.TestCase):
     def test_a_removed_strictness_flag(self):
         for flag in (" --check", " -- -D warnings", " --frozen-lockfile"):
             self.catches("strictness flag", "scripts/ci.sh", self.edit("scripts/ci.sh", flag, ""))
+
+    def test_a_strict_command_that_moves_where_nothing_runs_it(self):
+        code, findings = self.guard({"scripts/ci.sh": "echo\n", "notes.txt": BASE["scripts/ci.sh"]})
+        self.assertEqual((code, len(findings)), (1, 1), findings)
+        self.assertIn("strictness flag", findings[0])
 
     def test_moving_a_strict_command_is_fine(self):
         self.passes({"docs/ci.md": "CI is strict.\n"})

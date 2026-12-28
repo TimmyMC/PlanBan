@@ -387,6 +387,8 @@ loosening depends on Claude's review (see the residual risks).
   example, a CI job that no longer runs in some case, or a workflow that gets more access. That
   is the price for giving the few approvals that do reach the owner real attention.
   [`review-cases/`](../review-cases/cases.json) tests the reviewer on such changes.
+- The review session also reads files that Claude may approve changes to, such as `AGENTS.md`,
+  `.claude/` and `scripts/read-issue.mjs`. A bad change there could mislead later reviews.
 - A PR is tested by its own version of `ci-complete.yml`. Only Claude's review sees when that file
   reports success without testing.
 - The `OWNERS` allowlist trusts that an owner-login review is genuinely a human (hence rule 1).

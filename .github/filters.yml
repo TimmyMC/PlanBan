@@ -18,7 +18,7 @@
 #
 # `Board on Linux` runs whenever Lint&test does.
 #
-# The `ci-complete` aggregator always runs and is the single required status check, so a
+# The `ci-complete` aggregator always runs and is the required status check for these jobs, so a
 # PR that skips every job above still reports green.
 
 # CI definition files that change how the build jobs themselves run: the workflow, the

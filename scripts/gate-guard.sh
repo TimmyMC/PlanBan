@@ -90,6 +90,11 @@ markers='#\[(tokio::)?test\]|\bfn test_|\bit\(|\btest\(|\bassert(_eq|_ne)?!|\bex
 r=$(cnt "$removed_lines" "$markers"); a=$(cnt "$added_lines" "$markers")
 if [ "$r" -gt "$a" ]; then add "net removal of tests/assertions (-$r added back +$a)"; fi
 
+# The same for the CI scripts' own tests, also the guard's, which the scan leaves out.
+python_tests="$(diff_of '*test_*.py')"
+r=$(cnt "$python_tests" '^-[[:space:]]*def test_'); a=$(cnt "$python_tests" '^\+[[:space:]]*def test_')
+if [ "$r" -gt "$a" ]; then add "net removal of Python tests (-$r added back +$a)"; fi
+
 # 3) Added skip / disable / focus markers (a focused `.only` silently skips the rest).
 skips='\.skip\(|\bit\.skip|\btest\.skip|describe\.skip|xfail|\.only\(|continue-on-error:[[:space:]]*true|if:[[:space:]]*false'
 s=$(cnt "$added_lines" "$skips")
@@ -101,16 +106,23 @@ s="$(diff_of '*.rs' | grep -E '^\+[^+]' | cut -c2- |
   sed -E 's/"([^"\\]|\\.)*"//g; s@/\*([^*]|\*[^/])*\*/@@g; s@//.*@@' | grep -cE "$ignore" || true)"
 if [ "$s" -gt 0 ]; then add "added $s test-skip/disable marker(s): #[ignore]"; fi
 
+# Whether a line that matches $1 was loosened. What CI runs only counts as moved if it is still
+# in a workflow or script.
+loosened_line() {
+  diff_of .github scripts "${scan[@]}" | grep -E "^[-+].*($1)" | loosened ||
+    diff_of "${scan[@]}" ':(exclude).github' ':(exclude)scripts' | grep -E "^[-+].*($1)" | loosened
+}
+
 # 4) A coverage or strictness threshold lowered or removed.
 threshold_re='(fail-under-lines|--fail-under|fail_under|coverageThreshold|thresholds:)'
-if printf '%s\n' "$scan_diff" | grep -E "^[-+].*${threshold_re}" | loosened ||
+if loosened_line "$threshold_re" ||
   diff_of .github/coverage-thresholds.json | grep -E '^[-+].*:[[:space:]]*[0-9]' | loosened; then
   add "a coverage/strictness threshold was lowered or removed"
 fi
 
 # 5) Removed strictness flags (warnings-as-errors, format/lint checks).
 strictness_re='\-D warnings|deny\(warnings\)|--check|--frozen-lockfile'
-if printf '%s\n' "$scan_diff" | grep -E "^[-+].*(${strictness_re})" | loosened; then
+if loosened_line "$strictness_re"; then
   add "removed a strictness flag (-D warnings / deny(warnings) / --check / --frozen-lockfile)"
 fi
 
@@ -121,8 +133,9 @@ while IFS= read -r f; do
   add "only the owner may approve a change to $f"
 done < <(printf '%s\n' "$changed_files" | grep -E "$owner_only")
 
-# 7) Use cases dropped from the registry. Editing the rest of a row is fine.
-use_cases() { git show "$1:docs/use-cases.md" 2>/dev/null | grep -E '^[[:space:]]*\|' | grep -oE '`(flow/|api/|[a-z_]+::)[^`]*`' | sort -u; }
+# 7) Use cases dropped from the registry. Several can share a test, so this counts them. Editing
+#    the rest of a row is fine.
+use_cases() { git show "$1:docs/use-cases.md" 2>/dev/null | grep -E '^[[:space:]]*\|' | grep -oE '`(flow/|api/|[a-z_]+::)[^`]*`' | sort; }
 if [ -n "$(comm -23 <(use_cases "$base_commit") <(use_cases "$HEAD"))" ]; then
   add "use case(s) removed from docs/use-cases.md"
 fi
