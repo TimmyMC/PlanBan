@@ -1,6 +1,7 @@
 """Decisions shared by GitHub Actions and offline workflow tests."""
 
 import json
+import re
 import subprocess
 import sys
 
@@ -27,6 +28,12 @@ def wants_review(pr):
     labeled = any(label["name"] == "agent-review" for label in pr["labels"])
     return (pr["state"] == "OPEN" and pr["baseRefName"] == "trunk" and not pr["isDraft"] and author != "app/claude"
             and pr["reviewDecision"] != "APPROVED" and (own or labeled))
+
+
+def wants_trial(pr):
+    """Whether it changes what a person sees or types in the program. Its title names the kind of change."""
+    unseen = re.match(r"(build|chore|ci|docs|refactor|style|test)\b", pr["title"])
+    return not unseen and any(re.match(r"crates/(cli|core)/(src|migrations)/", f["path"]) for f in pr["files"])
 
 
 def next_unreviewed(prs, tried=()):
@@ -141,6 +148,8 @@ def requeue(number, old):
 if __name__ == "__main__":
     if sys.argv[1:] == ["wanted"]:
         sys.exit(not wants_review(json.load(sys.stdin)))
+    elif sys.argv[1:] == ["trial"]:
+        sys.exit(not wants_trial(json.load(sys.stdin)))
     elif sys.argv[1:2] == ["next"]:
         fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
                   "reviews,statusCheckRollup")

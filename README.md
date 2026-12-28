@@ -114,7 +114,7 @@ CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what
 - **`Lint & test`** — `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 - **`Coverage`** — `cargo llvm-cov --workspace --fail-under-lines 80`.
 - **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, and the Playwright board suite.
-- **`Board on Linux`** — runs the terminal board in a real terminal (`tmux`).
+- **`Board on Linux`** — runs the terminal board in a real terminal (`tmux`), and tests the box for [trials](docs/agent-pipeline.md#trial).
 - **`Desktop app`** — compiles the Tauri desktop shell (outside the Cargo workspace) and clippies it.
 - **`Markdown links`** — local links and heading anchors in all Markdown. Runs on every PR.
 - **`Gate integrity`** — blocks gate weakening (deleted tests, lowered thresholds, ignored checks).

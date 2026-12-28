@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
-from ci_policy import jobs_pass, next_unreviewed, requeue, review, review_ready, verdict, wants_review
+from ci_policy import jobs_pass, next_unreviewed, requeue, review, review_ready, verdict, wants_review, wants_trial
 
 
 class RequiredJobs(unittest.TestCase):
@@ -50,6 +50,17 @@ class Reviewer(unittest.TestCase):
         for no in (dict(isDraft=True), dict(state="MERGED"), dict(baseRefName="other"),
                    dict(reviewDecision="APPROVED"), dict(author={"login": "app/claude"})):
             self.assertFalse(wants_review({**self.PR, **no, "labels": [{"name": "agent-review"}]}))
+
+    def test_only_changes_that_a_person_can_see_are_tried(self):
+        def wants(title, *paths):
+            return wants_trial({"title": title, "files": [{"path": path} for path in paths]})
+        self.assertTrue(wants("fix(board): go to the pane", "docs/taste.md", "crates/cli/src/board.rs"))
+        self.assertTrue(wants("feat(core)!: keep hidden edits", "crates/core/src/start.rs"))
+        self.assertTrue(wants("fixes the documentation of a key", "crates/cli/src/lib.rs"))
+        for quiet in ("refactor(cli): split the board", "test(core): cover a crash", "chore(deps): bump tokio"):
+            self.assertFalse(wants(quiet, "crates/cli/src/board.rs"))
+        self.assertFalse(wants("fix(ci): report tokens", ".github/check_tokens.py"))
+        self.assertFalse(wants("fix(cli): wait longer", "crates/cli/tests/cli_blackbox.rs", "ui/src/App.tsx"))
 
     def test_a_reviewed_pr_does_not_hold_up_the_next_until_it_changes(self):
         def by(login, commit):

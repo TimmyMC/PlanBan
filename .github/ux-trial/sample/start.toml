@@ -1,0 +1,26 @@
+
+# Added to docs/examples/jira/clabby.toml for a trial.
+[start]
+from = "To Do"
+claim = "In Progress"
+check = "git --version"
+refresh = "git fetch -q origin trunk"
+base = "origin/trunk"
+branch = "work/{{ key }}"
+agent = "helper"
+delivered = "node /trial/agent.mjs delivered{% for run in runs %} {{ run.key }}={{ run.head }}{% endfor %}"
+
+[start.launch]
+helper = ["node", "/trial/agent.mjs", "helper", "start", "{{ key }}"]
+second = ["node", "/trial/agent.mjs", "second", "start", "{{ key }}"]
+
+[refine]
+from = ["To Do"]
+
+[refine.launch]
+helper = ["node", "/trial/agent.mjs", "helper", "refine", "{{ key }}"]
+second = ["node", "/trial/agent.mjs", "second", "refine", "{{ key }}"]
+
+[refine.idea]
+helper = ["node", "/trial/agent.mjs", "helper", "idea"]
+second = ["node", "/trial/agent.mjs", "second", "idea"]

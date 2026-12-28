@@ -311,6 +311,21 @@ jobs:
       - name: Use the board in a real terminal
         run: cargo test -p clabby --test board_terminal
 
+      - name: Test the box for trials
+        run: node --test .github/ux-trial/trial.test.mjs
+
+      # agent-review.yml lets an agent use this program before the code review.
+      - name: Pack the program for a trial
+        run: |
+          strip target/debug/clabby
+          .github/ux-trial/pack.sh target/debug/clabby > trial.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trial
+          path: trial.tar
+          retention-days: 7
+          overwrite: true # by a rerun
+
   frontend:
     name: Frontend
     needs: changes
