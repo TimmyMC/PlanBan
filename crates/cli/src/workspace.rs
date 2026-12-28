@@ -9,7 +9,7 @@ use clabby_core::config::Config;
 use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
-use clabby_core::start::{self, Cleanup, Prepared, Review};
+use clabby_core::start::{self, Cleanup, Prepared, Release, Review};
 
 use crate::log::{self, Expected};
 use crate::rex::{self, Activity, Pane};
@@ -375,24 +375,29 @@ pub async fn agent_pane(db: &Db, key: &str) -> Result<Pane> {
 }
 
 pub async fn release(config: &Config, db: &Db, key: &str) -> Result<String> {
-    try_release(config, db, key, None)
-        .await
-        .with_context(|| format!("{key} was not released"))
+    async {
+        let _lock = start::lock(config)?;
+        let run = db
+            .open_run(key)
+            .await?
+            .with_context(|| Expected("it has no workspace to release".to_owned()))?;
+        try_release(config, db, run, Release::Manual).await
+    }
+    .await
+    .with_context(|| format!("{key} was not released"))
 }
 
 async fn try_release(
     config: &Config,
     db: &Db,
-    key: &str,
-    known: Option<&HashSet<String>>,
+    mut run: Run,
+    reason: Release<'_>,
 ) -> Result<String> {
-    let _lock = start::lock(config)?;
-    let run = db.open_run(key).await?;
-    let mut run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
     if open_pane(&run).await?.is_some() {
         bail!(Expected(PANE_OPEN.to_owned()));
     }
-    start::release(db, config, &mut run, known).await?;
+    start::release(db, config, &mut run, reason).await?;
+    let key = &run.issue_key;
     let in_use = if run.state == RunState::Leftover {
         ". A program still uses its folder, so a later sync removes it"
     } else {
@@ -409,26 +414,31 @@ async fn try_release(
 async fn finish(
     config: &Config,
     db: &Db,
-    key: &str,
-    delivered: &HashSet<String>,
-) -> Result<String> {
-    {
-        let _lock = start::lock(config)?;
-        let run = db.open_run(key).await?;
-        let run = run.with_context(|| Expected("it has no workspace to release".to_owned()))?;
-        if let Some(pane) = open_pane(&run).await? {
-            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(Expected(PANE_OPEN.to_owned()));
-            }
-            start::check_removable(config, &run, Some(delivered)).await?;
-            // The checks can take seconds, enough for the operator to reply.
-            if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
-                bail!(Expected(PANE_OPEN.to_owned()));
-            }
-            rex::close(&pane).await?;
+    original: &Run,
+    reason: Release<'_>,
+) -> Result<Option<String>> {
+    let _lock = start::lock(config)?;
+    // Keep the lock through pane closure and release so a new start cannot take its place.
+    let Some(run) = db
+        .open_run(&original.issue_key)
+        .await?
+        .filter(|r| r.id == original.id)
+    else {
+        return Ok(None);
+    };
+    if let Some(pane) = open_pane(&run).await? {
+        if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
+            bail!(Expected(PANE_OPEN.to_owned()));
         }
+        start::check_removable(config, &run, reason).await?;
+        // The checks can take seconds, enough for the operator to reply.
+        if agent_activity(&run, Ok(Some(pane.clone()))).await != Activity::TurnFinished {
+            bail!(Expected(PANE_OPEN.to_owned()));
+        }
+        reason.verify(config, &run).await?;
+        rex::close(&pane).await?;
     }
-    try_release(config, db, key, Some(delivered)).await
+    try_release(config, db, run, reason).await.map(Some)
 }
 
 /// The outcome of [`release_delivered`].
@@ -454,7 +464,7 @@ async fn remove_leftovers(
         let Ok(_lock) = start::lock(config) else {
             break; // a start is under way, and the next sync tries again
         };
-        let removed = start::release(db, config, &mut run, Some(delivered)).await;
+        let removed = start::release(db, config, &mut run, Release::Leftover(delivered)).await;
         let removed = removed.map_err(anyhow::Error::from);
         let (key, folder) = (&run.issue_key, &run.worktree_path);
         log::outcome("leftover folder", Some(key), Some(folder), &removed);
@@ -507,18 +517,20 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
                 outcome.messages.extend(failed);
                 continue;
             }
-            Ok(Cleanup::Due) => match finish(config, db, key, &delivered).await {
-                Ok(message) => {
-                    log("cleanup", &Ok(()));
-                    outcome.messages.push(message);
-                    continue;
+            Ok(Cleanup::Due(head)) => {
+                match finish(config, db, &run, Release::Automatic(head.as_deref())).await {
+                    Ok(message) => {
+                        log("cleanup", &Ok(()));
+                        outcome.messages.extend(message);
+                        continue;
+                    }
+                    Err(e) => {
+                        let reason = format!("{e:#}");
+                        log("cleanup", &Err(e));
+                        reason
+                    }
                 }
-                Err(e) => {
-                    let reason = format!("{e:#}");
-                    log("cleanup", &Err(e));
-                    reason
-                }
-            },
+            }
             Ok(Cleanup::Missing) => {
                 let reason =
                     format!("its folder is missing; `clabby release {key}` discards this start");

@@ -475,12 +475,12 @@ fn read(review: Value) -> Result<Review> {
 }
 
 /// What a sync can do about the workspace of an active run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cleanup {
     /// Its work is not known to be delivered.
     NotYet,
-    /// Its work was delivered, or an earlier release was interrupted.
-    Due,
+    /// The delivered commit, or None to finish an interrupted release.
+    Due(Option<String>),
     /// Its folder is gone, but not because Clabby removed it.
     Missing,
 }
@@ -489,14 +489,15 @@ pub enum Cleanup {
 pub async fn cleanup(config: &Config, run: &Run, delivered: &HashSet<String>) -> Result<Cleanup> {
     let path = Path::new(&run.worktree_path);
     if path.exists() {
-        return Ok(if delivered.contains(&git::head(path).await?) {
-            Cleanup::Due
+        let head = git::head(path).await?;
+        return Ok(if delivered.contains(&head) {
+            Cleanup::Due(Some(head))
         } else {
             Cleanup::NotYet
         });
     }
     if set_aside(path).exists() || !git::is_listed(&config.repo_dir(), path).await? {
-        return Ok(Cleanup::Due);
+        return Ok(Cleanup::Due(None));
     }
     Ok(Cleanup::Missing)
 }
@@ -509,19 +510,40 @@ fn set_aside(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// What authorizes removal of a workspace.
+#[derive(Clone, Copy)]
+pub enum Release<'a> {
+    Manual,
+    Leftover(&'a HashSet<String>),
+    /// Require the same delivered commit or the same interrupted release.
+    Automatic(Option<&'a str>),
+}
+
+impl Release<'_> {
+    /// Check again after any slow checks, immediately before closing or removing.
+    pub async fn verify(self, config: &Config, run: &Run) -> Result<()> {
+        let path = Path::new(&run.worktree_path);
+        let unchanged = match self {
+            Self::Automatic(Some(head)) => git::head(path).await? == head,
+            Self::Automatic(None) => {
+                cleanup(config, run, &HashSet::new()).await? == Cleanup::Due(None)
+            }
+            _ => true,
+        };
+        if !unchanged {
+            return Err(Error::other("the workspace changed during cleanup"));
+        }
+        Ok(())
+    }
+}
+
 /// Remove a run's workspace if nothing can be lost, and close the run. Otherwise
 /// delete nothing and say why. A repeated call finishes an interrupted one. The local
 /// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
-/// `known` holds the delivered commits, if that was already asked.
 ///
 /// A folder that a program uses stays whole and the run becomes [`RunState::Leftover`].
 /// Release it again to remove the folder.
-pub async fn release(
-    db: &Db,
-    config: &Config,
-    run: &mut Run,
-    known: Option<&HashSet<String>>,
-) -> Result<()> {
+pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_>) -> Result<()> {
     let path = Path::new(&run.worktree_path);
     if run.state == RunState::Leftover
         && path.exists()
@@ -532,7 +554,7 @@ pub async fn release(
         return Err(Error::other(format!("it is no longer on branch {branch}")));
     }
     let has_workspace = has_workspace(config, run).await?;
-    let gone = !has_workspace || remove_workspace(config, run, known).await?;
+    let gone = !has_workspace || remove_workspace(config, run, reason).await?;
     let state = if gone {
         RunState::Released
     } else {
@@ -571,12 +593,7 @@ async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
 }
 
 /// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
-/// `known` is as for [`release`].
-pub async fn check_removable(
-    config: &Config,
-    run: &Run,
-    known: Option<&HashSet<String>>,
-) -> Result<()> {
+pub async fn check_removable(config: &Config, run: &Run, reason: Release<'_>) -> Result<()> {
     let start = settings(config)?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
@@ -595,17 +612,19 @@ pub async fn check_removable(
                 path.display()
             )));
         }
-        // Decided by the commit it has now, whatever was delivered before.
-        let head = git::head(path).await?;
-        let safe = git::is_on_remote(path).await?
-            || match known {
-                Some(known) => known.contains(&head),
-                None => delivered(config, std::slice::from_ref(run))
+        if matches!(reason, Release::Manual | Release::Leftover(_))
+            && !git::is_on_remote(path).await?
+        {
+            let head = git::head(path).await?;
+            let safe = match reason {
+                Release::Leftover(known) => known.contains(&head),
+                _ => delivered(config, std::slice::from_ref(run))
                     .await?
                     .contains(&head),
             };
-        if !safe {
-            return Err(Error::other("its latest commit is not on the remote"));
+            if !safe {
+                return Err(Error::other("its latest commit is not on the remote"));
+            }
         }
         // Last, because the checks above can take seconds.
         let files = git::files_at_risk(path, &start.disposable).await?;
@@ -617,16 +636,12 @@ pub async fn check_removable(
             )));
         }
     }
-    Ok(())
+    reason.verify(config, run).await
 }
 
 /// Returns `false`, having changed nothing, while a program uses the folder.
-async fn remove_workspace(
-    config: &Config,
-    run: &Run,
-    known: Option<&HashSet<String>>,
-) -> Result<bool> {
-    check_removable(config, run, known).await?;
+async fn remove_workspace(config: &Config, run: &Run, reason: Release<'_>) -> Result<bool> {
+    check_removable(config, run, reason).await?;
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
     let aside = set_aside(path);
