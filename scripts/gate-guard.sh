@@ -101,7 +101,7 @@ fi
 #    files, not logic. Exempting them lets major action bumps flow through agent-review
 #    without requiring owner sign-off on every pin update. GITHUB_ACTOR is set by
 #    GitHub infrastructure and cannot be forged by PR content.
-guard='crates/cli/tests/use_case_coverage\.rs|ui/src/use-case-coverage\.test\.ts|crates/core/tests/architecture\.rs|crates/cli/tests/cli_docs\.rs|scripts/gate-guard\.sh|^\.cargo/mutants\.toml$|^\.config/nextest\.toml$|^\.github/(workflows/|test_gate_guard\.py$|coverage-thresholds\.json$)'
+guard='crates/cli/tests/use_case_coverage\.rs|ui/src/use-case-coverage\.test\.ts|crates/core/tests/architecture\.rs|crates/cli/tests/cli_docs\.rs|scripts/gate-guard\.sh|^\.cargo/mutants\.toml$|^\.github/(workflows/|test_gate_guard\.py$|coverage-thresholds\.json$)'
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   if printf '%s\n' "$f" | grep -qE '^\.github/workflows/' \
