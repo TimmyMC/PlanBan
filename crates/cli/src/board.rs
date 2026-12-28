@@ -1685,6 +1685,38 @@ mod tests {
     }
 
     #[test]
+    fn after_merge_only_the_permission_request_needs_attention() {
+        for (width, height) in [(57, 30), (160, 45)] {
+            let mut b = board();
+            b.set_narrow(width == 57);
+            b.finish_sync(Ok(synced(&b, &[("A-2", workspace::PANE_OPEN)])));
+            let agents = |activity| Ok([("A-2".to_owned(), activity)].into());
+            b.set_agents(agents(Activity::Working));
+            let s = screen(&b, width, height);
+            assert!(s.contains("0 need") && s.contains("working"), "{s}");
+            assert!(!s.contains("cleanup blocked"), "{s}");
+
+            b.set_agents(agents(Activity::NeedsPermission));
+            let s = screen(&b, width, height);
+            assert!(
+                s.contains("1 need") && s.contains("needs permission"),
+                "{s}"
+            );
+
+            b.set_agents(agents(Activity::TurnFinished));
+            assert!(b.unblock_finished());
+            b.finish_sync(Ok(synced(&b, &[])));
+            b.set_agents(Ok(Activities::default())); // The released pane is gone.
+            let s = screen(&b, width, height);
+            assert!(
+                s.contains("0 need") && !s.contains("needs permission"),
+                "{s}"
+            );
+            assert!(!s.contains("cleanup blocked"), "{s}");
+        }
+    }
+
+    #[test]
     fn a_cleanup_that_waits_for_a_working_agent_needs_nobody() {
         let mut b = board();
         let blocked = synced(&b, &[("A-2", workspace::PANE_OPEN), ("A-3", "3 file(s)")]);
