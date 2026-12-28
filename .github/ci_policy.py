@@ -11,7 +11,7 @@ OWNER = "@TimmyMC"
 
 def jobs_pass(jobs):
     flags = jobs.get("changes", {}).get("outputs", {})
-    filters = {"check": "rust", "coverage": "rust",
+    filters = {"check": "rust", "test-macos": "rust", "coverage": "rust",
                "board-linux": "rust", "frontend": "frontend", "desktop": "desktop"}
     if any(flags.get(key) not in ("true", "false") for key in filters.values()):
         return False

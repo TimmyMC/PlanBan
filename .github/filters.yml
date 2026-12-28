@@ -16,7 +16,7 @@
 #     .cargo/mutants.toml                 |           |          |          |
 #   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -
 #
-# `Board on Linux` runs whenever Lint&test does.
+# `Test (macOS)` and `Board on Linux` run whenever Lint&test does.
 #
 # The `ci-complete` aggregator always runs and is the required status check for these jobs, so a
 # PR that skips every job above still reports green.

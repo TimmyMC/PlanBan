@@ -109,7 +109,7 @@ never reaches the remote. If Lychee is installed, it checks Markdown links first
 
 **Trunk-based development.** `trunk` is the protected default branch — don't push to it
 directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:
-`Lint & test`, `Coverage`, `Board on Linux`, `Frontend`, and `Desktop app`. See
+`Lint & test`, `Test (macOS)`, `Coverage`, `Board on Linux`, `Frontend`, and `Desktop app`. See
 [`docs/trunk-based-development.md`](docs/trunk-based-development.md) and the broader plan in
 [`docs/quality-roadmap.md`](docs/quality-roadmap.md).
 
