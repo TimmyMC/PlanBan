@@ -128,12 +128,12 @@ While the pane is open, the board shows `refining` with the agent's state, or [w
 the agent waits for your answer. `f` and `g` both return to it, whichever agent it uses. Closing the
 pane ends it, and nothing you did not approve is saved.
 
-A new idea has a card named `New idea` until its pane closes. `g` goes to it.
-
 For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
 `/refine-issue New idea:` typed, so describe the idea behind it and press Enter. Codex asks for the
 idea, so answer it. Approve the final text to save it as a new issue. Pressed again, it returns to
 the pane that still waits for an idea, or opens another once that one has its idea.
+
+A new idea has a card named `New idea` until its pane closes. `g` goes to it.
 
 An agent without a command under `[refine.launch]` or `[refine.idea]` in `work.toml` opens nothing,
 and the board says so.

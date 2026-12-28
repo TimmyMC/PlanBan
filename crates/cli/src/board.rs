@@ -170,7 +170,7 @@ where
     let asking: RefCell<Option<Asking>> = RefCell::default();
     // Ends with what to tell the operator, if anything.
     let mut focusing: Option<Task<Result<Option<String>>>> = None;
-    let mut polling: Option<Task<(Result<Steps>, Result<Activities>, Result<Refining>)>> = None;
+    let mut polling: Option<Task<Polled>> = None;
     let mut ticks = interval(POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut reviewing: Option<Task<Result<Reviews>>> = None;
@@ -515,6 +515,9 @@ fn is_input(event: &Event) -> bool {
 
 /// Live states by issue key.
 type Activities = HashMap<String, Activity>;
+
+/// What a look at every agent found.
+type Polled = (Result<Steps>, Result<Activities>, Result<Refining>);
 
 /// What agents reported, by issue key.
 type Steps = HashMap<String, Step>;
@@ -877,12 +880,12 @@ impl Board {
         for (pane, activity, step) in std::mem::take(&mut refining.ideas) {
             let known = self.idea_panes.iter().find(|(_, p)| **p == pane);
             let key = known.map(|(key, _)| key.clone()).unwrap_or_else(|| {
-                let mut names = (1..).map(|n| match n {
-                    1 => "New idea".to_owned(),
-                    n => format!("New idea {n}"),
-                });
-                let free = names.find(|name| !self.idea_panes.contains_key(name));
-                free.expect("there is always a next number")
+                let (mut name, mut n) = ("New idea".to_owned(), 1);
+                while self.idea_panes.contains_key(&name) {
+                    n += 1;
+                    name = format!("New idea {n}");
+                }
+                name
             });
             refining.open.insert(key.clone(), activity);
             refining.steps.extend(step.map(|step| (key.clone(), step)));
