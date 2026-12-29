@@ -80,8 +80,8 @@ test("selecting a waiting issue shows the shared path", async () => {
   await use("open", { columns: 57, rows: 30 });
   for (let i = 0; i < 30; i++) {
     if ((await use("look")).text.includes("overlapping files")) {
-      await use("tap", { text: "PROJ-61" });
-      assert.match((await use("look")).text, /src\/sync\.rs/);
+      assert.match((await use("tap", { text: "PROJ-61" })).text, /src\/sync\.rs/);
+      await use("press", { key: "q" });
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 500));

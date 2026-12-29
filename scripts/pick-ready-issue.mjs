@@ -225,12 +225,9 @@ try {
       rejection(source, trusted, admins, issue) ??
       conflict(issue, (active ??= running.map((run) => occupied(source, run))));
     if (!reason) {
-      if (!report) {
-        console.log(auto ? `GH-${issue.number}` : issue.number);
-        break;
-      }
-      result.key ??= `GH-${issue.number}`;
-      continue;
+      result.key = `GH-${issue.number}`;
+      if (!report) console.log(auto ? result.key : issue.number);
+      break; // Later blocker lookups must never delay this start.
     }
     if (typeof reason === "object") {
       result.waiting[`GH-${issue.number}`] = reason;

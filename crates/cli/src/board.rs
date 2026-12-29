@@ -475,19 +475,21 @@ where
                     }
                     Done::Next(next) => {
                         looks.end(next.is_ok());
-                        board.waiting.clear();
-                        match next.map(|selection| {
-                            board.waiting = selection.waiting;
-                            selection.key
-                        }) {
-                            Ok(None) => {}
-                            // It did not know about the start that waits, so ask again after it.
-                            Ok(Some(_)) if starting.is_some() => looks.soon(),
-                            Ok(Some(key)) => {
-                                starting = Some(key);
-                                waiting = Some(board.starter.clone());
+                        match next {
+                            Ok(selection) => {
+                                board.waiting = selection.waiting;
+                                if let Some(key) = selection.key {
+                                    if starting.is_some() {
+                                        // The selector did not know about the pending start.
+                                        looks.soon();
+                                    } else {
+                                        starting = Some(key);
+                                        waiting = Some(board.starter.clone());
+                                    }
+                                }
                             }
                             Err(e) => {
+                                board.waiting.clear();
                                 let failed = "could not look for an issue to start";
                                 board.notice = Some(format!("{failed}: {e:#}"));
                             }
@@ -1330,12 +1332,18 @@ impl Board {
         if self.selected.as_deref() == Some(key) {
             for line in pack(&wait.detail, " ", width) {
                 // Paths and URLs can be wider than a whole column.
-                let chars = line.chars().collect::<Vec<_>>();
-                lines.extend(
-                    chars
-                        .chunks(width.max(1))
-                        .map(|chunk| chunk.iter().collect::<String>()),
-                );
+                let mut part = String::new();
+                let mut used = 0;
+                for g in Span::raw(line).styled_graphemes(Style::default()) {
+                    let cells = Span::raw(g.symbol).width();
+                    if used + cells > width && !part.is_empty() {
+                        lines.push(std::mem::take(&mut part));
+                        used = 0;
+                    }
+                    part.push_str(g.symbol);
+                    used += cells;
+                }
+                lines.push(part);
             }
         }
         lines
@@ -1352,11 +1360,13 @@ impl Board {
             Line::from(row.issue.summary.as_str()),
             Line::from(self.agent_state(row)).dim(),
         ];
-        lines.extend(
-            self.wait_lines(&row.issue.key, width)
-                .into_iter()
-                .map(|s| Line::from(s).dim()),
-        );
+        // A list drops a card that does not fit. Enter opens scrollable details.
+        let mut preview = self.wait_lines(&row.issue.key, width);
+        if preview.len() > 5 {
+            preview.truncate(4);
+            preview.push("Enter for more".into());
+        }
+        lines.extend(preview.into_iter().map(|s| Line::from(s).dim()));
         let review = self.reviews.get(&row.issue.key);
         lines.extend(review.map(|r| {
             let dot = dot(r).map(|color| format!("{DOT} ").fg(color));
@@ -3409,6 +3419,25 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
             workspace::next(&config, &db, &none).await.unwrap().key,
             None
         );
+    }
+
+    #[test]
+    fn many_blockers_leave_the_selected_card_visible() {
+        let mut b = board();
+        b.waiting.insert(
+            "A-1".into(),
+            Wait {
+                summary: "Waiting for dependencies".into(),
+                detail: "https://github.com/example/project/issues/1234 ".repeat(20),
+            },
+        );
+        let preview = screen(&b, 116, 24);
+        assert!(
+            preview.contains("A-1") && preview.contains("Enter for more"),
+            "{preview}"
+        );
+        press(&mut b, KeyCode::Enter);
+        assert!(screen(&b, 116, 24).contains("example/project/issues/1234"));
     }
 
     #[test]

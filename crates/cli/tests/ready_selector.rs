@@ -395,8 +395,22 @@ fn board_reports_rocket_waits_without_changing_the_pick() {
         rocket(396, "Blocked by #390"),
         ready(397),
         rocket(398, "## Likely files\n`x.rs`"),
+        rocket(399, "Blocked by #390"),
     ];
     let report = |mode| {
+        let work = clabby_core::Config::load("../../docs/examples/github-live/work.toml").unwrap();
+        let start = work.start.unwrap();
+        assert!(start.next_report);
+        let line = clabby_core::template::render(
+            start.next.as_deref().unwrap(),
+            &json!({"full": mode == "--full", "running": [{"key":"GH-390", "branch":"work/390", "worktree_path":"my tree"}]}),
+        ).unwrap();
+        assert!(
+            line.ends_with(&format!(
+                "--auto {mode} --running GH-390 work/390 \"my tree\""
+            )),
+            "{line}"
+        );
         let result = select(
             &issues,
             &[
@@ -413,6 +427,8 @@ fn board_reports_rocket_waits_without_changing_the_pick() {
     };
     let pick = report("--report");
     assert_eq!(pick["key"], "GH-398");
+    // Later blocker lookups must not delay an eligible start.
+    assert!(pick["waiting"]["GH-399"].is_null());
     assert_eq!(
         pick["waiting"]["GH-395"],
         json!({"summary":"Waiting for #390 · overlapping files", "detail":"docs/a.md"})
