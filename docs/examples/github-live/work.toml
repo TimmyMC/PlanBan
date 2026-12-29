@@ -31,7 +31,7 @@ refresh = "git fetch origin trunk"
 base = "origin/trunk"
 branch = "clabby/{{ key }}"
 agent = "claude"
-# Both ask GitHub once, however many issues are under way.
+# Both batch the first request and fetch older commits only as needed.
 delivered = "node delivered.mjs{% for run in runs %} {{ run.head }}{% endfor %}"
 review = "node review.mjs{% for run in runs %} {{ run.key }} {{ run.branch }}{% endfor %}"
 disposable = ["target/", "node_modules/", "dist/"]

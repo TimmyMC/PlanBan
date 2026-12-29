@@ -1,10 +1,10 @@
 // Print how far the newest pull request of each branch has come, as Clabby's `[start] review`
-// expects it. An issue without one is left out. Asks GitHub once for all of them, and only reads.
+// expects it. An issue without one is left out. Batches the first page for all branches.
 //
 // Usage: node review.mjs [KEY BRANCH]... [--fixture FILE]
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { graphql } from "./graphql.mjs";
+import { commitPage, containsCommit, graphql } from "./graphql.mjs";
 
 // GitHub's own colors for each state of a pull request.
 const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
@@ -35,7 +35,7 @@ const pulls = ({ alias, branch }) => `
       reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
         nodes { author { login } authorAssociation state submittedAt commit { oid } }
       }
-      own: commits(last: 100) { nodes { commit { oid } } }
+      own: commits(last: 100) ${commitPage}
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
         pageInfo { hasNextPage }
         nodes {
@@ -101,7 +101,7 @@ function progress(pull, branch) {
     const local = localCommit(branch);
     // Being behind is fine: GitHub can update the branch by itself. Otherwise Clabby keeps the
     // workspace, because the merge may lack some of its work.
-    const delivered = !local || pull.own.nodes.some(({ commit }) => commit.oid === local);
+    const delivered = !local || containsCommit(pull.number, pull.own, local, fixture);
     return delivered ? ["merged", false] : ["merged, but local commits differ", true];
   }
   if (pull.state === "CLOSED") return ["closed without merging", true];
