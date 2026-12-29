@@ -120,6 +120,73 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
 }
 
 #[test]
+fn only_an_admins_own_changes_keep_the_approval() {
+    let changed = |edits: &[(&str, &str)], renames: &[(&str, &str)]| {
+        let mut issue = rocketed(1, "boss", "2026-01-03T00:00:00Z");
+        let edit = |(who, at): &(&str, &str)| json!({"editedAt": at, "editor": {"login": who}});
+        let rename = |(who, at): &(&str, &str)| json!({"createdAt": at, "actor": {"login": who}});
+        issue["edits"] = json!({"nodes": edits.iter().map(edit).collect::<Vec<_>>()});
+        issue["renamed"] = json!({"nodes": renames.iter().map(rename).collect::<Vec<_>>()});
+        issue["lastEditedAt"] = json!(edits.iter().map(|(_, at)| at).max());
+        issue
+    };
+    let (before, later, last) = (
+        "2026-01-02T12:00:00Z",
+        "2026-01-04T00:00:00Z",
+        "2026-01-05T00:00:00Z",
+    );
+    for kept in [
+        changed(&[("Boss", later), ("dev", before)], &[]),
+        changed(&[], &[("dev", before), ("boss", later)]),
+    ] {
+        select(&[kept], &["--auto"]).success().stdout("GH-1\n");
+    }
+
+    // An edit that the history doesn't show yet.
+    let mut unknown = changed(&[("boss", later)], &[]);
+    unknown["lastEditedAt"] = json!(last);
+    let mut deleted_user = changed(&[("boss", later)], &[]);
+    deleted_user["edits"]["nodes"][0]["editor"] = json!(null);
+    for canceled in [
+        changed(&[("dev", later)], &[]),
+        // An admin's later change doesn't approve what someone else wrote.
+        changed(&[("boss", last), ("dev", later)], &[]),
+        changed(&[], &[("dev", later), ("boss", last)]),
+        // Older changes may be left out of a full list.
+        changed(&[("boss", later); 100], &[]),
+        unknown,
+        deleted_user,
+    ] {
+        select(&[canceled], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("edited by someone else"));
+    }
+}
+
+#[test]
+fn an_issue_from_this_repositorys_workflows_needs_only_approval() {
+    let from = |kind: &str, login: &str, mut issue: Value| {
+        issue["author"] = json!({"__typename": kind, "login": login});
+        issue
+    };
+    let approved = || rocketed(1, "boss", "2026-01-03T00:00:00Z");
+    for good in [approved(), ready(1)] {
+        select(&[from("Bot", "github-actions", good)], &["1"])
+            .success()
+            .stdout("1\n");
+    }
+    for (kind, login) in [("User", "github-actions"), ("Bot", "other")] {
+        select(&[from(kind, login, approved())], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("lacks write access"));
+    }
+    let unapproved = issue(1, &["status:refined"]);
+    select(&[from("Bot", "github-actions", unapproved)], &["1"])
+        .code(1)
+        .stderr(predicate::str::contains("not status:ready"));
+}
+
+#[test]
 fn thumbs_up_approves_and_only_a_rocket_starts_by_itself() {
     let at = "2026-01-03T00:00:00Z";
     let mut thumbs = rocketed(1, "boss", at);

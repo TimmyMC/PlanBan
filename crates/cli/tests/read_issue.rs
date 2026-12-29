@@ -52,10 +52,19 @@ fn only_comments_from_writers_and_the_refiner_are_printed() {
 
 #[test]
 fn an_issue_from_someone_without_write_access_is_refused() {
-    read(user("stranger"), &[])
-        .failure()
-        .stdout("")
-        .stderr(predicate::str::contains(
-            "author stranger lacks write access",
-        ));
+    for login in ["stranger", "github-actions", "other[bot]"] {
+        read(user(login), &[])
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(format!(
+                "author {login} lacks write access"
+            )));
+    }
+}
+
+#[test]
+fn an_issue_from_this_repositorys_workflows_is_printed() {
+    read(user("github-actions[bot]"), &[])
+        .success()
+        .stdout(predicate::str::contains("The body"));
 }

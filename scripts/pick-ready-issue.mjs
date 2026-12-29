@@ -9,13 +9,14 @@
 // the same files is skipped. This plans what starts, and never limits what an agent edits.
 //
 // Convenience, NOT a security gate: see docs/agent-pipeline.md for what contains an
-// agent. Trusted authors are write collaborators, read live from GitHub.
+// agent. Trusted authors are write collaborators, read live from GitHub, and this
+// repository's own workflows.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { APPROVAL_FIELDS, approved, autoStart } from "../docs/examples/github-live/approved.mjs";
 
-const FIELDS = `number state body createdAt author { login }
+const FIELDS = `number state body createdAt author { __typename login }
   labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
   blockedBy(first: 100) { nodes { state number url } pageInfo { hasNextPage } }
   ${APPROVAL_FIELDS}`;
@@ -123,10 +124,12 @@ function rejection(source, trusted, admins, issue) {
   const author = issue.author?.login ?? "ghost";
   if (issue.state !== "OPEN") return "not open.";
   if (issue.labels.pageInfo.hasNextPage) return "incomplete labels.";
-  if (!trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
+  // The type matters: a person could be called github-actions.
+  const workflow = issue.author?.__typename === "Bot" && author === "github-actions";
+  if (!workflow && !trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
   if (!labels.includes("status:ready") && !approved(issue, admins))
-    return "not status:ready, and no admin thumbs up or rocket since it was last refined or edited.";
+    return "not status:ready, and no admin thumbs up or rocket since it was last refined, or edited by someone else.";
   if (auto && !autoStart(issue, admins)) return "no admin rocket.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);

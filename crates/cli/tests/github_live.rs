@@ -105,6 +105,41 @@ fn an_admin_reaction_shows_a_refined_issue_as_ready() {
 }
 
 #[test]
+fn a_canceled_approval_is_shown_until_an_admin_approves_again() {
+    let tmp = project();
+    let mut row = issue(5, &["status:refined"]);
+    row["labeled"] = json!({"nodes":[
+        {"createdAt":"2026-01-01T00:00:00Z","label":{"name":"status:refined"}}]});
+    row["rockets"] = json!({"nodes":[
+        {"createdAt":"2026-01-02T00:00:00Z","user":{"login":"Boss"}}]});
+    row["lastEditedAt"] = json!("2026-01-03T00:00:00Z");
+    for (editor, admin, status) in [
+        ("dev", "boss", "approve-again"),
+        ("boss", "boss", "ready"),
+        ("dev", "other", "refined"),
+    ] {
+        row["edits"] = json!({"nodes":[
+            {"editedAt":"2026-01-03T00:00:00Z","editor":{"login":editor}}]});
+        tmp.child("pages.json")
+            .write_str(&json!([page(vec![row.clone()], false)]).to_string())
+            .unwrap();
+        Command::new("node")
+            .current_dir(tmp.path())
+            .args(["fetch.mjs", "--pages", "pages.json", admin])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(r#""status":"{status}""#)));
+    }
+    for config in ["clabby.toml", "work.toml"] {
+        let config = clabby_core::Config::load(
+            std::path::Path::new("../../docs/examples/github-live").join(config),
+        );
+        let states = config.unwrap().states;
+        assert!(states.iter().any(|state| state.name == "approve-again"));
+    }
+}
+
+#[test]
 fn failed_or_incomplete_fetch_never_changes_the_cached_board() {
     let tmp = project();
     let fixture = tmp.child("pages.json");

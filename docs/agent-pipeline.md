@@ -508,12 +508,12 @@ environment** (container/VM/dedicated OS user), never your daily login — Zlyza
    from code owners. Dismiss approvals on a new push.
 
 The **author allowlist needs no config**: `ready-author-guard.yml` only lets an issue hold
-`status:ready` when it is **authored by a write collaborator** **and** was **promoted to ready
+`status:ready` when it is **authored by a write collaborator** or this repository's workflows **and** was **promoted to ready
 by a repo admin** (the human go-decision) — both read live from the collaborator-permission API
 (no hardcoded list; manage trust via Settings → Collaborators). Otherwise it strips
 `status:ready` → `status:needs-decision`. The admin-promoter check stops a hijacked bot (itself a
 write collaborator) from self-authoring + self-promoting an issue. `/implement-next` likewise
-selects only write-collaborator-authored issues and re-queues failures to `status:deferred`
+selects only issues from those authors and re-queues failures to `status:deferred`
 (never `status:ready`) so the reconciler re-promotes.
 
 ## Labels
@@ -524,7 +524,7 @@ as off-ramps. The refiner only ever reaches `status:refined`; a human applies `s
 which is the gate between refinement and implementation. That is one click: add the label, also to
 several issues at once from the issue list, and the guard removes the earlier status. An admin can
 instead react to a `status:refined` issue with 👍, or with 🚀 to also have an open board start it. The board and the selector then treat it as ready,
-unless it was edited or refined again after the reaction
+unless it was refined again, or edited by someone who is not an admin, after the reaction
 ([the rule](examples/github-live/approved.mjs)). Routing:
 `agent-review`, `review:{passed,changes-requested}`. Holds:
 `do-not-merge` (human stop). The taxonomy is version-controlled in `.github/labels.yml` and synced

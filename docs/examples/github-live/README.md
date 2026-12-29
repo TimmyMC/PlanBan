@@ -67,11 +67,13 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 An admin must approve the issue first, in either way:
 
 - React to a `status:refined` issue with 👍. The board shows it as `ready` after the next sync.
-  With 🚀 instead, an open board also [starts it by itself](#automatic-starts). GitHub keeps the `status:refined` label until work starts. Editing or refining the issue
-  again cancels the approval, so remove the reaction and add it again.
+  With 🚀 instead, an open board also [starts it by itself](#automatic-starts). GitHub keeps the `status:refined` label until work starts.
+  Your own edits, like any admin's, keep the approval. If anyone else edits the issue, or it is refined
+  again, the board moves it to `approve again`: read it, then remove the reaction and add it again.
 - Apply `status:ready`.
 
-A start also needs a trusted author and no open blockers. The only change it makes on GitHub is
+A start also needs a trusted author, meaning someone with write access or one of this repository's
+workflows, and no open blockers. The only change it makes on GitHub is
 replacing that status with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
 
