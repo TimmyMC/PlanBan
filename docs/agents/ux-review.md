@@ -62,6 +62,9 @@ show, such as a real phone or GitHub itself.
    - Is it clear what to do next?
    - Does each key or tap visibly do something, and quickly? Each tool takes a second or two by itself, which doesn't count.
    - Do keys do what you would guess, and the same as in the rest of the program?
+   - Does a new or changed screen show the same things in the same place and with the same look as
+     the others? Put pictures of both next to each other: labels, buttons, headings, selection and
+     messages. A difference without a clear use is a `fix`, not a matter of taste.
    - Do errors say what to do?
    - Does it ask before work could be lost, and otherwise not?
    - Are the words plain, and does the part that matters stay visible when text is cut off?
