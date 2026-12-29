@@ -127,10 +127,19 @@ impl Board {
                     return Some(Action::Refine(Some(key)));
                 }
             }
-            KeyCode::Char('a' | 'c' | 'n' | 'q' | 'r' | 't') => return None,
+            KeyCode::Char('a' | 'c' | 'q' | 'r' | 't') => return None,
             _ => {}
         }
         Some(Action::None)
+    }
+
+    /// What the board of this width uses for issues that need the operator.
+    fn attention_color(&self) -> Color {
+        if self.narrow {
+            Color::Red
+        } else {
+            Color::Yellow
+        }
     }
 
     /// The name of the view with how many issues it has. It never passes a guess for a count.
@@ -146,7 +155,7 @@ impl Board {
         };
         let label = format!("Other issues ({count})");
         if self.others_waiting() > 0 {
-            return format!("! {label}").fg(Color::Yellow);
+            return format!("! {label}").fg(self.attention_color());
         }
         label.into()
     }
@@ -281,10 +290,15 @@ impl Board {
             let edge = || Span::from(if current { "▌ " } else { "  " });
             let from = lines.len();
             let mut first = vec![edge(), key.bold()];
+            // Marked like on the board of this width.
+            let waits = self.needs_attention(row);
+            if waits && !self.narrow {
+                first[1] = format!("! {key}").bold().fg(self.attention_color());
+            }
             if self.refining.contains_key(key) {
                 let state = format!("  {}", self.agent_state(row));
-                first.push(if self.needs_attention(row) {
-                    state.fg(Color::Yellow)
+                first.push(if waits && self.narrow {
+                    state.fg(self.attention_color())
                 } else {
                     state.dim()
                 });
@@ -522,7 +536,15 @@ mod tests {
         assert!(s.contains("! Other issues (2)"), "{s}");
         assert!(s.contains("1 need attention"), "{s}");
         b.set_narrow(true);
-        assert!(screen(&b, 57, 30).contains("1 need you"));
+        let s = screen(&b, 57, 30);
+        assert!(s.contains("1 need you"), "{s}");
+        let line = |text| s.lines().position(|line| line.contains(text)).unwrap();
+        assert_eq!(line("Needs you ─") + 1, line("B-2  refining, needs"), "{s}");
+        // A tap there shows it with its buttons.
+        tap(&mut b, &Target::Card("B-2".to_owned()));
+        assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
+        press(&mut b, KeyCode::Up);
+        tap(&mut b, &Target::Back);
         // The line with the mark leads to the issue it is about, wherever the list was.
         tap(&mut b, &Target::Others);
         assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
@@ -534,7 +556,7 @@ mod tests {
         b.set_narrow(false);
         press(&mut b, KeyCode::Char('a'));
         let s = screen(&b, 130, 24);
-        assert!(s.contains("▌ B-2  refining, needs permission"), "{s}");
+        assert!(s.contains("▌ ! B-2  refining, needs permission"), "{s}");
         assert!(s.contains("Go to refining"), "{s}");
         let go = Action::Refine(Some("B-2".into()));
         assert_eq!(press(&mut b, KeyCode::Char('g')), go);

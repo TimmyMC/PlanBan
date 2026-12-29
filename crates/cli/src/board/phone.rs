@@ -281,8 +281,13 @@ impl Board {
                 match hits.iter().find(|(area, _)| area.contains(at)) {
                     Some((_, Target::Card(key))) if self.others.open => self.select_other(key),
                     Some((_, Target::Card(key))) => {
-                        self.selected = Some(key.clone());
-                        self.focus = 0;
+                        if self.rows.iter().any(|row| row.issue.key == *key) {
+                            self.selected = Some(key.clone());
+                            self.focus = 0;
+                        } else {
+                            self.open_others();
+                            self.select_other(key);
+                        }
                     }
                     Some((_, Target::Others)) => self.open_others(),
                     Some((_, Target::Back)) => self.close_others(),
@@ -600,7 +605,14 @@ impl Board {
     fn group_lines(&self, width: usize) -> (CardLines<'_>, Range<usize>) {
         let mut lines: CardLines = vec![];
         let mut selected = 0..0;
-        for (name, rows) in self.columns() {
+        let mut columns = self.columns();
+        // Those without a card wait here too. A tap shows them in their own list.
+        let mut waiting = self.others();
+        waiting.retain(|row| self.needs_attention(row));
+        if !waiting.is_empty() && columns.first().is_none_or(|(name, _)| *name != NEEDS_YOU) {
+            columns.insert(0, (NEEDS_YOU, vec![]));
+        }
+        for (name, rows) in columns {
             let color = match name {
                 NEEDS_YOU => Color::Red,
                 IN_PROGRESS => Color::Blue,
@@ -665,6 +677,18 @@ impl Board {
                     }
                 }
                 lines.push((Line::default(), None));
+            }
+            if name == NEEDS_YOU {
+                for row in std::mem::take(&mut waiting) {
+                    let key = Some(row.issue.key.as_str());
+                    let state = format!("  {}", self.agent_state(row));
+                    let first = vec!["  ".into(), row.issue.key.as_str().bold(), state.fg(color)];
+                    lines.push((first.into(), key));
+                    for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
+                        lines.push((format!("  {text}").into(), key));
+                    }
+                    lines.push((Line::default(), None));
+                }
             }
         }
         (lines, selected)
