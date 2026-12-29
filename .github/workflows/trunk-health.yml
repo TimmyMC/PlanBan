@@ -40,8 +40,10 @@ jobs:
           newest=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 --json databaseId,event \
             --jq '[.[] | select(.event != "pull_request")][0].databaseId')
           if [ "$RUN_ID" != "$newest" ]; then echo "Run $newest is newer."; exit 0; fi
-          gh run view "$RUN_ID" --json attempt,conclusion \
-            --jq '"attempt=\(.attempt)", "conclusion=\(.conclusion)"' >> "$GITHUB_OUTPUT"
+          # Without a Mac the run isn't a success, although `CI complete` passes.
+          gh run view "$RUN_ID" --json attempt,conclusion,jobs --jq '"attempt=\(.attempt)", "conclusion=\(
+            if any(.jobs[]; .name == "CI complete" and .conclusion == "success") then "success"
+            else .conclusion end)"' >> "$GITHUB_OUTPUT"
 
       - name: Retry once, then ask for a fix
         if: steps.ci.outputs.conclusion == 'failure'

@@ -274,6 +274,22 @@ fn check(name: &str, conclusion: &str, day: u32) -> serde_json::Value {
 }
 
 #[test]
+fn review_ignores_a_missing_mac_only_once_ci_accepts_it() {
+    for (ci, text) in [
+        ("SUCCESS", "#1 approved"),
+        ("FAILURE", "#1 failed: Test (macOS), CI complete"),
+        ("", "#1 failed: Test (macOS)"),
+    ] {
+        let checks = [
+            check("Test (macOS)", "CANCELLED", 1),
+            check("CI complete", ci, 1),
+        ];
+        let printed = review(json!([pull(1, json!({"checks": checks}))]), 0);
+        assert_eq!(printed["text"], text);
+    }
+}
+
+#[test]
 fn review_reports_the_first_state_that_applies() {
     let failed = check("Lint & test", "FAILURE", 1);
     let cancelled = check("Docs", "CANCELLED", 1);

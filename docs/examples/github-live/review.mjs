@@ -10,6 +10,8 @@ import { graphql } from "./graphql.mjs";
 const COLORS = { OPEN: "3fb950", MERGED: "a371f7", CLOSED: "f85149" };
 // The owner clears this check by approving the pull request, once Claude's review asks for it.
 const GATE = "Gate integrity";
+// `CI complete` passes without this check when GitHub had no Mac for it.
+const MAC = "Test (macOS)";
 // How long GitHub may take to rerun the gate before that needs a look.
 const RERUN_WAIT = 10 * 60_000;
 const PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
@@ -106,7 +108,8 @@ function progress(pull, branch) {
   if (pull.reviewDecision === "CHANGES_REQUESTED") return ["changes requested", true, true];
   if (pull.mergeable === "CONFLICTING") return ["has conflicts", true, true];
   const checks = latestChecks(pull);
-  const failed = checks.filter((check) => check.failed);
+  const ciPassed = checks.some((check) => check.name === "CI complete" && !check.running && !check.failed);
+  const failed = checks.filter((check) => check.failed && !(ciPassed && check.name === MAC));
   const running = checks.some((check) => check.running);
   const approved = Date.parse(ownerApproval(pull));
   if (!approved && asksOwner(pull) && failed.every((check) => check.name === GATE)) return ["needs your approval", true];

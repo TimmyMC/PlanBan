@@ -4,9 +4,9 @@ name: Auto-merge
 # and a designated reviewer or the owner approves. The owner's own PRs need no approval here.
 #
 # Two triggers, one decision:
-#   * workflow_run (CI complete, CodeQL or Gate integrity success) — the original path.
-#     Gating here means every CI job already finished green before merge is even
-#     considered; no ordering footgun, no dependence on branch-protection settings.
+#   * workflow_run (CI complete finished, or CodeQL or Gate integrity passed) — the original path.
+#     The merge step waits for the `CI complete` job, which passes only if every CI job
+#     that applies did; no ordering footgun, no dependence on branch-protection settings.
 #   * pull_request_review (submitted) — needed because an approval usually lands
 #     *after* CI finished, so the workflow_run that validated the code ran before
 #     the approval existed. Re-checking on the approval closes that gap.
@@ -52,10 +52,11 @@ jobs:
     # workflow_run: a successful run for a PR. The gate guard runs on pull_request_target,
     # and again once the owner approves what it found. review: an approval landing
     # after CI already finished. The merge step re-verifies everything either way.
+    # Without a Mac the CI run isn't a success, so its `CI complete` job decides below.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.name == 'CI complete') &&
        (github.event.workflow_run.event == 'pull_request' ||
         github.event.workflow_run.event == 'pull_request_target' ||
         github.event.workflow_run.event == 'dynamic')) ||
@@ -136,11 +137,18 @@ jobs:
 
           # 5) Trunk must be green, unless this PR was tested on top of it.
           # A retry stays red until it passes.
-          trunk=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 \
-            --json event,conclusion,attempt --jq '[.[] | select(.event != "pull_request")
-              | if .conclusion == "success" or .conclusion == "failure" then .conclusion
-                elif .attempt > 1 then "failure" else empty end][0] // "none"')
-          if [ "$trunk" = "failure" ]; then
+          # Without a Mac a run isn't a success, but its `CI complete` job passes.
+          runs=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 \
+            --json event,conclusion,attempt,databaseId --jq '.[] | select(.event != "pull_request")
+              | "\(.databaseId) \(.attempt) \(.conclusion)"')
+          red=false
+          while read -r run attempt result; do
+            if [ -z "$run" ] || [ "$result" = "success" ]; then break; fi
+            ci=$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "CI complete") | .conclusion')
+            if [ "$ci" = "success" ]; then break; fi
+            if [ "$result" = "failure" ] || [ "$attempt" -gt 1 ]; then red=true; break; fi
+          done <<< "$runs"
+          if [ "$red" = "true" ]; then
             behind=$(gh api "repos/$GH_REPO/compare/trunk...$head" --jq .behind_by)
             if [ "$behind" != 0 ]; then
               echo "Trunk is red and PR #$pr is $behind commits behind it — wait."; exit 0

@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
-from ci_policy import jobs_pass, next_unreviewed, only_pins, requeue, review, review_ready, verdict, wants_review, wants_trial
+from ci_policy import (jobs_pass, next_unreviewed, no_mac, only_pins, requeue, review, review_ready, verdict, wants_review,
+                       wants_trial)
 
 
 class RequiredJobs(unittest.TestCase):
@@ -23,7 +24,7 @@ class RequiredJobs(unittest.TestCase):
         jobs["frontend"] = {"result": "skipped"}
         self.assertTrue(jobs_pass(jobs))
         for job in jobs:
-            for result in ("failure", "cancelled", "skipped"):
+            for result in ("failure", "cancelled", "skipped", "abandoned"):
                 if job == "frontend" and result == "skipped":
                     continue
                 with self.subTest(job=job, result=result):
@@ -32,6 +33,23 @@ class RequiredJobs(unittest.TestCase):
         self.assertFalse(jobs_pass(jobs))
         del flags["frontend"]
         self.assertFalse(jobs_pass(jobs))
+
+    def test_only_a_mac_that_github_never_provided_is_forgiven(self):
+        def forgiven(result, *steps, name="Test (macOS)"):
+            pages = [{"jobs": [{"name": "Lint & test", "steps": []}]}, {"jobs": [{"name": name, "steps": s} for s in steps]}]
+            with patch("ci_policy.gh", return_value=pages), patch.dict(os.environ, GITHUB_RUN_ID="1"):
+                return no_mac({"test-macos": {"result": result}})
+        self.assertTrue(forgiven("abandoned", []))
+        self.assertTrue(forgiven("abandoned", [], []))
+        for result in ("failure", "cancelled", "skipped", "success"):
+            self.assertFalse(forgiven(result, []))
+        # A machine that stopped responding during the tests, and a job that can't be found.
+        self.assertFalse(forgiven("abandoned", [{"name": "Test"}]))
+        # A rerun without a Mac doesn't undo an earlier failure.
+        self.assertFalse(forgiven("abandoned", [{"name": "Test"}], []))
+        self.assertFalse(forgiven("abandoned"))
+        self.assertFalse(forgiven("abandoned", [], name="Renamed"))
+        self.assertFalse(no_mac({}))
 
 
 class Reviewer(unittest.TestCase):
