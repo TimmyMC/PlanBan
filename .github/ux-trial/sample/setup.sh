@@ -2,6 +2,19 @@
 # Runs in the box: turns the sample project into a Git repository with a local remote.
 set -eu
 cp /trial/.github/ux-trial/sample/agent.mjs /trial/agent.mjs
+# Screenshots of the box lack pictures. Without the size of a cell, Clabby shows labels as text.
+mv /trial/clabby /trial/clabby-program
+cat > /trial/clabby <<'END'
+#!/bin/sh
+CLABBY_REX="sh /trial/rex.sh $CLABBY_REX" exec /trial/clabby-program "$@"
+END
+cat > /trial/rex.sh <<'END'
+# Gets the real command, then its arguments: block call -s SESSION -b BLOCK size
+for last; do :; done
+case "$*" in *" block call "*) [ "$last" != size ] || exit 1 ;; esac
+exec "$@"
+END
+chmod +x /trial/clabby
 cd /trial/docs/examples/jira
 cat /trial/.github/ux-trial/sample/start.toml >> clabby.toml
 # The tracker also reports issues without a place on the board.
