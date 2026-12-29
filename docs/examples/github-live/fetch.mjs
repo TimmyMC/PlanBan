@@ -38,15 +38,15 @@ function fetchAdmins() {
 
 function normalize(issue) {
   const key = `GH-${issue.number}`;
-  if (issue.labels.pageInfo.hasNextPage !== false || issue.blockedBy.pageInfo.hasNextPage !== false) {
-    throw new Error(`${key} has incomplete labels or blockers`);
-  }
+  if (issue.labels.pageInfo.hasNextPage !== false) throw new Error(`${key} has incomplete labels`);
   const names = issue.labels.nodes.map(({ name }) => name);
   const labels = issue.labels.nodes.map(({ name, color }) => (color ? { name, color } : name));
   const statuses = names.filter(name => name.startsWith("status:"));
   // Nobody but the operator can say which of several statuses is right.
   const malformed = statuses.length > 1 || statuses[0] === "status:";
-  const other = malformed || (names.includes("roadmap") && statuses.length === 0);
+  const row = { key, title: issue.title, url: issue.url, labels };
+  if (malformed || (names.includes("roadmap") && statuses.length === 0)) return row;
+  if (issue.blockedBy.pageInfo.hasNextPage !== false) throw new Error(`${key} has incomplete blockers`);
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
   if (status === "refined" && hasReaction(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
   // The existing tracker map supports labels but has no dependency field.
@@ -58,7 +58,7 @@ function normalize(issue) {
       .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
     labels.push(`blocked by ${ref}`);
   }
-  return { key, title: issue.title, url: issue.url, status: other ? undefined : status, labels };
+  return { ...row, status };
 }
 
 try {

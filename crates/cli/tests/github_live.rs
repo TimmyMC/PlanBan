@@ -72,10 +72,13 @@ fn every_open_issue_is_on_the_board_or_among_the_others() {
     fixture.write_str(&json!([before]).to_string()).unwrap();
     cli(&tmp).arg("sync").assert().success();
 
+    // Without a card nobody sees its blockers, so they can't fail the sync.
+    let mut shelved = issue(2, &["roadmap"]);
+    shelved["blockedBy"]["pageInfo"]["hasNextPage"] = json!(true);
     let pages = json!([
         page(
             vec![
-                issue(2, &["roadmap"]),
+                shelved,
                 issue(7, &["status:ready", "status:blocked"]),
                 issue(3, &[]),
             ],
