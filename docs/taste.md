@@ -35,4 +35,6 @@ When you can't tell what they would prefer, make the choice you can best defend,
 if they might have chosen differently. Ask when a wrong guess would be costly or hard to undo.
 When you review, say what a person would notice, not which line of this page it breaks.
 
+They would rather not break what people already use when a good design can avoid it. But they would sooner break it than live with tech debt.
+
 Add to this page only what they have said and agreed to, and keep it short.

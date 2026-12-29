@@ -177,7 +177,7 @@ class GateGuard(unittest.TestCase):
                  if line and not line.startswith("#")]
         self.assertTrue(all(owner == ["@TimmyMC"] for _, *owner in rules), rules)
         owned = [path[1:] for path, _ in rules]
-        for path in ("scripts/gate-guard.sh", ".github/CODEOWNERS", "docs/CONSTITUTION.md",
+        for path in ("scripts/gate-guard.sh", ".github/CODEOWNERS", ".github/release.py", "docs/CONSTITUTION.md",
                      ".github/workflows/agent-review.yml", ".github/workflows/gate-integrity.yml"):
             self.assertIn(path, owned)
         tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout

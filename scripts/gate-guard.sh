@@ -135,7 +135,7 @@ fi
 
 # 6) Files that only the owner may approve: the reviewer, this guard and the rules they enforce.
 #    .github/CODEOWNERS has the same list, and a test compares them.
-owner_only='^(\.github/(CODEOWNERS|ci_policy\.py|workflows/(agent-review|gate-integrity)\.yml)|scripts/gate-guard\.sh|docs/CONSTITUTION\.md)$'
+owner_only='^(\.github/(CODEOWNERS|ci_policy\.py|release\.py|workflows/(agent-review|gate-integrity)\.yml)|scripts/gate-guard\.sh|docs/CONSTITUTION\.md)$'
 while IFS= read -r f; do
   add "only the owner may approve a change to $f"
 done < <(printf '%s\n' "$changed_files" | grep -E "$owner_only")

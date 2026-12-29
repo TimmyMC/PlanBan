@@ -1,0 +1,107 @@
+name: Build and attest Clabby
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/trunk' && github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2025
+            asset: clabby-windows-x64.exe
+            ext: .exe
+          - runner: macos-15
+            asset: clabby-macos-arm64
+          - runner: ubuntu-24.04
+            asset: clabby-linux-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          CLABBY_RELEASE: ${{ inputs.version }} (${{ github.sha }})
+          ASSET: ${{ matrix.asset }}
+        run: |
+          cargo build --locked --release --bin clabby
+          mkdir out
+          cp target/release/clabby${{ matrix.ext }} "out/$ASSET"
+          test "$("out/$ASSET" --version)" = "clabby $CLABBY_RELEASE"
+          cargo tree --locked -p clabby --edges normal,build --prefix none --format '{p}' |
+            python3 scripts/sbom.py > "out/$ASSET.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-${{ matrix.asset }}
+          path: out/
+          overwrite: true
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: builds
+      - name: Record the exact bytes being signed
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir dist
+          cp builds/clabby-{windows-x64.exe,macos-arm64,linux-x64} dist/
+          cd dist
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          checksums = {p.name: hashlib.file_digest(p.open('rb'), 'sha256').hexdigest()
+                       for p in pathlib.Path('.').glob('clabby-*')}
+          pathlib.Path('release.json').write_text(json.dumps(dict(
+              version=os.environ['VERSION'], commit=os.environ['GITHUB_SHA'], sha256=checksums), indent=2))
+          PY
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: provenance
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: sbom0
+        with:
+          subject-path: dist/clabby-windows-x64.exe
+          sbom-path: builds/clabby-windows-x64.exe.cdx.json
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: sbom1
+        with:
+          subject-path: dist/clabby-macos-arm64
+          sbom-path: builds/clabby-macos-arm64.cdx.json
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: sbom2
+        with:
+          subject-path: dist/clabby-linux-x64
+          sbom-path: builds/clabby-linux-x64.cdx.json
+          create-storage-record: false
+      - run: |
+          cp "${{ steps.provenance.outputs.bundle-path }}" dist/provenance.jsonl
+          cp "${{ steps.sbom0.outputs.bundle-path }}" dist/clabby-windows-x64.exe.sbom.jsonl
+          cp "${{ steps.sbom1.outputs.bundle-path }}" dist/clabby-macos-arm64.sbom.jsonl
+          cp "${{ steps.sbom2.outputs.bundle-path }}" dist/clabby-linux-x64.sbom.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed
+          path: dist/
+          overwrite: true

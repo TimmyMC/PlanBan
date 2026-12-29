@@ -4,6 +4,7 @@
 # Claude's review decides on every other change to tests, CI and gates (docs/agent-pipeline.md#gates).
 /.github/CODEOWNERS                     @TimmyMC
 /.github/ci_policy.py                   @TimmyMC
+/.github/release.py                     @TimmyMC
 /.github/workflows/agent-review.yml     @TimmyMC
 /.github/workflows/gate-integrity.yml   @TimmyMC
 /scripts/gate-guard.sh                  @TimmyMC

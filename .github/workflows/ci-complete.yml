@@ -103,6 +103,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v7
+      - run: python scripts/test-install.py
 
       - name: Install Rust
         run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
@@ -143,6 +144,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v7
+      - run: python3 scripts/test-install.py
 
       - name: Install Rust
         run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
@@ -254,6 +256,7 @@ jobs:
 
       - name: Test the box for trials
         run: node --test .github/ux-trial/trial.test.mjs
+      - run: python3 scripts/test-install.py
 
       # agent-review.yml lets an agent use this program before the code review.
       - name: Pack the program for a trial

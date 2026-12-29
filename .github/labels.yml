@@ -127,3 +127,13 @@
 - name: "javascript"
   color: "168700"
   description: "Pull requests that update javascript code"
+
+- name: "semver:major"
+  color: "b71c1c"
+  description: "Breaking change (minor before 1.0)."
+- name: "semver:minor"
+  color: "1976d2"
+  description: "Backward-compatible feature."
+- name: "semver:patch"
+  color: "388e3c"
+  description: "Backward-compatible fix."

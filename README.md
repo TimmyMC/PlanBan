@@ -72,6 +72,33 @@ Everything external is a **command template** — no tracker, VCS host, or agent
 hardcoded (Constitution §5, §11). The engine (`clabby-core`) has no UI dependency;
 the CLI with its terminal board is a thin driver, and so is the desktop app.
 
+## Install or update
+
+Run the same command again for the latest release. No Rust, checkout or login is needed.
+
+Windows x64 (PowerShell)
+
+```powershell
+Invoke-Expression (Invoke-RestMethod https://raw.githubusercontent.com/TimmyMC/PlanBan/trunk/scripts/install.ps1)
+```
+
+Apple Silicon macOS or x64 Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/TimmyMC/PlanBan/trunk/scripts/install.sh | sh
+```
+
+Open a new terminal and run `clabby --version`. The installer checks SHA-256 before
+replacing Clabby. With a signed-in GitHub CLI it also verifies build provenance.
+To check a download yourself, save `provenance.jsonl` from the same release beside
+the binary and run this with its filename (no login needed).
+
+```sh
+gh attestation verify clabby-linux-x64 --bundle provenance.jsonl --repo TimmyMC/PlanBan --signer-workflow TimmyMC/PlanBan/.github/workflows/build-release.yml --source-ref refs/heads/trunk --deny-self-hosted-runners
+```
+
+See [how releases are versioned](docs/releases.md).
+
 ## Quickstart (offline demo, no credentials)
 
 Requires the Rust toolchain and Node.js (the demo's fake tracker is a node script).

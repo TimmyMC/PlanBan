@@ -38,6 +38,7 @@ ci: &ci
 # already covers it. docs/cli holds the transcripts that `cli_docs.rs` runs. `&toolchain`
 # is shared with the desktop crate below.
 rust: &rust
+  - 'scripts/*install*'
   - 'crates/**'
   - 'docs/cli/**'
   - 'Cargo.toml'
