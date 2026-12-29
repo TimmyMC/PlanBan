@@ -513,8 +513,12 @@ by a repo admin** (the human go-decision) — both read live from the collaborat
 (no hardcoded list; manage trust via Settings → Collaborators). Otherwise it strips
 `status:ready` → `status:needs-decision`. The admin-promoter check stops a hijacked bot (itself a
 write collaborator) from self-authoring + self-promoting an issue. `/implement-next` likewise
-selects only issues from those authors, or from this repository's workflows with an admin's reaction, and re-queues failures to `status:deferred`
-(never `status:ready`) so the reconciler re-promotes.
+selects only issues from those authors, or from this repository's workflows. It re-queues failures
+to `status:deferred` (never `status:ready`) so the reconciler re-promotes.
+
+A workflow's issue starts only with an admin's 👍 or 🚀. A workflow can add `status:ready` without
+the guard noticing, so the label doesn't count there. After a failed attempt, the reconciler puts such
+an issue back to `status:refined`, and the board asks for a new reaction.
 
 ## Labels
 

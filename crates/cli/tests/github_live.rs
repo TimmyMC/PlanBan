@@ -119,7 +119,7 @@ fn a_canceled_approval_is_shown_until_an_admin_approves_again() {
         ("dev", "other", "refined"),
     ] {
         row["edits"] = json!({"nodes":[
-            {"editedAt":"2026-01-03T00:00:00Z","editor":{"login":editor}}]});
+            {"createdAt":"2026-01-03T00:00:00Z","actor":{"login":editor}}]});
         tmp.child("pages.json")
             .write_str(&json!([page(vec![row.clone()], false)]).to_string())
             .unwrap();

@@ -122,7 +122,7 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
 fn only_the_approvers_own_changes_keep_the_approval() {
     let changed = |edits: &[(&str, &str)], renames: &[(&str, &str)]| {
         let mut issue = rocketed(1, "boss", "2026-01-03T00:00:00Z");
-        let edit = |(who, at): &(&str, &str)| json!({"editedAt": at, "editor": {"login": who}});
+        let edit = |(who, at): &(&str, &str)| json!({"createdAt": at, "actor": {"login": who}});
         let rename = |(who, at): &(&str, &str)| json!({"createdAt": at, "actor": {"login": who}});
         issue["edits"] = json!({"nodes": edits.iter().map(edit).collect::<Vec<_>>()});
         issue["renamed"] = json!({"nodes": renames.iter().map(rename).collect::<Vec<_>>()});
@@ -145,7 +145,9 @@ fn only_the_approvers_own_changes_keep_the_approval() {
     let mut unknown = changed(&[("boss", later)], &[]);
     unknown["lastEditedAt"] = json!(last);
     let mut deleted_user = changed(&[("boss", later)], &[]);
-    deleted_user["edits"]["nodes"][0]["editor"] = json!(null);
+    deleted_user["edits"]["nodes"][0]["actor"] = json!(null);
+    let mut undated = changed(&[("boss", later), ("dev", before)], &[]);
+    undated["edits"]["nodes"][1]["createdAt"] = json!(null);
     for canceled in [
         changed(&[("dev", later)], &[]),
         // Also by another admin.
@@ -157,10 +159,11 @@ fn only_the_approvers_own_changes_keep_the_approval() {
         changed(&[("boss", later); 100], &[]),
         unknown,
         deleted_user,
+        undated,
     ] {
         select(&[canceled], &["1"])
             .code(1)
-            .stderr(predicate::str::contains("edited by someone else"));
+            .stderr(predicate::str::contains("an edit by someone else"));
     }
 }
 

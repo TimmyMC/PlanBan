@@ -1,6 +1,6 @@
 // Print an issue for an implementer: its text, and only the comments from write
-// collaborators and from this repository's workflows, such as the refiner. On a public repository anyone can comment, also
-// after an admin approved the issue.
+// collaborators and from this repository's workflows, such as the refiner. On a public
+// repository anyone can comment, also after an admin approved the issue.
 //
 // Usage: node scripts/read-issue.mjs NUMBER
 import { execFileSync } from "node:child_process";

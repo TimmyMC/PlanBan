@@ -131,7 +131,7 @@ function rejection(source, trusted, admins, issue) {
   if (!workflow && !trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
   if (!labels.includes("status:ready") && !approved(issue, admins))
-    return "not status:ready, and no admin thumbs up or rocket since it was last refined, or edited by someone else.";
+    return "not status:ready, and no admin thumbs up or rocket that still counts. Refining it, or an edit by someone else, cancels one.";
   if (auto && !autoStart(issue, admins)) return "no admin rocket.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);
