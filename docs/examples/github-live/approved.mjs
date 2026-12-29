@@ -34,7 +34,7 @@ export const autoStart = (issue, admins) => current(issue, admins, issue.rockets
 function current(issue, admins, given) {
   const refined = (issue.labeled?.nodes ?? []).filter((e) => e.label?.name === "status:refined");
   if (!refined.length) return false;
-  const time = (at) => new Date(at).getTime(); // NaN if missing, which no reaction is newer than
+  const time = (at) => new Date(at ?? NaN).getTime(); // NaN if missing, which no reaction is newer than
   const edited = time(issue.lastEditedAt ?? 0);
   const edits = issue.edits?.nodes ?? [];
   // An edit that the history doesn't show could be anyone's.
