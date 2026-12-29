@@ -35,12 +35,12 @@ trunk is green, eligible PRs merge.
 > auto-merge only waits for checks that *branch protection* lists as required — so
 > if protection isn't set up (or is set up after the fact), a PR can merge *before
 > checks finish*. The auto-merge workflow instead triggers on `workflow_run` of CI
-> completing `success`, so by the time it runs, all jobs below are already
-> green. No dependency on settings being configured in the right order.
+> finishing and then requires its `CI complete` job, which checks the CI jobs
+> below. No dependency on settings being configured in the right order.
 
 ## What gates a merge
 
-The auto-merge job starts only after **every** CI job passes:
+A PR merges only after **every** CI job that applies passes. The one exception is below the table.
 
 | Check (CI job name) | What it enforces                                           |
 | ------------------- | ---------------------------------------------------------- |
