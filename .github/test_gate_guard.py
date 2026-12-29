@@ -124,6 +124,9 @@ class GateGuard(unittest.TestCase):
         for line in ("continue-on-error: true", "if: false"):
             self.catches("skip/disable", "action.yml", f"{line}\n")
         self.catches("skip/disable", "test.py", "@pytest.mark.xfail\n")
+        self.catches("skip/disable", "crates/cli/tests/cli_docs.rs", TEST + 'fn f(t: trycmd::TestCases) {\n    t.skip("a.md");\n}\n')
+        # An iterator's method.
+        self.passes({"src/lib.rs": TEST + "fn f(mut it: Chars) {\n    it.skip(1);\n    it\n        .skip(1);\n}\n"})
 
     def test_a_lower_threshold(self):
         path = "ui/vite.config.ts"
