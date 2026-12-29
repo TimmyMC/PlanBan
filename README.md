@@ -140,6 +140,7 @@ script; worktree tests use git). On Linux they also need `tmux` 3.4 or newer.
 CI (`.github/workflows/ci-complete.yml`) path-filters each PR and runs only what's relevant:
 
 - **`Lint & test`** — `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, unused dependencies (`cargo machete`), and `cargo test --workspace`.
+- **`Test (macOS)`** — `cargo test --workspace` on Apple Silicon.
 - **`Coverage`** — `cargo llvm-cov` with a floor of 85% of Rust lines, set in [`coverage-thresholds.json`](.github/coverage-thresholds.json).
 - **`Frontend`** — the frontend `tsc`/`vite` build, Biome lint, Vitest with coverage floors, and the Playwright board suite.
 - **`Board on Linux`** — runs the terminal board in a real terminal (`tmux`), and tests the box for [trials](docs/agent-pipeline.md#trial).

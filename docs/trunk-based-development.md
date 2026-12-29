@@ -35,7 +35,7 @@ trunk is green, eligible PRs merge.
 > auto-merge only waits for checks that *branch protection* lists as required — so
 > if protection isn't set up (or is set up after the fact), a PR can merge *before
 > checks finish*. The auto-merge workflow instead triggers on `workflow_run` of CI
-> completing `success`, so by the time it runs, all four jobs below are already
+> completing `success`, so by the time it runs, all jobs below are already
 > green. No dependency on settings being configured in the right order.
 
 ## What gates a merge
@@ -45,6 +45,7 @@ The auto-merge job starts only after **every** CI job passes:
 | Check (CI job name) | What it enforces                                           |
 | ------------------- | ---------------------------------------------------------- |
 | `Lint & test`       | `cargo fmt --check`, `clippy -D warnings`, full test suite |
+| `Test (macOS)`      | full Rust test suite on Apple Silicon                      |
 | `Coverage`          | `cargo llvm-cov --fail-under-lines 80`                     |
 | `Board on Linux`    | the terminal board in a real terminal (`tmux`)             |
 | `Frontend`          | frontend `tsc`+`vite` build, Biome lint, Playwright e2e    |

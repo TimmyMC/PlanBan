@@ -16,17 +16,13 @@
 
 use std::path::Path;
 
-use std::future::Future;
-use std::pin::Pin;
-
 use chrono::{DateTime, Utc};
+use deadpool::managed::{Manager, Metrics, Object, Pool, RecycleResult};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::result::{ConnectionError, ConnectionResult};
 use diesel::sqlite::SqliteConnection;
 use diesel::upsert::excluded;
-use diesel_async::pooled_connection::deadpool::{Object, Pool};
-use diesel_async::pooled_connection::{AsyncDieselConnectionManager, ManagerConfig};
 use diesel_async::sync_connection_wrapper::SyncConnectionWrapper;
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
@@ -56,9 +52,34 @@ const CONNECTION_PRAGMAS: &str = "PRAGMA busy_timeout = 5000; \
 /// (each runs on `spawn_blocking`).
 type AsyncConn = SyncConnectionWrapper<SqliteConnection>;
 
+/// Opens connections to the database at this URL.
+///
+/// `diesel-async` has a manager too, but before each reuse it looks for an open transaction.
+/// That panics while a query that nobody waits for any more is still running. The connection's
+/// own lock makes the next query wait instead.
+// ponytail: only safe while nothing here uses a transaction, which could be left open.
+struct Connections(String);
+
+impl Manager for Connections {
+    type Type = AsyncConn;
+    type Error = ConnectionError;
+
+    async fn create(&self) -> ConnectionResult<AsyncConn> {
+        let mut conn = AsyncConn::establish(&self.0).await?;
+        conn.batch_execute(CONNECTION_PRAGMAS)
+            .await
+            .map_err(ConnectionError::CouldntSetupConfiguration)?;
+        Ok(conn)
+    }
+
+    async fn recycle(&self, _: &mut AsyncConn, _: &Metrics) -> RecycleResult<ConnectionError> {
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Db {
-    pool: Pool<AsyncConn>,
+    pool: Pool<Connections>,
 }
 
 /// Parameters for [`Db::insert_session`], grouped so the call site reads as named
@@ -304,16 +325,13 @@ impl Db {
             .await
             .map_err(|e| Error::other(format!("migration task panicked: {e}")))??;
 
-        let mut config: ManagerConfig<AsyncConn> = ManagerConfig::default();
-        config.custom_setup = Box::new(|url| setup_connection(url));
-        let manager = AsyncDieselConnectionManager::<AsyncConn>::new_with_config(url, config);
-        let pool = Pool::builder(manager)
+        let pool = Pool::builder(Connections(url))
             .build()
             .map_err(|e| Error::other(format!("db pool build: {e}")))?;
         Ok(Db { pool })
     }
 
-    async fn conn(&self) -> Result<Object<AsyncConn>> {
+    async fn conn(&self) -> Result<Object<Connections>> {
         self.pool
             .get()
             .await
@@ -854,21 +872,6 @@ fn run_migrations(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Establish a pooled async connection with the per-connection PRAGMAs applied
-/// (notably `busy_timeout`, which must be set on every connection).
-fn setup_connection(
-    url: &str,
-) -> Pin<Box<dyn Future<Output = ConnectionResult<AsyncConn>> + Send>> {
-    let url = url.to_owned();
-    Box::pin(async move {
-        let mut conn = AsyncConn::establish(&url).await?;
-        conn.batch_execute(CONNECTION_PRAGMAS)
-            .await
-            .map_err(ConnectionError::CouldntSetupConfiguration)?;
-        Ok(conn)
-    })
-}
-
 // ---- row -> model mappers ---------------------------------------------------
 
 fn row_to_issue(r: IssueRow) -> Result<Issue> {
@@ -953,4 +956,24 @@ fn row_to_step_run(r: StepRunRow) -> Result<StepRun> {
         stderr: r.stderr,
         created_at: parse_ts(&r.created_at),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As when the board quits while it reads.
+    #[tokio::test]
+    async fn an_abandoned_query_does_not_break_the_next_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::connect(tmp.path().join("clabby.db")).await.unwrap();
+        let mut conn = db.conn().await.unwrap();
+        let slow = conn.spawn_blocking(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(())
+        });
+        drop(slow);
+        drop(conn);
+        assert!(db.list_issues().await.unwrap().is_empty());
+    }
 }

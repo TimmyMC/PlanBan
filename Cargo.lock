@@ -253,6 +253,7 @@ name = "clabby-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "deadpool",
  "diesel",
  "diesel-async",
  "diesel_migrations",
@@ -595,7 +596,6 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7fcc26599f590c7e5b182a05061cfb445f216bb069df72eb31f38cffde8ca598"
 dependencies = [
- "deadpool",
  "diesel",
  "futures-core",
  "futures-util",

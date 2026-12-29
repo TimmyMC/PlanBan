@@ -6,7 +6,7 @@
 #   Path changed                          | Lint&test | Coverage | Frontend | Desktop
 #   --------------------------------------|-----------|----------|----------|---------
 #   crates/**, Cargo.*, diesel.toml       |    run    |   run    |    -     |   run
-#   rust-toolchain.toml                   |    run    |   run    |    -     |   run
+#   rust-toolchain.toml, .cargo/config    |    run    |   run    |    -     |   run
 #   docs/cli/**, .github/ux-trial/**      |    run    |   run    |    -     |   run
 #   ui/**                                 |    -      |    -     |   run    |   run
 #   src-tauri/**                          |    -      |    -     |    -     |   run
@@ -16,7 +16,7 @@
 #     .cargo/mutants.toml                 |           |          |          |
 #   other docs/** (+ examples), *.md      |    -      |    -     |    -     |    -
 #
-# `Board on Linux` runs whenever Lint&test does.
+# `Test (macOS)` and `Board on Linux` run whenever Lint&test does.
 #
 # The `ci-complete` aggregator always runs and is the required status check for these jobs, so a
 # PR that skips every job above still reports green.
@@ -42,6 +42,7 @@ rust: &rust
   - 'docs/cli/**'
   - 'Cargo.toml'
   - 'Cargo.lock'
+  - '.cargo/config.toml'
   - '.github/ux-trial/**'
   - &toolchain 'rust-toolchain.toml'
   - *ci

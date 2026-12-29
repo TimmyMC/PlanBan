@@ -40,8 +40,9 @@ Two deliberate emphases, both from the Constitution:
 ## Which gate catches what
 
 These run *inside* the existing `Lint & test` and `Frontend` CI jobs — no separate required
-check, no ruleset dependency. Each turns a value into deterministic teeth. Only the board in a
-real terminal and the box for trials have their own job, `Board on Linux`.
+check, no ruleset dependency. Each turns a value into deterministic teeth. `Test (macOS)` repeats
+the Rust tests on Apple Silicon. Only the board in a real terminal and the box for trials have
+their own job, `Board on Linux`.
 
 - **CLI command + flag coverage** — `crates/cli/tests/use_case_coverage.rs` walks the clap
   command tree (the single source of truth, exposed via `clabby::use_case_keys()`) and **fails

@@ -98,7 +98,7 @@ jobs:
     name: Lint & test
     needs: changes
     # Windows matches the dev environment and the cfg(windows) cmd-quoting path.
-    # (Adding an ubuntu leg to exercise the sh path is tracked in BACKLOG.md.)
+    # `Test (macOS)` covers the sh path.
     runs-on: windows-latest
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -132,6 +132,28 @@ jobs:
       # Cargo.toml rather than suppressed here.
       - name: Unused dependencies (cargo-machete)
         run: cargo machete
+
+      - name: Test
+        run: cargo test --workspace
+
+  test-macos:
+    name: Test (macOS)
+    needs: changes
+    runs-on: macos-latest # Apple Silicon
+    if: needs.changes.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update # the version and components in rust-toolchain.toml
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node (offline fake tracker in the black-box tests)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
 
       - name: Test
         run: cargo test --workspace
@@ -366,7 +388,7 @@ jobs:
 
   ci-complete:
     name: CI complete
-    needs: [changes, secret-scan, markdown-links, check, coverage, board-linux, frontend, desktop]
+    needs: [changes, secret-scan, markdown-links, check, test-macos, coverage, board-linux, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
     steps:

@@ -81,8 +81,8 @@ jobs:
 
             Make the smallest fix that keeps what both PRs intended. If you can't, revert the
             commit that broke trunk. Never delete, skip or weaken a test, lint or threshold, and
-            don't touch .github/. This runner is Linux and CI is Windows, so a test may fail here
-            for that reason alone; the PR's own CI decides.
+            don't touch .github/. This runner is Linux and CI runs on Windows and macOS, so a test may
+            fail here for that reason alone; the PR's own CI decides.
 
             Then create the branch ${{ env.BRANCH }}, commit, push it, and run `gh pr create
             --base trunk`. In the body give the cause, the fix, what you checked, and the link to
