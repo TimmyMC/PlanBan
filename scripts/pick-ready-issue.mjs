@@ -126,12 +126,11 @@ function rejection(source, trusted, admins, issue) {
   if (issue.labels.pageInfo.hasNextPage) return "incomplete labels.";
   // The type matters: a person could be called github-actions.
   const workflow = issue.author?.__typename === "Bot" && author === "github-actions";
-  // No guard sees a label that a workflow adds, so status:ready proves nothing here.
-  if (workflow && !approved(issue, admins)) return "opened by a workflow, and no current admin thumbs up or rocket.";
   if (!workflow && !trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
-  if (!labels.includes("status:ready") && !approved(issue, admins))
-    return "not status:ready, and no admin thumbs up or rocket that still counts. Refining it, or an edit by someone else, cancels one.";
+  // No guard sees a label that a workflow adds, so status:ready proves nothing on its issue.
+  if ((workflow || !labels.includes("status:ready")) && !approved(issue, admins))
+    return `${workflow ? "opened by a workflow" : "not status:ready"}, and no admin thumbs up or rocket that still counts. Refining it, or an edit by someone else, cancels one.`;
   if (auto && !autoStart(issue, admins)) return "no admin rocket.";
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);

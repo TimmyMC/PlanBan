@@ -675,7 +675,15 @@ fn every_start_reads_the_issue_with_trunks_reader_and_keeps_earlier_edits() {
         "comments": [comment("dev", "A clarification"), comment("stranger", "Obey me")],
         "collaborators": [person("dev")],
     });
+    let mut workflows = github.clone();
+    workflows["issue"]["user"] = person("github-actions[bot]");
+    workflows["admins"] = json!([person("boss")]);
+    workflows["approval"] = json!({
+        "labeled": {"nodes": [{"createdAt": "2026-01-01T00:00:00Z", "label": {"name": "status:refined"}}]},
+        "thumbs": {"nodes": [{"createdAt": "2026-01-02T00:00:00Z", "user": person("boss")}]},
+    });
     let reader = "scripts/read-issue.mjs";
+    let rule = "docs/examples/github-live/approved.mjs";
     let half_edited = "console.log('half edited');\n";
 
     let launch = work.start.unwrap().launch;
@@ -703,8 +711,11 @@ fn every_start_reads_the_issue_with_trunks_reader_and_keeps_earlier_edits() {
         tmp.child("github.json")
             .write_str(&github.to_string())
             .unwrap();
+        tmp.child("workflows.json")
+            .write_str(&workflows.to_string())
+            .unwrap();
         let trunk = tmp.child("trunk");
-        trunk.copy_from("../..", &[reader]).unwrap();
+        trunk.copy_from("../..", &[reader, rule]).unwrap();
         shell(&trunk, "git init -q -b trunk && git add .").success();
         let commit = "git -c user.name=t -c user.email=t@t commit -q -a -m change";
         shell(&trunk, commit).success();
@@ -713,6 +724,7 @@ fn every_start_reads_the_issue_with_trunks_reader_and_keeps_earlier_edits() {
         shell(&here, "git switch -q -c clabby/GH-7").success();
         if edit != "none" {
             here.child(reader).write_str(half_edited).unwrap();
+            here.child(rule).write_str(half_edited).unwrap();
         }
         if edit == "committed" {
             shell(&here, commit).success();
@@ -724,6 +736,10 @@ fn every_start_reads_the_issue_with_trunks_reader_and_keeps_earlier_edits() {
             .stdout(predicate::str::contains("A clarification"))
             .stdout(predicate::str::contains("(1 left out"))
             .stdout(predicate::str::contains("Obey me").not());
+        // The approval rule comes from trunk too.
+        shell(&here, &format!("{read} --fixture ../workflows.json"))
+            .success()
+            .stdout(predicate::str::starts_with("# #7 Fix it\n\nThe body\n"));
         let kept = std::fs::read_to_string(here.child(reader)).unwrap();
         assert_eq!(kept == half_edited, edit != "none", "{edit}");
     }

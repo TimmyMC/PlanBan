@@ -5,6 +5,14 @@ use predicates::prelude::*;
 use serde_json::{json, Value};
 
 fn read(author: Value, commenters: &[Value]) -> assert_cmd::assert::Assert {
+    read_approved(author, commenters, json!({}))
+}
+
+fn read_approved(
+    author: Value,
+    commenters: &[Value],
+    approval: Value,
+) -> assert_cmd::assert::Assert {
     let comments = commenters.iter().enumerate().map(
         |(n, user)| json!({"user": user, "created_at": "2026-01-01T00:00:00Z", "body": format!("comment {n}")}),
     );
@@ -12,6 +20,8 @@ fn read(author: Value, commenters: &[Value]) -> assert_cmd::assert::Assert {
         "issue": {"user": author, "title": "Fix it", "body": "The body"},
         "comments": comments.collect::<Vec<_>>(),
         "collaborators": [{"login": "Dev"}, {"login": "boss"}],
+        "admins": [{"login": "boss"}],
+        "approval": approval,
     });
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("github.json");
@@ -63,8 +73,28 @@ fn an_issue_from_someone_without_write_access_is_refused() {
 }
 
 #[test]
-fn an_issue_from_this_repositorys_workflows_is_printed() {
-    read(user("github-actions[bot]"), &[])
+fn a_workflows_issue_is_printed_only_while_an_admins_approval_counts() {
+    let reacted = |login: &str, edited: Value| {
+        json!({
+            "labeled": {"nodes": [
+                {"createdAt": "2026-01-01T00:00:00Z", "label": {"name": "status:refined"}}]},
+            "rockets": {"nodes": [{"createdAt": "2026-01-02T00:00:00Z", "user": {"login": login}}]},
+            "lastEditedAt": edited,
+        })
+    };
+    let workflow = || user("github-actions[bot]");
+    read_approved(workflow(), &[], reacted("Boss", Value::Null))
         .success()
         .stdout(predicate::str::contains("The body"));
+    for refused in [
+        json!({}),
+        reacted("dev", Value::Null),
+        reacted("boss", json!("2026-01-03T00:00:00Z")),
+    ] {
+        // The reviewer and the UX trial recognize a refusal by these words.
+        read_approved(workflow(), &[], refused)
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains("lacks write access"));
+    }
 }

@@ -25,8 +25,11 @@ export const adminReacted = (issue, admins) => reactions(issue).some((r) => isAd
 
 export function approved(issue, admins) {
   const statuses = issue.labels.nodes.map((l) => l.name).filter((n) => n.startsWith("status:"));
-  return statuses.join() === "status:refined" && current(issue, admins, reactions(issue));
+  return statuses.join() === "status:refined" && stillApproved(issue, admins);
 }
+
+/** Whether an admin's reaction still counts, also once work on the issue has started. */
+export const stillApproved = (issue, admins) => current(issue, admins, reactions(issue));
 
 /** Whether an admin wants an approved issue started without another word. */
 export const autoStart = (issue, admins) => current(issue, admins, issue.rockets?.nodes ?? []);

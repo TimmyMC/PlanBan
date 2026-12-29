@@ -516,7 +516,7 @@ write collaborator) from self-authoring + self-promoting an issue. `/implement-n
 selects only issues from those authors, or from this repository's workflows. It re-queues failures
 to `status:deferred` (never `status:ready`) so the reconciler re-promotes.
 
-A workflow's issue starts only with an admin's 👍 or 🚀. A workflow can add `status:ready` without
+A workflow's issue can be read and started only with an admin's 👍 or 🚀 that still counts. A workflow can add `status:ready` without
 the guard noticing, so the label doesn't count there. After a failed attempt, the reconciler puts such
 an issue back to `status:refined`, and the board asks for a new reaction.
 
