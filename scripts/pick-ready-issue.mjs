@@ -125,6 +125,7 @@ function rejection(source, trusted, admins, issue) {
   if (issue.labels.pageInfo.hasNextPage) return "incomplete labels.";
   if (!trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
+  if (labels.filter((name) => name.startsWith("status:")).length > 1) return "conflicting statuses.";
   if (!labels.includes("status:ready") && !approved(issue, admins))
     return "not status:ready, and no admin thumbs up or rocket since it was last refined or edited.";
   if (auto && !autoStart(issue, admins)) return "no admin rocket.";

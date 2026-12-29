@@ -117,13 +117,15 @@ async fn try_start(
 
 /// The pane to refine an issue in with the operator, and whether it was already open.
 /// Without a key it is one that still waits for its idea, such as `asking`, or a new one. An open
-/// one keeps its agent. A new one gets the focus.
+/// one keeps its agent. A new one gets the focus. `other` is for an issue that the tracker
+/// reports outside the workflow, which therefore has no status to refine it from.
 pub async fn refine(
     config: &Config,
     db: &Db,
     key: Option<&str>,
     agent: Option<&str>,
     asking: Option<&Pane>,
+    other: bool,
 ) -> Result<(Pane, bool)> {
     let here = rex::here().await?;
     let here =
@@ -140,7 +142,10 @@ pub async fn refine(
             return Ok((pane.clone(), true));
         }
     }
-    let (cwd, argv) = start::refine(db, config, key, agent).await?;
+    if let Some(key) = key.filter(|_| !other) {
+        start::check_refinable(db, config, key).await?;
+    }
+    let (cwd, argv) = start::refine(config, key, agent)?;
     let runs = db.open_runs().await?;
     let agents = runs.iter().filter_map(|r| pane(r).ok()?);
     let beside: Vec<_> = agents.chain(refining.into_iter().map(|(_, p)| p)).collect();

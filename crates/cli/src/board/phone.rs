@@ -36,10 +36,14 @@ pub(super) enum Target {
     Idea,
     AgentMenu,
     Agent(usize),
+    /// Open the other issues.
+    Others,
+    /// Return from them.
+    Back,
 }
 
 /// Width of each header control including its outline.
-const CONTROL_WIDTH: u16 = 10;
+pub(super) const CONTROL_WIDTH: u16 = 10;
 
 pub(super) type Hits = Vec<(Rect, Target)>;
 
@@ -53,10 +57,10 @@ pub(super) struct Drawn {
     pub(super) scroll: Option<u16>,
 }
 
-type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
+pub(super) type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Button {
+pub(super) enum Button {
     Go,
     Start,
     Refine,
@@ -113,8 +117,17 @@ impl Board {
         colors.get(distance).copied()
     }
 
-    fn buttons(&self) -> Vec<(String, Button)> {
-        let Some(row) = self.selected_row() else {
+    /// The issue that the buttons are for.
+    fn shown_row(&self) -> Option<&OverviewRow> {
+        if self.others.open {
+            self.selected_other()
+        } else {
+            self.selected_row()
+        }
+    }
+
+    pub(super) fn buttons(&self) -> Vec<(String, Button)> {
+        let Some(row) = self.shown_row() else {
             return vec![];
         };
         let mut buttons = vec![];
@@ -139,10 +152,14 @@ impl Board {
             }
             _ => {}
         }
+        let refinable = if self.others.open {
+            !self.refinable.is_empty()
+        } else {
+            self.refinable.contains(&row.issue.local_status)
+        };
         if self.refining.contains_key(key) {
             buttons.push(("Go to refining".to_owned(), Button::Refine));
-        } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
-        {
+        } else if !self.agents.contains_key(key) && refinable {
             match &self.starter {
                 Some(agent) if buttons.is_empty() => {
                     buttons.push((format!("Refine with {agent}"), Button::Refine));
@@ -150,15 +167,17 @@ impl Board {
                 _ => buttons.push(("Refine".to_owned(), Button::Refine)),
             }
         }
-        if web_page(row).is_some() {
-            buttons.push(("Issue ↗".to_owned(), Button::Issue));
+        if let Some(url) = web_page(row) {
+            let github = self.others.open && url.starts_with("https://github.com/");
+            let site = if github { "GitHub ↗" } else { "Issue ↗" };
+            buttons.push((site.to_owned(), Button::Issue));
         }
         buttons
     }
 
     /// `armed` is the issue whose start was waiting for this second press.
-    fn press(&mut self, button: Button, armed: Option<String>) -> Action {
-        let Some(key) = self.selected.clone() else {
+    pub(super) fn press(&mut self, button: Button, armed: Option<String>) -> Action {
+        let Some(key) = self.shown_row().map(|row| row.issue.key.clone()) else {
             return Action::None;
         };
         match button {
@@ -180,7 +199,7 @@ impl Board {
                 Action::None
             }
             Button::Issue => {
-                let url = self.selected_row().and_then(web_page);
+                let url = self.shown_row().and_then(web_page);
                 url.map_or(Action::None, |url| Action::Open(url.to_owned()))
             }
         }
@@ -204,7 +223,7 @@ impl Board {
     }
 
     /// Any input cancels a start that waits for its second press.
-    fn disarm(&mut self) -> Option<String> {
+    pub(super) fn disarm(&mut self) -> Option<String> {
         let armed = self.armed.take();
         if armed.is_some() {
             self.notice = None;
@@ -255,10 +274,13 @@ impl Board {
                 let armed = self.disarm();
                 let at = (event.column, event.row).into();
                 match hits.iter().find(|(area, _)| area.contains(at)) {
+                    Some((_, Target::Card(key))) if self.others.open => self.select_other(key),
                     Some((_, Target::Card(key))) => {
                         self.selected = Some(key.clone());
                         self.focus = 0;
                     }
+                    Some((_, Target::Others)) => self.open_others(),
+                    Some((_, Target::Back)) => self.close_others(),
                     Some((_, Target::Button(n))) => {
                         self.focus = *n;
                         if let Some(&(_, button)) = self.buttons().get(*n) {
@@ -281,6 +303,9 @@ impl Board {
         };
         if self.agent_menu.is_some() {
             return self.on_phone_key(step).unwrap_or(Action::None);
+        }
+        if self.others.open {
+            return self.on_others_key(step).unwrap_or(Action::None);
         }
         self.disarm();
         self.focus = 0;
@@ -384,9 +409,15 @@ impl Board {
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
         let header = header.max(if controls.is_empty() { 0 } else { button });
-        let [header, list, bar] = Layout::vertical([
+        let others = match (self.others.configured, tall) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 3,
+        };
+        let [header, list, others, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),
+            Constraint::Length(others),
             Constraint::Length(bar),
         ])
         .areas(area);
@@ -419,7 +450,17 @@ impl Board {
             self.draw_columns(frame, list);
         }
 
-        hits.extend(self.draw_groups(frame, list));
+        let (lines, selected) = self.group_lines(width);
+        hits.extend(draw_list(frame, list, lines, selected));
+        if self.others.configured {
+            let mut text = Paragraph::new(Line::from_iter([self.others_label(), " ›".into()]));
+            if others.height == 3 {
+                let block = Block::bordered().border_type(BorderType::Rounded);
+                text = text.centered().block(block);
+            }
+            frame.render_widget(text, others);
+            hits.push((others, Target::Others));
+        }
         let Some(row) = self.selected_row() else {
             return Drawn {
                 hits,
@@ -460,6 +501,18 @@ impl Board {
             height: button.min(bar.height),
             ..bar
         };
+        hits.extend(self.draw_buttons(frame, row));
+        Drawn {
+            hits,
+            chips: picture,
+            scroll: None,
+        }
+    }
+
+    /// The buttons of the shown issue side by side. They have an outline in three rows.
+    pub(super) fn draw_buttons(&self, frame: &mut Frame, row: Rect) -> Hits {
+        let mut hits = vec![];
+        let button = row.height;
         let buttons = self.buttons();
         // The same width whatever is beside it, so the link always covers the same cells.
         let widths = buttons.iter().map(|(_, button)| match button {
@@ -505,11 +558,7 @@ impl Board {
             frame.render_widget(text, cells[n]);
             hits.push((cells[n], Target::Button(n)));
         }
-        Drawn {
-            hits,
-            chips: picture,
-            scroll: None,
-        }
+        hits
     }
 
     fn counts(&self) -> Line<'static> {
@@ -606,34 +655,39 @@ impl Board {
         (lines, selected)
     }
 
-    fn draw_groups(&self, frame: &mut Frame, area: Rect) -> Hits {
-        let (width, height) = (usize::from(area.width), usize::from(area.height));
-        let (mut lines, selected) = self.group_lines(width);
-        // Keep the start of the next issue in view while scrolling.
-        let top = (selected.end + 2)
-            .min(lines.len())
-            .saturating_sub(height)
-            .min(selected.start);
-        let mut hits = vec![];
-        for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
-            let row = Rect {
-                y,
-                height: 1,
-                ..area
-            };
-            frame.render_widget(line, row);
-            hits.extend(key.map(|key| (row, Target::Card(key.to_owned()))));
-        }
-        hits
-    }
-
     /// The Issue button's place on screen and the page it leads to.
     pub(super) fn issue_link(&self, hits: &Hits) -> Option<(Rect, &str)> {
         let buttons = self.buttons();
         let n = buttons.iter().position(|(_, b)| *b == Button::Issue)?;
         let (area, _) = hits.iter().find(|(_, t)| *t == Target::Button(n))?;
-        Some((*area, web_page(self.selected_row()?)?))
+        Some((*area, web_page(self.shown_row()?)?))
     }
+}
+
+/// Draw the part of a list that has the selected lines.
+pub(super) fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    mut lines: CardLines,
+    selected: Range<usize>,
+) -> Hits {
+    let height = usize::from(area.height);
+    // Keep the start of the next issue in view while scrolling.
+    let top = (selected.end + 2)
+        .min(lines.len())
+        .saturating_sub(height)
+        .min(selected.start);
+    let mut hits = vec![];
+    for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
+        let row = Rect {
+            y,
+            height: 1,
+            ..area
+        };
+        frame.render_widget(line, row);
+        hits.extend(key.map(|key| (row, Target::Card(key.to_owned()))));
+    }
+    hits
 }
 
 /// The issue's page. It ends up in an escape sequence, so nothing but a plain web

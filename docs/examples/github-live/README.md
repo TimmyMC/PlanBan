@@ -13,10 +13,10 @@ cargo run -p clabby -- --config docs/examples/github-live/clabby.toml board
 `board` is the keyboard view. It syncs when opened and on `r`, and [by itself](#how-often-it-refreshes)
 while it is open.
 
-The helper pages through open issues on GitHub.com. It skips `roadmap`
-items without a workflow status. It keeps issues that also have a
-`status:*` label, strips the prefix for display, and uses `unclassified`
-when a work item has no status. Multiple status labels fail the fetch.
+The helper pages through open issues on GitHub.com. It keeps issues that have
+a `status:*` label, strips the prefix for display, and uses `unclassified`
+when a work item has no status. Issues with an empty `status:` label or several
+statuses, and `roadmap` items without one, are [other issues](#other-issues).
 
 Run `node docs/examples/github-live/fetch.mjs` to see the full JSON, including
 titles, URLs and labels. The helper adds `blocked by GH-<number>` to the
@@ -25,6 +25,23 @@ for one in another repository. That metadata is informational.
 It does not change GitHub or decide whether a task is eligible for execution.
 The `status` table shows only keys and status from this data. Open an issue's
 details in `board` to see its title, URL and labels.
+
+### Other issues
+
+Below the issues, the board shows `Other issues (N)`: how many open issues have no card, whatever
+their labels. Press `o`, or tap it on a phone, for the whole list, newest first.
+
+- **Refine**, or `f`, opens an agent [as for any other issue](#refine-an-issue). It asks before it
+  changes a wrong label. Once you approve the result, the issue moves to `refined` on the board.
+  Only `work.toml` can refine.
+- **GitHub ↗** opens the issue's page.
+- `← →` choose a button and Enter presses it. Esc, or `‹ Back`, returns to the issue you came from.
+
+`!` before `Other issues` means that a refining session there needs you. Pressing `a` goes there once
+nothing on the board needs attention.
+
+A failed sync keeps the last list and says `out of date`. `incomplete` means that some issues could
+not be read, and `unknown` that no list was loaded yet.
 
 ### How often it refreshes
 
@@ -61,6 +78,7 @@ cargo run -p clabby -- --config docs/examples/github-live/work.toml board
 | | `done` | For agents: reports that a [refining session](#refine-an-issue) is complete, so that its pane closes. `--undo` withdraws it |
 | `g` | `focus KEY` | Goes to that agent's pane. From the board, [on the device you use](#go-to-an-agent) |
 | `a` | | Selects the next issue needing attention |
+| `o` | | Lists the [open issues that are not on the board](#other-issues) |
 | | `focus` | Returns to the board from any pane |
 | | `release [KEY]` | Removes a finished workspace |
 

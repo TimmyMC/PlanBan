@@ -43,9 +43,11 @@ use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
 use crate::workspace::{self, Asking, Refining, Released, Reviews};
 
+mod others;
 mod phone;
 mod timer;
 
+use others::Others;
 use timer::Timer;
 
 const COLUMN_WIDTH: u16 = 28;
@@ -161,6 +163,7 @@ where
         board.refinable.clone_from(&refine.from);
         board.ideas = !refine.idea.is_empty();
     }
+    board.others.configured = config.tracker.map.others.is_some();
     board.set_rows(overview::build(db).await?);
 
     let mut job: Option<Job> = None;
@@ -357,13 +360,15 @@ where
                             None => "opening a pane for your idea…".to_owned(),
                         });
                         let agent = board.starter.clone();
+                        let other = key.as_deref().is_some_and(|key| board.is_other(key));
                         let asking = &asking;
                         focusing = Some(Box::pin(async move {
                             let refine = async {
                                 let device = rex::device().await;
                                 let asked = asking.borrow().as_ref().map(|a| a.pane.clone());
                                 let (key, agent) = (key.as_deref(), agent.as_deref());
-                                let refine = workspace::refine(config, db, key, agent, asked.as_ref());
+                                let asked = asked.as_ref();
+                                let refine = workspace::refine(config, db, key, agent, asked, other);
                                 let (pane, was_open) = refine.await?;
                                 if !was_open {
                                     if key.is_none() {
@@ -555,6 +560,8 @@ struct Synced {
     synced_from: Option<DateTime<Utc>>,
     skipped: usize,
     rows: Vec<OverviewRow>,
+    /// Open issues that the tracker reports outside the workflow.
+    others: Vec<Issue>,
     /// Issues with an open run.
     open: BTreeSet<String>,
     released: Released,
@@ -610,6 +617,7 @@ async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
         synced_from,
         skipped: outcome.skipped,
         rows,
+        others: outcome.others,
         released,
     })
 }
@@ -714,6 +722,7 @@ struct Board {
     refinable: Vec<String>,
     /// Whether a new idea can be refined.
     ideas: bool,
+    others: Others,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
     /// Why the last sync could not clean up a workspace, by issue key; never saved.
@@ -766,6 +775,7 @@ impl Board {
             idea_panes: BTreeMap::new(),
             refinable: Vec::new(),
             ideas: false,
+            others: Others::default(),
             reviews: HashMap::new(),
             blocked: BTreeMap::new(),
             starters: Vec::new(),
@@ -837,12 +847,8 @@ impl Board {
         self.rows = rows;
         // Where an issue would start.
         let status = self.refinable.first().cloned().unwrap_or_default();
-        let ideas = self.idea_panes.keys().map(|key| OverviewRow {
-            issue: Issue::new(key, "Started from an idea", &status),
-            sessions: vec![],
-            worktree_path: None,
-            git: None,
-        });
+        let idea = |key| only_issue(Issue::new(key, "Started from an idea", &status));
+        let ideas = self.idea_panes.keys().map(idea);
         self.rows.extend(ideas);
         if self.selected_row().is_none() {
             self.details = None;
@@ -1004,6 +1010,7 @@ impl Board {
                 self.selected = Some(key);
                 self.details = self.details.map(|_| 0);
             }
+            None if self.show_other_attention() => {}
             None => self.notice = Some("nothing needs attention".to_owned()),
         }
     }
@@ -1047,6 +1054,7 @@ impl Board {
                 self.synced_from = synced.synced_from;
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
+                self.others.rows = Some(synced.others.into_iter().map(only_issue).collect());
                 self.blocked = synced.released.blocked;
                 // A problem that lasts must not cover newer messages again and again.
                 let messages = synced.released.messages;
@@ -1064,7 +1072,11 @@ impl Board {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
-        if self.narrow {
+        if self.others.open {
+            if let Some(action) = self.on_others_key(key.code) {
+                return action;
+            }
+        } else if self.narrow {
             if let Some(action) = self.on_phone_key(key.code) {
                 return action;
             }
@@ -1081,6 +1093,7 @@ impl Board {
                 let key = self.selected.clone();
                 return key.map_or(Action::None, |key| Action::Refine(Some(key)));
             }
+            KeyCode::Char('o') if self.others.configured => self.open_others(),
             KeyCode::Char('n') if self.ideas => return Action::Refine(None),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
@@ -1175,6 +1188,9 @@ impl Board {
 
     /// Returns what can be tapped, which only the phone layout has.
     fn draw(&self, frame: &mut Frame) -> phone::Drawn {
+        if self.others.open {
+            return self.draw_others(frame);
+        }
         if self.narrow {
             return self.draw_phone(frame);
         }
@@ -1185,9 +1201,10 @@ impl Board {
             "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
-        let [header, body, footer] = Layout::vertical([
+        let [header, body, others, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
+            Constraint::Length(self.others.configured.into()),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
@@ -1205,6 +1222,10 @@ impl Board {
             );
         }
         frame.render_widget(Text::from_iter(help), footer);
+        if self.others.configured {
+            let line = Line::from_iter([" o ".reversed(), " ".into(), self.others_label()]);
+            frame.render_widget(line, others);
+        }
         let scroll = showing.map(|(scroll, row)| {
             let details = Paragraph::new(self.details_lines(row)).wrap(Wrap { trim: false });
             let below = details
@@ -1436,6 +1457,16 @@ impl Board {
     }
 }
 
+/// An issue without anything on this machine.
+fn only_issue(issue: Issue) -> OverviewRow {
+    OverviewRow {
+        issue,
+        sessions: vec![],
+        worktree_path: None,
+        git: None,
+    }
+}
+
 fn agent_name(row: &OverviewRow) -> &str {
     let name = row.sessions.last().and_then(|s| s.agent.as_deref());
     name.unwrap_or("agent")
@@ -1475,7 +1506,10 @@ const DOT: &str = "●";
 
 /// The color of a review's dot. Anything but six hex digits means no dot.
 fn dot(review: &Review) -> Option<Color> {
-    let hex = review.color.as_deref()?;
+    rgb(review.color.as_deref()?)
+}
+
+fn rgb(hex: &str) -> Option<Color> {
     let valid = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
     let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| valid)?;
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -1863,6 +1897,7 @@ mod tests {
             synced_from: None,
             skipped: 0,
             rows: board.rows.clone(),
+            others: vec![],
             released: Released {
                 blocked: blocked.collect(),
                 ..Released::default()
@@ -2250,6 +2285,7 @@ mod tests {
             synced_from: Some(started),
             skipped: 0,
             rows: vec![gone, seen],
+            others: vec![],
             open: BTreeSet::new(),
             released: Released::default(),
         }));
@@ -3074,6 +3110,60 @@ idea = { one = ["one"] }
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert!(runs[0].ends_with("-- two PROJ-12"), "{runs:?}");
         assert!(runs[1].ends_with("-- one"), "{runs:?}");
+    }
+
+    /// Finds an issue outside the board, refines it, and meets it on the board.
+    #[tokio::test]
+    async fn an_other_issue_is_refined_onto_the_board() {
+        let (mut b, input) = Jumps::new().await;
+        b.config.tracker.map.items = "issues".into();
+        b.config.tracker.map.others = Some("others".into());
+        let file = b.tmp.path().join("issues.json");
+        let issues: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let write = |issues: &Value, others: Value| {
+            let data = json!({"issues": issues, "others": others});
+            std::fs::write(&file, data.to_string()).unwrap();
+        };
+        let mut lost = json!({"key": "PROJ-99", "fields": {"summary": "Lost issue"}});
+        write(&issues, json!([lost]));
+        let script = async {
+            b.opened().await;
+            b.screen.shows(20, &["Other issues (1)", "> PROJ-12"]).await;
+            b.send('o');
+            b.screen.shows(5, &["Lost issue", "Esc back"]).await;
+            b.send('f');
+            b.focused(&["block:102"]).await;
+            let label = "Refine PROJ-99";
+            let pane = |step: &str, state: &str| {
+                json!({"block_id": "block:102", "window_id": "window:1",
+                    "label": format!("{label}{step}"), "records": [{"state": state}]})
+            };
+            b.rex(json!({"blocks": [agent(), pane("", "blocked")]}));
+            b.screen
+                .shows(20, &["! Other issues (1)", "Go to refining"])
+                .await;
+
+            // A failed sync keeps the list, and says that it may be old.
+            std::fs::write(&file, "broken").unwrap();
+            b.send('r');
+            let stale = ["Other issues (1, out of date)", "sync failed", "Lost issue"];
+            b.screen.shows(20, &stale).await;
+
+            lost["fields"]["status"] = json!({"name": "Refined"});
+            let mut all = issues.clone();
+            all.as_array_mut().unwrap().push(lost);
+            write(&all, json!([]));
+            b.send('r');
+            let none = ["Other issues (0)", "Every open issue is on the board."];
+            b.screen.shows(20, &none).await;
+            b.keys
+                .send(Event::Key(KeyEvent::from(KeyCode::Esc)))
+                .unwrap();
+            b.screen.shows(5, &["Refined (1)", "> PROJ-12"]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("run").len(), 1);
     }
 
     #[tokio::test]

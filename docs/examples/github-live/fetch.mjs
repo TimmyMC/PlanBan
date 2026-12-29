@@ -44,10 +44,9 @@ function normalize(issue) {
   const names = issue.labels.nodes.map(({ name }) => name);
   const labels = issue.labels.nodes.map(({ name, color }) => (color ? { name, color } : name));
   const statuses = names.filter(name => name.startsWith("status:"));
-  if (statuses.length > 1 || statuses[0] === "status:") {
-    throw new Error(`${key} has invalid status labels: ${statuses.join(", ")}`);
-  }
-  if (names.includes("roadmap") && statuses.length === 0) return [];
+  // Nobody but the operator can say which of several statuses is right.
+  const malformed = statuses.length > 1 || statuses[0] === "status:";
+  const other = malformed || (names.includes("roadmap") && statuses.length === 0);
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
   if (status === "refined" && hasReaction(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
   // The existing tracker map supports labels but has no dependency field.
@@ -59,13 +58,8 @@ function normalize(issue) {
       .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
     labels.push(`blocked by ${ref}`);
   }
-  return [{
-    key,
-    title: issue.title,
-    url: issue.url,
-    status,
-    labels,
-  }];
+  const row = { key, title: issue.title, url: issue.url, labels };
+  return other ? { number: issue.number, other: row } : { row: { ...row, status } };
 }
 
 try {
@@ -76,10 +70,15 @@ try {
     if (page.errors?.length || issues?.pageInfo?.hasNextPage !== (index < pages.length - 1)) {
       throw new Error(`Incomplete GitHub page ${index + 1}`);
     }
-    return issues.nodes.flatMap(normalize);
+    return issues.nodes.map(normalize);
   });
+  const others = rows.filter(({ other }) => other).sort((a, b) => b.number - a.number);
   // Emit only after validating the entire response, before Clabby can upsert any rows.
-  console.log(JSON.stringify(rows));
+  console.log(JSON.stringify({
+    issues: rows.flatMap(({ row }) => row ?? []),
+    // Open issues without a place on the board, newest first.
+    others: others.map(({ other }) => other),
+  }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

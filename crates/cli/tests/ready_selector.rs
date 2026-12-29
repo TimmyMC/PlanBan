@@ -51,7 +51,11 @@ fn picks_by_priority_then_age_among_eligible_issues() {
     untrusted["author"] = json!({"login": "stranger"});
     let urgent = issue(9, &["status:ready", "priority:high"]);
     let claimed = issue(2, &["status:ready", "status:in-progress"]);
-    let rest = [untrusted, claimed, ready(5), ready(4)];
+    let unclear = issue(3, &["status:ready", "status:blocked"]);
+    select(std::slice::from_ref(&unclear), &["3"])
+        .code(1)
+        .stderr(predicate::str::contains("conflicting statuses"));
+    let rest = [untrusted, claimed, unclear, ready(5), ready(4)];
     select(&rest, &[]).success().stdout("4\n");
     let mut all = rest.to_vec();
     all.push(urgent);

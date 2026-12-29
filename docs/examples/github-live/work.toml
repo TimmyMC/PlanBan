@@ -10,7 +10,8 @@ fetch = "node fetch.mjs"
 push = "node claim.mjs {{ key }} {{ status }}"
 
 [tracker.map]
-items = "$"
+items = "issues"
+others = "others"
 key = "key"
 summary = "title"
 status = "status"

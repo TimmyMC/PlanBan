@@ -28,11 +28,29 @@ and its labels.
 - **Nothing:** run `.claude/skills/refine-issue/pick-issue.sh`. If it finds no issue, go to §7.
 
 An existing issue must be open. Its only status is `status:unrefined`, `status:needs-decision` or
-`status:refined`, or it has none. Read all its comments. For `status:needs-decision`, start with the
-question it records. For `status:refined`, ask what the operator wants to change, and say that
-saving a change cancels an approval already given.
+`status:refined`, or it has none. For any other labels, such as several statuses or `roadmap`,
+follow [Fix wrong labels](#fix-wrong-labels) too. Read all its comments. For
+`status:needs-decision`, start with the question it records. For `status:refined`, ask what the
+operator wants to change, and say that saving a change cancels an approval already given.
 The operator can't see the script's output, so **immediately announce which issue was picked**:
 lead with `#<N> — <title>` and a one-clause note on what it is.
+
+### Fix wrong labels
+
+Clabby lists open issues without a place on its board under **Other issues**. Say which labels keep
+this one there, and what each could mean. Never pick the right status yourself:
+
+- **Several statuses:** ask which one is true. If it is `status:in-progress`, `status:blocked` or
+  `status:deferred`, the issue isn't yours to refine: offer to remove only the other statuses, and
+  go to §7 after that. Behind `status:in-progress` may be real work, so look for its branch and pull
+  request before you ask. If it is `status:ready`, the operator removes the others on GitHub,
+  because that authorizes the work.
+- **An empty `status:`:** treat it as no status, and remove it with the other wrong labels.
+- **`roadmap` without a status:** it is shelved, or a parent that only tracks others. Ask whether
+  to bring it into the workflow, which replaces `roadmap`. If not, change nothing and go to §7.
+
+Name every label you would remove or add, and wait for a clear yes to exactly those. If the labels
+have changed by the time you save, stop and ask again.
 
 ## 2. Find the problem
 
@@ -113,8 +131,8 @@ Require exactly one `priority:*`, at least one `area:*`, and exactly one `type:*
 - `area:` and `type:` — pick these yourself from the code the issue touches. Run `gh label list`
   if unsure which exist.
 
-Show the operator the title, body, labels and dependencies, and ask them to approve the text and
-the priority. If they only want a draft, stop here.
+Show the operator the title, body, labels (also those you would remove) and dependencies, and
+ask them to approve the text and the priority. If they only want a draft, stop here.
 
 ## 6. Save it as refined
 
@@ -173,6 +191,17 @@ EOF
   gh issue edit <N> --remove-label '<status>' --add-label status:refined
   check_issue <N> status:refined
 )
+```
+
+**With [wrong labels](#fix-wrong-labels)**, replace the last three commands of that block. Remove
+every status and other label you agreed on, and only then add the new status in a call of its own.
+Removing just the others next to an old `status:refined` could bring back an approval given long ago:
+
+```bash
+  gh issue edit <N> --remove-label '<wrong label>' --remove-label '<another>'
+  check_issue <N> ''
+  gh issue edit <N> --add-label status:refined
+  check_issue <N> status:refined
 ```
 
 Then re-read the issue, check the saved body and dependency links, and give the operator its link.
