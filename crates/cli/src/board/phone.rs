@@ -23,6 +23,9 @@ use crate::render::git_cell;
 /// Narrower screens get this layout. A phone in portrait is 57 columns.
 pub(super) const BELOW_WIDTH: u16 = 80;
 
+/// Lower screens, such as a phone with its keyboard open, get a layout with less space.
+const TALL: u16 = 40;
+
 const NEEDS_YOU: &str = "Needs you";
 const IN_PROGRESS: &str = "In progress";
 const READY: &str = "Ready";
@@ -395,7 +398,7 @@ impl Board {
         }
         let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
         let header = lines.line_count(beside.max(1)).min(8) as u16;
-        let tall = area.height >= 40;
+        let tall = area.height >= TALL;
         let chips = match self.selected_row() {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
             _ => None,
@@ -453,8 +456,7 @@ impl Board {
         }
 
         let (lines, selected) = self.group_lines(width);
-        let top = list_top(list, &lines, &selected);
-        hits.extend(draw_list(frame, list, lines, top));
+        hits.extend(draw_list(frame, list, lines, selected));
         if self.others.configured {
             let mut text = Paragraph::new(Line::from_iter([self.others_label(), " ›".into()]));
             if others.height == 3 {
@@ -482,12 +484,7 @@ impl Board {
                 (Chips::new(row, width - left, 1), (left as u16, 1))
             }
         };
-        let picture = self.cell.and_then(|cell| {
-            let chips = chips.clone();
-            chips.picture(bar.x + at.0, bar.y + at.1, cell, tall)
-        });
-        // Never draw outside a screen too small for all of this.
-        let picture = picture.filter(|p| area.intersection(p.area) == p.area);
+        let picture = self.chips_picture(&chips, (bar.x + at.0, bar.y + at.1), area);
         let mut chips = chips.lines(picture.is_some());
         if let Some(git) = git {
             if tall {
@@ -510,6 +507,20 @@ impl Board {
             chips: picture,
             scroll: None,
         }
+    }
+
+    /// The chips as a picture at a position on the screen, if the terminal can show it.
+    pub(super) fn chips_picture(
+        &self,
+        chips: &Chips,
+        (x, y): (u16, u16),
+        screen: Rect,
+    ) -> Option<Picture> {
+        let picture = chips
+            .clone()
+            .picture(x, y, self.cell?, screen.height >= TALL)?;
+        // Never draw outside a screen too small for all of this.
+        (screen.intersection(picture.area) == picture.area).then_some(picture)
     }
 
     /// The buttons of the shown issue side by side. They have an outline in three rows.
@@ -668,18 +679,19 @@ impl Board {
     }
 }
 
-/// The first line to show so that the selected ones are visible.
-pub(super) fn list_top(area: Rect, lines: &CardLines, selected: &Range<usize>) -> usize {
-    // Keep the start of the next issue in view while scrolling.
-    (selected.end + 2)
-        .min(lines.len())
-        .saturating_sub(area.height.into())
-        .min(selected.start)
-}
-
-/// Draw the part of a list that starts at the line `top`.
-pub(super) fn draw_list(frame: &mut Frame, area: Rect, mut lines: CardLines, top: usize) -> Hits {
+/// Draw the part of a list that has the selected lines.
+pub(super) fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    mut lines: CardLines,
+    selected: Range<usize>,
+) -> Hits {
     let height = usize::from(area.height);
+    // Keep the start of the next issue in view while scrolling.
+    let top = (selected.end + 2)
+        .min(lines.len())
+        .saturating_sub(height)
+        .min(selected.start);
     let mut hits = vec![];
     for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
         let row = Rect {

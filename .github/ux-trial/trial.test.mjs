@@ -103,7 +103,7 @@ test("issues without a card can be refined onto the board", async () => {
     view = (await use("look")).text;
   }
   assert.match(view, /Other issues \(7\)/);
-  assert.match(view, /PROJ-76[^]*status:ready[^]*PROJ-75[^]*GitHub ↗/);
+  assert.match(view, /PROJ-76[^]*PROJ-75[^]*status:ready[^]*GitHub ↗/);
   await use("tap", { text: "Refine with" });
   const open = await until("a tap opens a pane", (panes) => panes.includes("Refine PROJ-76"));
   const [pane] = open.split("\n").find((line) => line.includes("Refine PROJ-76")).split(":");

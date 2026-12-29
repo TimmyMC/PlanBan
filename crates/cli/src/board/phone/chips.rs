@@ -93,7 +93,7 @@ impl Chips {
         }
     }
 
-    pub(super) fn rows(&self) -> u16 {
+    pub(in crate::board) fn rows(&self) -> u16 {
         self.rows
     }
 
@@ -125,41 +125,18 @@ impl Chips {
         lines
     }
 
-    /// The chips of several issues that are visible in a list, each with its first row. The
-    /// list starts at the row `top` and shows `height` of them.
-    pub(in crate::board) fn visible(all: Vec<(usize, Chips)>, top: usize, height: u16) -> Self {
-        let mut chips = vec![];
-        for (first, issue) in all {
-            chips.extend(issue.chips.into_iter().filter_map(|chip| {
-                let row = (first + usize::from(chip.row)).checked_sub(top)?;
-                let row = u16::try_from(row).ok().filter(|row| *row < height)?;
-                Some(Chip { row, ..chip })
-            }));
-        }
-        Chips {
-            rows: chips.iter().map(|chip| chip.row + 1).max().unwrap_or(0),
-            chips,
-            left_out: 0,
-        }
-    }
-
-    /// Whether a picture can show them: the bundled font may lack characters of a label.
-    pub(in crate::board) fn drawable(&self, cell: (u16, u16)) -> bool {
-        let known = |chip: &Chip| chip.text.chars().all(|c| FONT.has_glyph(c));
-        cell.0 >= 4 && cell.1 >= 8 && self.chips.iter().all(known)
-    }
-
     /// The chips as a picture whose top left cell is at `x`, `y`. `None` if there is
     /// nothing to draw, or a label has characters the bundled font lacks. `centered` moves
     /// the chips toward the half row of margin that tall buttons leave below them.
-    pub(in crate::board) fn picture(
+    pub(super) fn picture(
         self,
         x: u16,
         y: u16,
         cell: (u16, u16),
         centered: bool,
     ) -> Option<Picture> {
-        if !self.drawable(cell) {
+        let known = |chip: &Chip| chip.text.chars().all(|c| FONT.has_glyph(c));
+        if cell.0 < 4 || cell.1 < 8 || !self.chips.iter().all(known) {
             return None;
         }
         let end = |chip: &Chip| chip.column + chip.text.chars().count() as u16 + 2;

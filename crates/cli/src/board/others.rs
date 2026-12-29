@@ -10,13 +10,11 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use ratatui::Frame;
 
-use super::phone::{draw_list, list_top, CardLines, Chips, Drawn, Target, CONTROL_WIDTH};
+use super::phone::{draw_list, CardLines, Chips, Drawn, Target, CONTROL_WIDTH};
 use super::{pack, Action, Board, OverviewRow};
 
 /// On a wide screen the buttons stay together.
 const BUTTONS_WIDTH: u16 = 60;
-/// The cells left of each issue, which mark the selected one.
-const EDGE: u16 = 2;
 
 #[derive(Default)]
 pub(super) struct Others {
@@ -219,11 +217,21 @@ impl Board {
         ]);
         let title = title.wrap(Wrap { trim: true });
         let lines = title.line_count(area.width.saturating_sub(back).max(1));
+        // Like below the board, the labels of the selected issue are above its buttons. All of
+        // them are shown, because wrong ones are why it is here.
+        let chips = row.map(|row| Chips::new(row, area.width.into(), (area.height / 3).max(1)));
+        let facts = chips.as_ref().map_or(0, Chips::rows);
+        let margin = u16::from(button == 1);
+        let bar = if row.is_some() {
+            1 + facts + margin + button
+        } else {
+            0
+        };
         let [header, _, list, bar, footer] = Layout::vertical([
             Constraint::Length(button.max(lines.min(8) as u16)),
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(if row.is_some() { button + 1 } else { 0 }),
+            Constraint::Length(bar),
             Constraint::Length(help.len() as u16),
         ])
         .areas(area);
@@ -244,7 +252,7 @@ impl Board {
         frame.render_widget(title, right);
         let mut hits = vec![(left, Target::Back)];
 
-        let Some(row) = row else {
+        let (Some(row), Some(chips)) = (row, chips) else {
             let text = Paragraph::new(self.no_others()).wrap(Wrap { trim: true });
             frame.render_widget(text, list);
             return Drawn {
@@ -252,14 +260,22 @@ impl Board {
                 ..Default::default()
             };
         };
-        let (lines, selected, chips) = self.other_lines(&row.issue.key, list.width.into());
-        let top = list_top(list, &lines, &selected);
-        hits.extend(draw_list(frame, list, lines, top));
-        let chips = Chips::visible(chips, top, list.height);
-        let picture = |cell| chips.picture(list.x + EDGE, list.y, cell, false);
-        let chips = self.cell.and_then(picture);
-        let [rule, buttons] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bar);
+        let (lines, selected) = self.other_lines(&row.issue.key, list.width.into());
+        hits.extend(draw_list(frame, list, lines, selected));
+        let [rule, labels, _, buttons] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(facts),
+            Constraint::Length(margin),
+            Constraint::Min(0),
+        ])
+        .areas(bar);
+        let picture = self.chips_picture(&chips, (labels.x, labels.y), area);
+        let text = if row.issue.labels.is_empty() {
+            Text::from("no labels".dim())
+        } else {
+            chips.lines(picture.is_some()).into()
+        };
+        frame.render_widget(text, labels);
         let title = format!("─ {} ", row.issue.key);
         let rest = usize::from(rule.width).saturating_sub(title.chars().count());
         frame.render_widget(Line::from(title + &"─".repeat(rest)).dim(), rule);
@@ -270,22 +286,16 @@ impl Board {
         hits.extend(self.draw_buttons(frame, buttons));
         Drawn {
             hits,
-            chips,
+            chips: picture,
             ..Default::default()
         }
     }
 
-    /// The whole list, with the issue each line belongs to, the lines of the `selected` one,
-    /// and the labels to draw as a picture, each with its first line.
-    fn other_lines(
-        &self,
-        selected: &str,
-        width: usize,
-    ) -> (CardLines<'_>, Range<usize>, Vec<(usize, Chips)>) {
+    /// The whole list, with the issue each line belongs to, and the lines of the `selected` one.
+    fn other_lines(&self, selected: &str, width: usize) -> (CardLines<'_>, Range<usize>) {
         let mut lines: CardLines = vec![];
-        let mut pictured = vec![];
         let mut range = 0..0;
-        let room = width.saturating_sub(EDGE.into());
+        let room = width.saturating_sub(2);
         for row in self.others() {
             let key = row.issue.key.as_str();
             let current = key == selected;
@@ -305,30 +315,14 @@ impl Board {
                 lines.push((vec![edge(), text.into()].into(), Some(key)));
             }
             if current {
+                range = from..lines.len();
                 for (line, _) in &mut lines[from..] {
                     line.style = Style::new().bold();
                 }
             }
-            let chips = Chips::new(row, room, u16::MAX);
-            let picture = self.cell.is_some_and(|cell| chips.drawable(cell));
-            let labels = if row.issue.labels.is_empty() {
-                vec!["no labels".dim().into()]
-            } else {
-                chips.lines(picture)
-            };
-            if picture {
-                pictured.push((lines.len(), chips));
-            }
-            for mut labels in labels {
-                labels.spans.insert(0, edge());
-                lines.push((labels, Some(key)));
-            }
-            if current {
-                range = from..lines.len();
-            }
             lines.push((Line::default(), None));
         }
-        (lines, range, pictured)
+        (lines, range)
     }
 }
 
@@ -596,43 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_of_the_labels_scrolls_with_the_list() {
+    fn the_labels_of_the_selected_issue_are_above_the_buttons_like_on_the_board() {
         let mut b = with_others(20, true);
-        for row in b.others.rows.as_mut().unwrap() {
-            row.issue.labels = vec!["roadmap".to_owned()];
-        }
         press(&mut b, KeyCode::Char('o'));
-        let text = screen(&b, 57, 30);
-        b.cell = Some((20, 36));
-        let mut terminal = Terminal::new(TestBackend::new(57, 30)).unwrap();
-        for _ in 0..20 {
+        for (width, height) in SIZES {
+            b.cell = None;
+            let text = screen(&b, width, height);
+            let at = |text: &str, what| text.lines().position(|line| line.contains(what)).unwrap();
+            assert_eq!(text.matches("status:ready").count(), 1, "{text}");
+            let labels = at(&text, "status:ready");
+            assert_eq!(labels, at(&text, "─ B-") + 1, "{text}");
+            // In Rex a picture takes the place of the text.
+            b.cell = Some((20, 36));
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut drawn = Drawn::default();
             terminal.draw(|f| drawn = b.draw(f)).unwrap();
-            let area = drawn.chips.unwrap().area;
-            // Its last chip ends at the last visible row of labels, where the text would be.
-            let cell = b.cell.take();
-            let rows = screen(&b, 57, 30);
-            b.cell = cell;
-            let labels = rows
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| l.contains("roadmap"));
-            let last = labels.last().map(|(y, _)| y);
-            assert_eq!(usize::from(area.bottom()) - 1, last.unwrap(), "{rows}");
-            press(&mut b, KeyCode::Down);
+            assert_eq!(usize::from(drawn.chips.unwrap().area.y), labels);
+            assert!(!screen(&b, width, height).contains("status:ready"));
         }
-        assert!(!screen(&b, 57, 30).contains("roadmap"), "drawn once only");
-        assert!(text.contains("roadmap"));
-        // The bundled font lacks these characters, so only this issue's labels stay text.
-        let key = b.selected_other().unwrap().issue.key.clone();
-        let others = b.others.rows.as_mut().unwrap();
-        let shown = others.iter_mut().find(|row| row.issue.key == key).unwrap();
-        shown.issue.labels = vec!["ไทย".to_owned()];
-        let shown = screen(&b, 57, 30);
-        assert!(
-            shown.contains("ไทย") && !shown.contains("roadmap"),
-            "{shown}"
-        );
     }
 
     #[test]
