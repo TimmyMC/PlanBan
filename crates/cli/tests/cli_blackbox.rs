@@ -18,6 +18,15 @@ fn clabby() -> Command {
     Command::cargo_bin("clabby").unwrap()
 }
 
+#[test]
+fn version_identifies_a_source_build() {
+    clabby().arg("--version").assert().success().stdout(concat!(
+        "clabby ",
+        env!("CARGO_PKG_VERSION"),
+        " (source)\n"
+    ));
+}
+
 /// A sandbox seeded with the offline tracker fixtures (clabby.toml, tracker.mjs,
 /// issues.json). The originals under tests/fixtures/ are copied, never touched.
 fn project() -> assert_fs::TempDir {

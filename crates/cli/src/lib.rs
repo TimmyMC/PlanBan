@@ -18,7 +18,7 @@ pub use step::{Report, Step};
 #[derive(Parser)]
 #[command(
     name = "clabby",
-    version,
+    version = option_env!("CLABBY_RELEASE").unwrap_or(concat!(env!("CARGO_PKG_VERSION"), " (source)")),
     about = "Local command center for agent work, synced to your issue tracker"
 )]
 pub struct Cli {

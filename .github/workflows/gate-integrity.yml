@@ -6,11 +6,11 @@ name: Gate integrity
 # rerun-ci-on-approval.yml repeats a failed run once the owner approves.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write # add a missing version label using only trusted trunk code
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -44,3 +44,4 @@ jobs:
           echo "Owner approval: $GATE_CHANGE_APPROVED"
           git fetch --no-tags origin "$HEAD_SHA"
           scripts/gate-guard.sh origin/trunk "$HEAD_SHA"
+          python3 .github/release.py label "$PR" "$HEAD_SHA"

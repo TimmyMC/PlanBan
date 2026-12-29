@@ -107,6 +107,9 @@ files and Biome `check --write` on staged frontend files, re-staging anything it
 local CI gate (`cargo fmt --check` + `clippy -D warnings` + `cargo test`) so a red push
 never reaches the remote. If Lychee is installed, it checks Markdown links first.
 
+**Releases.** Follow [the version policy](docs/releases.md). Check that your PR has
+the right semver label before it merges.
+
 **Trunk-based development.** `trunk` is the protected default branch — don't push to it
 directly. Branch off, open a PR, and it auto-merges once CI is green. CI gates:
 `Lint & test`, `Test (macOS)`, `Coverage`, `Board on Linux`, `Frontend`, and `Desktop app`. See

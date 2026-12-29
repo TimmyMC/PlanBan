@@ -53,8 +53,12 @@ jobs:
           if [ "$ATTEMPT" = 1 ]; then gh run rerun "$RUN_ID" --failed
           else gh workflow run heal-trunk.yml --ref trunk -f run="$RUN_ID"; fi
 
-      - name: Merge the PRs that waited
+      - name: Start release planning for this green run
         if: steps.ci.outputs.conclusion == 'success'
+        run: gh workflow run release.yml --ref trunk -f run="$RUN_ID"
+
+      - name: Merge the PRs that waited
+        if: always() && steps.ci.outputs.conclusion == 'success'
         run: |
           set -euo pipefail
           # automerge.yml decides which of them may merge.
