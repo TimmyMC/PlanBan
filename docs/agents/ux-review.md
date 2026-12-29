@@ -65,11 +65,6 @@ You have about 12 minutes, so start with what matters most.
 If something could not be tried, say so. That includes the main action of the change and the end of
 what it opens. Never call something tried that you only read about.
 
-First check that the sample project can show the change at all. If it lacks the data or settings for
-its main action, stop there and don't try the rest of the program. Report one finding of kind `fix`
-that names the missing sample data, because the implementer has to add it to the PR. This doesn't
-apply to what the box can never show, such as a real phone or GitHub itself.
-
 ## Report
 
 Your last message is the report, and it is published as it is. Begin with one sentence that says
