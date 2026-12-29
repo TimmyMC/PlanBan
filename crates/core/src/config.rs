@@ -129,7 +129,10 @@ pub struct StartConfig {
     /// that it can avoid an issue that would conflict with it.
     #[serde(default)]
     pub next: Option<String>,
-    /// `next` is not asked while this many started issues have undelivered work. Starts
+    /// Ask even at capacity, with `full` set, for JSON {key, waiting} instead of a key.
+    #[serde(default)]
+    pub next_report: bool,
+    /// Automatic starts stop while this many issues have undelivered work. Starts
     /// by hand count, but are never refused.
     #[serde(default = "default_max_parallel")]
     pub max_parallel: usize,

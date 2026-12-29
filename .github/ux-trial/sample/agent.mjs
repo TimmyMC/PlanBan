@@ -18,6 +18,22 @@ if (name === "delivered") {
 }
 
 const issues = new URL("docs/examples/jira/issues.json", import.meta.url);
+if (name === "next") {
+  const running = process.argv.slice(3);
+  const waiting = {};
+  for (const issue of JSON.parse(readFileSync(issues))) {
+    if (issue.fields.status.name !== "To Do") continue;
+    if (running.length) {
+      waiting[issue.key] = { summary: "Waiting · full capacity", detail: `Running: ${running.join(", ")}` };
+    } else if (issue.key === "PROJ-61") {
+      waiting[issue.key] = { summary: "Waiting for PROJ-12 · overlapping files", detail: "src/sync.rs" };
+    } else if (issue.key === "PROJ-67") {
+      waiting[issue.key] = { summary: "Waiting for dependencies", detail: "PROJ-31 (open)" };
+    }
+  }
+  console.log(JSON.stringify({ waiting }));
+  process.exit();
+}
 const report = (state) => process.stdout.write(`\x1b]7501;state=${state}:app=stand-in\x1b\\`);
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 const say = (text) => console.log(`\n${text}\n`);

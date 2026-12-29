@@ -293,7 +293,7 @@ pub async fn next(
     config: &Config,
     db: &Db,
     blocked: &BTreeMap<String, String>,
-) -> Result<Option<String>> {
+) -> Result<start::Selection> {
     let mut running = db.open_runs().await?;
     running.retain(|r| !blocked.contains_key(&r.issue_key));
     Ok(start::next(config, &running).await?)

@@ -28,6 +28,9 @@ const fixture = at < 0 ? null : JSON.parse(readFileSync(args.splice(at, 2)[1], "
 
 const autoAt = args.indexOf("--auto");
 const auto = autoAt >= 0 && Boolean(args.splice(autoAt, 1));
+// Board reports carry the same first pick, plus explanations for skipped starts.
+const report = auto && ["--report", "--full"].includes(args[0]) && args.shift();
+const short = (key) => key.replace(/^GH-/, "#");
 
 const running = [];
 for (let i; (i = args.indexOf("--running")) >= 0; ) {
@@ -132,8 +135,13 @@ function rejection(source, trusted, admins, issue) {
   if ((workflow || !labels.includes("status:ready")) && !approved(issue, admins))
     return `${workflow ? "opened by a workflow" : "not status:ready"}, and no admin thumbs up or rocket that still counts. Refining it, or an edit by someone else, cancels one.`;
   if (auto && !autoStart(issue, admins)) return "no admin rocket.";
+  if (report === "--full") {
+    const keys = running.map(({ key }) => short(key));
+    return { summary: "Waiting · full capacity", detail: keys.length ? `Running: ${keys.join(", ")}` : "Automatic starts disabled" };
+  }
   if (issue.blockedBy.pageInfo.hasNextPage) return "incomplete blockers.";
   const blockers = openBlockers(source, issue);
+  if (report && blockers.length) return { summary: "Waiting for dependencies", detail: blockers.join(", ") };
   return blockers.length ? `blocked by ${blockers.join(", ")}.` : null;
 }
 
@@ -185,12 +193,16 @@ function shared(a, b) {
 function conflict(issue, active) {
   if (!active.length) return null;
   const files = likelyFiles(issue);
-  if (!files.length) return `lists no likely files, so it can't start beside running ${active[0].key}.`;
+  if (!files.length) return report
+    ? { summary: `Waiting for ${short(active[0].key)}`, detail: "No likely files listed" }
+    : `lists no likely files, so it can't start beside running ${active[0].key}.`;
   for (const { key, files: taken, problem } of active) {
-    if (problem) return problem;
+    if (problem) return report ? { summary: `Waiting for ${short(key)}`, detail: "Cannot determine files in use" } : problem;
     for (const file of files) {
       const path = taken.map((other) => shared(file, other)).find(Boolean);
-      if (path) return `shares ${path} with running ${key}.`;
+      if (path) return report
+        ? { summary: `Waiting for ${short(key)} · overlapping files`, detail: path }
+        : `shares ${path} with running ${key}.`;
     }
   }
   return null;
@@ -206,18 +218,28 @@ try {
     ? [source.issue(Number(target))]
     : source.ready().sort((a, b) => priority(a) - priority(b) || a.createdAt.localeCompare(b.createdAt));
   let active; // read only once an issue could start
+  const result = { key: null, waiting: {} };
   for (const issue of candidates) {
     if (!issue) throw new Error(`cannot read #${target}`);
     const reason =
       rejection(source, trusted, admins, issue) ??
       conflict(issue, (active ??= running.map((run) => occupied(source, run))));
     if (!reason) {
-      console.log(auto ? `GH-${issue.number}` : issue.number);
-      break;
+      if (!report) {
+        console.log(auto ? `GH-${issue.number}` : issue.number);
+        break;
+      }
+      result.key ??= `GH-${issue.number}`;
+      continue;
+    }
+    if (typeof reason === "object") {
+      result.waiting[`GH-${issue.number}`] = reason;
+      continue;
     }
     console.error(`${target ? "REJECTED" : "skipped"} #${issue.number}: ${reason}`);
     if (target) process.exitCode = 1;
   }
+  if (report) console.log(JSON.stringify(result));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
