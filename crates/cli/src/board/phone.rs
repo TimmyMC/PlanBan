@@ -267,6 +267,9 @@ impl Board {
     }
 
     pub(super) fn on_mouse(&mut self, event: MouseEvent, hits: &Hits) -> Action {
+        if event.kind != MouseEventKind::Moved {
+            self.forget_opened();
+        }
         let step = match event.kind {
             MouseEventKind::ScrollUp => KeyCode::Up,
             MouseEventKind::ScrollDown => KeyCode::Down,
@@ -567,14 +570,15 @@ impl Board {
             let group = columns.iter().find(|(n, _)| *n == name);
             group.map_or(0, |(_, rows)| rows.len())
         };
-        let needs_you = format!("{} need you", count(NEEDS_YOU));
+        let waiting = count(NEEDS_YOU) + self.others_waiting();
+        let needs_you = format!("{waiting} need you");
         let rest = if self.first.is_empty() {
             format!("   {} issue(s)", self.issues())
         } else {
             let (busy, ready) = (count(IN_PROGRESS), count(READY));
             format!("   {busy} in progress   {ready} ready")
         };
-        let needs_you = match count(NEEDS_YOU) {
+        let needs_you = match waiting {
             0 => needs_you.into(),
             _ => needs_you.bold().fg(Color::Red),
         };

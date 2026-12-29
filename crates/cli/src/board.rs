@@ -54,6 +54,8 @@ const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
 /// Why a cleanup is still blocked once its agent has finished.
 const NEEDS_SYNC: &str = "waiting for a sync";
+/// Said on a phone once a refining pane opened. It is over with the next key or tap.
+const OPENED: &str = "opened; swipe to its pane";
 const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
 /// How often to check what the operator is looking at or an agent is changing.
@@ -381,7 +383,7 @@ where
                                     // A phone does not follow the focus by itself. The operator
                                     // chose this for a new idea only, see AGENTS.md.
                                     if key.is_some() {
-                                        return Ok(Some("opened; swipe to its pane".to_owned()));
+                                        return Ok(Some(OPENED.to_owned()));
                                     }
                                     let shown = async { rex::show(&pane, &device?).await }.await;
                                     log::outcome("showing a new pane", None, None, &shown);
@@ -908,6 +910,13 @@ impl Board {
             refining.steps.extend(step.map(|step| (key.clone(), step)));
             self.idea_panes.insert(key, pane);
         }
+        if self
+            .refining
+            .keys()
+            .any(|key| !refining.open.contains_key(key))
+        {
+            self.forget_opened();
+        }
         self.refining = refining.open;
         self.refining_steps = refining.steps;
         let rested = &mut self.refining_rested;
@@ -1015,6 +1024,10 @@ impl Board {
         }
     }
 
+    fn forget_opened(&mut self) {
+        self.notice.take_if(|notice| notice == OPENED);
+    }
+
     /// The operator asked for a sync. An old message would cover its progress on a
     /// phone, so clear it, but not that of a start.
     fn refresh(&mut self, starting: bool) {
@@ -1073,6 +1086,7 @@ impl Board {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
+        self.forget_opened();
         if self.others.open {
             if let Some(action) = self.on_others_key(key.code) {
                 return action;
@@ -1283,7 +1297,8 @@ impl Board {
             state.push_str(&format!(" | agent: {agent}"));
         }
         let attention = self.rows.iter().filter(|r| self.needs_attention(r));
-        let attention = format!("{} need attention", attention.count());
+        let attention = attention.count() + self.others_waiting();
+        let attention = format!("{attention} need attention");
         // The total stays visible beside a message.
         let message = |text: &str, color| {
             let first = text.lines().next().unwrap_or_default();

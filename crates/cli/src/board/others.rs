@@ -66,13 +66,24 @@ impl Board {
         self.others.selected = others.get(index).map(|row| (row.issue.key.clone(), index));
     }
 
-    /// The board keeps its own selection, so closing them returns to it.
+    /// How many have a refining session that needs the operator.
+    pub(super) fn others_waiting(&self) -> usize {
+        let others = self.others().into_iter();
+        others.filter(|row| self.needs_attention(row)).count()
+    }
+
+    /// Starts at one that needs the operator, if any, because its `!` led here. The board keeps
+    /// its own selection, so closing them returns to it.
     pub(super) fn open_others(&mut self) {
         self.disarm();
         self.agent_menu = None;
         self.focus = 0;
         self.others.open = true;
         self.pin_other();
+        let shown = self.selected_other();
+        if !shown.is_some_and(|row| self.needs_attention(row)) {
+            self.show_other_attention();
+        }
     }
 
     pub(super) fn close_others(&mut self) {
@@ -93,7 +104,9 @@ impl Board {
         let Some(key) = next.map(|row| row.issue.key.clone()) else {
             return false;
         };
-        self.open_others();
+        if !self.others.open {
+            self.open_others();
+        }
         self.select_other(&key);
         true
     }
@@ -153,7 +166,7 @@ impl Board {
             Some(_) => count.to_string(),
         };
         let label = format!("Other issues ({count})");
-        if others.iter().any(|row| self.needs_attention(row)) {
+        if self.others_waiting() > 0 {
             return format!("! {label}").fg(Color::Yellow);
         }
         label.into()
@@ -327,7 +340,7 @@ mod tests {
     use ratatui::Terminal;
 
     use super::super::tests::{board, press, row, screen};
-    use super::super::{Activity, Synced};
+    use super::super::{Activity, Synced, OPENED};
     use super::*;
 
     const PHONE: (u16, u16) = (57, 53);
@@ -533,7 +546,20 @@ mod tests {
         press(&mut b, KeyCode::Char('a'));
         assert!(!b.others.open, "nothing needs attention");
         b.refining = [("B-2".to_owned(), Activity::NeedsPermission)].into();
-        assert!(screen(&b, 130, 24).contains("! Other issues (2)"));
+        let s = screen(&b, 130, 24);
+        assert!(s.contains("! Other issues (2)"), "{s}");
+        assert!(s.contains("1 need attention"), "{s}");
+        b.set_narrow(true);
+        assert!(screen(&b, 57, 30).contains("1 need you"));
+        // The line with the mark leads to the issue it is about, wherever the list was.
+        tap(&mut b, &Target::Others);
+        assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
+        press(&mut b, KeyCode::Up);
+        tap(&mut b, &Target::Back);
+        tap(&mut b, &Target::Others);
+        assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
+        tap(&mut b, &Target::Back);
+        b.set_narrow(false);
         press(&mut b, KeyCode::Char('a'));
         let s = screen(&b, 130, 24);
         assert!(s.contains("▌ B-2  refining, needs permission"), "{s}");
@@ -545,6 +571,29 @@ mod tests {
             press(&mut b, KeyCode::Char('a'));
             assert_eq!(b.selected_other().unwrap().issue.key, next);
         }
+    }
+
+    #[test]
+    fn the_hint_to_swipe_ends_with_the_next_input_or_the_pane() {
+        let opened = |b: &mut Board| {
+            b.notice = Some(OPENED.to_owned());
+            assert!(screen(b, 57, 30).contains(OPENED));
+        };
+        let mut b = with_others(2, true);
+        opened(&mut b);
+        tap(&mut b, &Target::Others);
+        assert_eq!(b.notice, None);
+        opened(&mut b);
+        press(&mut b, KeyCode::Down);
+        assert_eq!(b.notice, None);
+        b.refining = [("B-1".to_owned(), Activity::Working)].into();
+        opened(&mut b);
+        b.set_refining(Ok(Default::default()));
+        assert_eq!(b.notice, None);
+        // Other messages stay until the next one.
+        b.notice = Some("could not save".to_owned());
+        press(&mut b, KeyCode::Down);
+        assert!(b.notice.is_some());
     }
 
     #[test]
