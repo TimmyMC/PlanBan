@@ -196,8 +196,8 @@ impl Board {
         ]);
         let title = title.wrap(Wrap { trim: true });
         let lines = title.line_count(area.width.saturating_sub(back).max(1));
-        // Like below the board, the labels of the selected issue are above its buttons. All of
-        // them are shown, because wrong ones are why it is here.
+        // Like below the board, the labels of the selected issue are above its buttons. They get
+        // more room than there, because wrong ones are why it is here.
         let chips = row.map(|row| Chips::new(row, area.width.into(), (area.height / 3).max(1)));
         let facts = chips.as_ref().map_or(0, Chips::rows);
         let margin = u16::from(button == 1);
