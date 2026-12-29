@@ -52,10 +52,11 @@ jobs:
     # workflow_run: a successful run for a PR. The gate guard runs on pull_request_target,
     # and again once the owner approves what it found. review: an approval landing
     # after CI already finished. The merge step re-verifies everything either way.
+    # Without a Mac the CI run isn't a success, so its `CI complete` job decides below.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.name == 'CI complete') &&
        (github.event.workflow_run.event == 'pull_request' ||
         github.event.workflow_run.event == 'pull_request_target' ||
         github.event.workflow_run.event == 'dynamic')) ||
@@ -136,11 +137,12 @@ jobs:
 
           # 5) Trunk must be green, unless this PR was tested on top of it.
           # A retry stays red until it passes.
-          trunk=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 \
-            --json event,conclusion,attempt --jq '[.[] | select(.event != "pull_request")
-              | if .conclusion == "success" or .conclusion == "failure" then .conclusion
-                elif .attempt > 1 then "failure" else empty end][0] // "none"')
-          if [ "$trunk" = "failure" ]; then
+          red=$(gh run list --workflow ci-complete.yml --branch trunk --limit 50 \
+            --json event,conclusion,attempt,databaseId --jq '[.[] | select(.event != "pull_request")
+              | if .conclusion == "success" then ""
+                elif .conclusion == "failure" or .attempt > 1 then .databaseId else empty end][0] // ""')
+          if [ -n "$red" ] && [ "$(gh run view "$red" --json jobs \
+               --jq '.jobs[] | select(.name == "CI complete") | .conclusion')" != "success" ]; then
             behind=$(gh api "repos/$GH_REPO/compare/trunk...$head" --jq .behind_by)
             if [ "$behind" != 0 ]; then
               echo "Trunk is red and PR #$pr is $behind commits behind it — wait."; exit 0
