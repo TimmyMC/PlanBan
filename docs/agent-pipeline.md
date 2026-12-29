@@ -70,6 +70,11 @@ and the owner approves protected changes.
    when possible. If fixes pile up or the change outgrows the plan, revisit the
    problem before patching further. Discard your own attempt if that helps.
 
+   **Give the trial data.** If the PR will be [tried](#trial), its sample project must show the
+   change, including its failures. Add the missing issues, settings or stand-in behavior under
+   `.github/ux-trial/sample/` in the same PR, and a test in `trial.test.mjs` that reaches the main
+   action. Do this before the first push, because every push costs a trial and a review.
+
    If the branch changes Rust files under `crates/core/src`, [test the changed
    lines with cargo mutants](testing.md#test-changed-engine-lines) before review.
    Allow ten minutes. Fix real bugs and strengthen tests for survivors. In the PR,
@@ -120,7 +125,8 @@ and the owner approves protected changes.
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
    the head after every push. If the PR was [tried](#trial), fix each finding of kind `fix` about the
-   changed behavior. Each push gets a new trial. Ideas in the report go to #274 like your own. If the
+   changed behavior. Each push gets a new trial. Ideas in the report go to #274 like your own. If
+   the sample project lacked the data to try the change, add it before you push anything else. If the
    main action of the change, or the end of what it opens or creates, could not be tried, say in the
    PR, and in a comment on its issue if there is one, what the operator should try after the merge.
    Update the owned branch only for a conflict, or
@@ -306,8 +312,8 @@ It can't cover:
 - anything that only happens on Windows
 - the paused desktop app
 
-Everything about it is in [`.github/ux-trial/`](../.github/ux-trial/). `start.toml` and the stand-ins
-there may change together with the program, and a PR is tried with its own. The rest always comes from
+Everything about it is in [`.github/ux-trial/`](../.github/ux-trial/). Its `sample/` folder
+changes together with the program, so that a new feature has data to show. A PR is tried with its own. The rest always comes from
 trunk. To update Rex, change its address and checksum in the `Dockerfile`.
 
 You can also run one yourself, with Docker and a Linux build of `clabby`. `request.md` holds the
