@@ -19,7 +19,9 @@ body, labels and dependencies before proposing `status:refined`. An issue grille
 `refine-issue` is instead created with that status once the operator approves its final text,
 and checked right after. If metadata
 is missing or conflicting, stop and report it. Never overwrite another
-actor's status change or touch an already authorized or claimed ticket.
+actor's status change or touch an already authorized or claimed ticket. The one exception is a label
+fix that the operator approved by name while
+[refining the issue](../../.claude/skills/refine-issue/SKILL.md#fix-wrong-labels).
 
 Only a human can authorize new work, with `status:ready` or an admin's 👍 or 🚀 reaction on a
 `status:refined` issue. Neither a completed

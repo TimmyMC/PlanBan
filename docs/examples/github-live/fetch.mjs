@@ -58,8 +58,7 @@ function normalize(issue) {
       .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
     labels.push(`blocked by ${ref}`);
   }
-  const row = { key, title: issue.title, url: issue.url, labels };
-  return other ? { number: issue.number, other: row } : { row: { ...row, status } };
+  return { key, title: issue.title, url: issue.url, status: other ? undefined : status, labels };
 }
 
 try {
@@ -72,12 +71,11 @@ try {
     }
     return issues.nodes.map(normalize);
   });
-  const others = rows.filter(({ other }) => other).sort((a, b) => b.number - a.number);
   // Emit only after validating the entire response, before Clabby can upsert any rows.
   console.log(JSON.stringify({
-    issues: rows.flatMap(({ row }) => row ?? []),
+    issues: rows.filter(({ status }) => status),
     // Open issues without a place on the board, newest first.
-    others: others.map(({ other }) => other),
+    others: rows.filter(({ status }) => !status).sort((a, b) => b.key.slice(3) - a.key.slice(3)),
   }));
 } catch (error) {
   console.error(error.message);

@@ -59,12 +59,20 @@ impl Board {
         self.focus = 0;
     }
 
+    /// Hold on to the issue that is shown, so that newer ones above it can't take its place.
+    pub(super) fn pin_other(&mut self) {
+        let others = self.others();
+        let index = self.other_index(&others);
+        self.others.selected = others.get(index).map(|row| (row.issue.key.clone(), index));
+    }
+
     /// The board keeps its own selection, so closing them returns to it.
     pub(super) fn open_others(&mut self) {
         self.disarm();
         self.agent_menu = None;
         self.focus = 0;
         self.others.open = true;
+        self.pin_other();
     }
 
     pub(super) fn close_others(&mut self) {
@@ -72,11 +80,17 @@ impl Board {
         self.others.open = false;
     }
 
-    /// Open the first one whose refining session needs the operator, if any.
+    /// Show the next one whose refining session needs the operator, if any, wrapping around.
     pub(super) fn show_other_attention(&mut self) -> bool {
         let others = self.others();
-        let first = others.into_iter().find(|row| self.needs_attention(row));
-        let Some(key) = first.map(|row| row.issue.key.clone()) else {
+        let after = if self.others.open && !others.is_empty() {
+            self.other_index(&others) + 1
+        } else {
+            0
+        };
+        let mut order = others[after..].iter().chain(&others[..after]);
+        let next = order.find(|row| self.needs_attention(row));
+        let Some(key) = next.map(|row| row.issue.key.clone()) else {
             return false;
         };
         self.open_others();
@@ -116,15 +130,15 @@ impl Board {
                     return Some(Action::Refine(Some(key)));
                 }
             }
+            KeyCode::Char('a') => {
+                if !self.show_other_attention() {
+                    self.notice = Some("nothing here needs attention".to_owned());
+                }
+            }
             KeyCode::Char('c' | 'n' | 'q' | 'r' | 't') => return None,
             _ => {}
         }
         Some(Action::None)
-    }
-
-    /// Whether the list has every open issue without a card, as far as we know.
-    fn others_complete(&self) -> bool {
-        self.others.rows.is_some() && self.fresh && self.skipped == 0
     }
 
     /// The name of the view with how many issues it has. It never passes a guess for a count.
@@ -153,6 +167,9 @@ impl Board {
         if let Some(notice) = &self.notice {
             return Line::from(notice.replace('\n', " ")).bold();
         }
+        if self.syncing {
+            return Line::from("Syncing…").dim();
+        }
         if self.skipped > 0 {
             let skipped = format!("{} could not be read, so some may be missing", self.skipped);
             return Line::from(skipped).fg(Color::Yellow);
@@ -164,7 +181,7 @@ impl Board {
         match &self.others.rows {
             None if self.syncing => "Loading…",
             None => "They could not be loaded. Press r to try again.",
-            Some(_) if self.others_complete() => "Every open issue is on the board.",
+            Some(_) if self.fresh && self.skipped == 0 => "Every open issue is on the board.",
             Some(_) => "None are known, but some may be missing. Press r to try again.",
         }
     }
@@ -310,7 +327,7 @@ mod tests {
     use ratatui::Terminal;
 
     use super::super::tests::{board, press, row, screen};
-    use super::super::Activity;
+    use super::super::{Activity, Synced};
     use super::*;
 
     const PHONE: (u16, u16) = (57, 53);
@@ -423,6 +440,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_never_changes_which_issue_is_shown() {
+        let mut b = with_others(2, false);
+        press(&mut b, KeyCode::Char('o'));
+        press(&mut b, KeyCode::Right);
+        let sync = |b: &mut Board, keys: &[&str]| {
+            press(b, KeyCode::Char('r'));
+            b.refresh(false);
+            assert!(screen(b, 130, 24).contains("Syncing…"));
+            b.finish_sync(Ok(Synced {
+                synced_from: None,
+                skipped: 0,
+                rows: b.rows.clone(),
+                others: keys.iter().map(|key| row(key, "").issue).collect(),
+                open: Default::default(),
+                released: Default::default(),
+            }));
+        };
+        let shown = |b: &Board| b.selected_other().unwrap().issue.key.clone();
+        sync(&mut b, &["B-9", "B-8", "B-1", "B-2"]);
+        assert_eq!((shown(&b).as_str(), b.focus), ("B-1", 1));
+        // Its place counts from the last sync.
+        sync(&mut b, &["B-9", "B-8", "B-2"]);
+        assert_eq!(shown(&b), "B-2");
+        sync(&mut b, &[]);
+        assert!(b.selected_other().is_none());
+        assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    }
+
+    #[test]
     fn a_phone_needs_only_taps_and_swipes() {
         let mut b = with_others(40, true);
         assert_eq!(tap(&mut b, &Target::Others), Action::None);
@@ -494,6 +540,11 @@ mod tests {
         assert!(s.contains("Go to refining"), "{s}");
         let go = Action::Refine(Some("B-2".into()));
         assert_eq!(press(&mut b, KeyCode::Char('g')), go);
+        b.refining.insert("B-1".to_owned(), Activity::TurnFinished);
+        for next in ["B-1", "B-2", "B-1"] {
+            press(&mut b, KeyCode::Char('a'));
+            assert_eq!(b.selected_other().unwrap().issue.key, next);
+        }
     }
 
     #[test]

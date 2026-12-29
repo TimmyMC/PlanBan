@@ -1055,6 +1055,7 @@ impl Board {
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
                 self.others.rows = Some(synced.others.into_iter().map(only_issue).collect());
+                self.pin_other();
                 self.blocked = synced.released.blocked;
                 // A problem that lasts must not cover newer messages again and again.
                 let messages = synced.released.messages;

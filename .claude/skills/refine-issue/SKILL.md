@@ -150,8 +150,8 @@ check_issue() { # NUMBER STATUS
       (names("priority:") | length == 1) and
       (names("area:") | length >= 1) and
       (names("type:") | length == 1))
-    | names("status:") | join(",")')
-  test "$result" = "$2"
+    | "status=" + (names("status:") | join(","))')
+  test "$result" = "status=$2" # empty when the issue is closed or lacks other labels
 }
 ```
 

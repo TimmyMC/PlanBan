@@ -33,7 +33,7 @@ their labels. Press `o`, or tap it on a phone, for the whole list, newest first.
 
 - **Refine**, or `f`, opens an agent [as for any other issue](#refine-an-issue). It asks before it
   changes a wrong label. Once you approve the result, the issue moves to `refined` on the board.
-  Only `work.toml` can refine.
+  Only `work.toml` can refine, and only its board: `clabby refine` knows no issues without a card.
 - **GitHub ↗** opens the issue's page.
 - `← →` choose a button and Enter presses it. Esc, or `‹ Back`, returns to the issue you came from.
 
