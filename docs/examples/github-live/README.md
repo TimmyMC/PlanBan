@@ -37,9 +37,9 @@ their labels. Press `o`, or tap it on a phone, for the whole list, newest first.
 - **GitHub ↗** opens the issue's page.
 - `← →` choose a button and Enter presses it. Esc, or `‹ Back`, returns to the issue you came from.
 
-`!` before `Other issues` means that a refining session there needs you. It counts toward the total,
-a phone lists it under `Needs you`, and opening the list starts at that issue. Pressing `a` goes
-through everything that needs you, on the board and here.
+A refining session there that needs you counts toward the total, and opening the list starts at that
+issue. A phone lists it under `Needs you`, and a wide board shows `!` before `Other issues`.
+Pressing `a` goes through everything that needs you, on the board and here.
 
 A failed sync keeps the last list and says `out of date`. `incomplete` means that some issues could
 not be read, and `unknown` that no list was loaded yet.

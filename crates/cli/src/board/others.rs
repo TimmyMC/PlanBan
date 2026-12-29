@@ -127,19 +127,15 @@ impl Board {
                     return Some(Action::Refine(Some(key)));
                 }
             }
+            // The button names the agent, unless the issue is being refined already.
+            KeyCode::Char('t')
+                if self
+                    .selected_other()
+                    .is_none_or(|row| self.refining.contains_key(&row.issue.key)) => {}
             KeyCode::Char('a' | 'c' | 'q' | 'r' | 't') => return None,
             _ => {}
         }
         Some(Action::None)
-    }
-
-    /// What the board of this width uses for issues that need the operator.
-    fn attention_color(&self) -> Color {
-        if self.narrow {
-            Color::Red
-        } else {
-            Color::Yellow
-        }
     }
 
     /// The name of the view with how many issues it has. It never passes a guess for a count.
@@ -154,8 +150,9 @@ impl Board {
             Some(_) => count.to_string(),
         };
         let label = format!("Other issues ({count})");
-        if self.others_waiting() > 0 {
-            return format!("! {label}").fg(self.attention_color());
+        // A phone lists them under "Needs you" instead.
+        if self.others_waiting() > 0 && !self.narrow {
+            return format!("! {label}").fg(Color::Yellow);
         }
         label.into()
     }
@@ -293,12 +290,12 @@ impl Board {
             // Marked like on the board of this width.
             let waits = self.needs_attention(row);
             if waits && !self.narrow {
-                first[1] = format!("! {key}").bold().fg(self.attention_color());
+                first[1] = format!("! {key}").bold().fg(Color::Yellow);
             }
             if self.refining.contains_key(key) {
                 let state = format!("  {}", self.agent_state(row));
                 first.push(if waits && self.narrow {
-                    state.fg(self.attention_color())
+                    state.fg(Color::Red)
                 } else {
                     state.dim()
                 });
@@ -421,6 +418,17 @@ mod tests {
             assert_eq!(press(&mut b, KeyCode::Char(key)), Action::None);
         }
         assert_eq!(b.selected.as_deref(), Some("A-2"));
+        // Another agent shows in the button, so without one there the key does nothing.
+        b.starters = vec!["codex".to_owned(), "claude".to_owned()];
+        let shown = |b: &Board| screen(b, 130, 24).contains("Refine with claude");
+        let before = shown(&b);
+        press(&mut b, KeyCode::Char('t'));
+        assert_ne!(shown(&b), before);
+        let starter = b.starter.clone();
+        b.refining = [("B-2".to_owned(), Activity::Working)].into();
+        press(&mut b, KeyCode::Char('t'));
+        assert_eq!(b.starter, starter);
+        b.refining.clear();
         assert_eq!(press(&mut b, KeyCode::Char('r')), Action::Refresh);
         assert_eq!(press(&mut b, KeyCode::Char('q')), Action::Quit);
 
@@ -537,7 +545,7 @@ mod tests {
         assert!(s.contains("1 need attention"), "{s}");
         b.set_narrow(true);
         let s = screen(&b, 57, 30);
-        assert!(s.contains("1 need you"), "{s}");
+        assert!(s.contains("1 need you") && !s.contains("! Other"), "{s}");
         let line = |text| s.lines().position(|line| line.contains(text)).unwrap();
         assert_eq!(line("Needs you ─") + 1, line("B-2  refining, needs"), "{s}");
         // A tap there shows it with its buttons.
@@ -545,7 +553,7 @@ mod tests {
         assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
         press(&mut b, KeyCode::Up);
         tap(&mut b, &Target::Back);
-        // The line with the mark leads to the issue it is about, wherever the list was.
+        // The list opens at the issue that waits, wherever it was.
         tap(&mut b, &Target::Others);
         assert_eq!(b.selected_other().unwrap().issue.key, "B-2");
         press(&mut b, KeyCode::Up);
