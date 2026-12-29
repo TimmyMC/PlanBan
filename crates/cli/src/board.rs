@@ -3078,7 +3078,10 @@ idea = { one = ["one"] }
 
     #[tokio::test]
     async fn an_agent_that_takes_a_turn_to_ask_for_the_idea_still_waits_for_it() {
-        let (b, input) = Jumps::new().await;
+        let (mut b, input) = Jumps::new().await;
+        let launch = &mut b.config.start.as_mut().unwrap().launch;
+        launch.extend(["one", "two"].map(|name| (name.to_owned(), vec![name.to_owned()])));
+        b.config.refine.as_mut().unwrap().idea.clone_from(launch);
         let mut sent = Vec::new();
         let shows_up_as = async |state: &str| {
             let mut pane = idea(state);
@@ -3097,6 +3100,9 @@ idea = { one = ["one"] }
             b.send('n');
             b.focused(&["block:102"]).await;
             b.screen.gone("opening").await;
+            // Switching agents affects only new sessions. Keep the waiting conversation.
+            b.send('t');
+            b.screen.shows(5, &["agent: two"]).await;
             for state in ["working", "done"] {
                 shows_up_as(state).await;
                 b.send('n');
@@ -3111,6 +3117,9 @@ idea = { one = ["one"] }
             }
             b.send('n');
             until(LIMIT, "a second pane", || b.calls("run").len(), |n| *n == 2).await;
+            let runs = b.calls("run");
+            assert!(runs[0].ends_with("-- one"), "{runs:?}");
+            assert!(runs[1].ends_with("-- two"), "{runs:?}");
             b.screen.gone("opening").await;
             b.send('q');
         };

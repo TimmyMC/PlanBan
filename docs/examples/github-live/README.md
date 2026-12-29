@@ -129,8 +129,9 @@ pane ends it, and nothing you did not approve is saved.
 
 For a new idea, press `n`, or `+ Idea` at the top right on a phone. Claude opens with
 `/refine-issue New idea:` typed, so describe the idea behind it and press Enter. Codex asks for the
-idea, so answer it. Approve the final text to save it as a new issue. Pressed again, it returns to
-the pane that still waits for an idea, or opens another once that one has its idea.
+idea, so answer it. Approve the final text to save it as a new issue. If a pane is still waiting
+for an idea, `+ Idea` returns to it with its original agent, even after you switch agents.
+Once you describe that idea, the next `+ Idea` opens a new pane with the selected agent.
 
 A new idea has a card named `New idea` until its pane closes. `g` goes to it.
 
@@ -209,8 +210,9 @@ without the on-screen keyboard:
 - Starting an agent takes two presses in a row, also with `s`.
 - Tap the agent at the top (`codex ▾`) to choose from the agents in `[start.launch]`.
   A check marks the current agent. Tap a name or use ↑ and ↓ then Enter. Tap outside
-  or press Esc to cancel. Like `t`, this saves the choice for Start, Refine, + Idea
-  and automatic starts. A single agent appears without a menu.
+  or press Esc to cancel. Like `t`, this saves the choice for new sessions opened by
+  Start, Refine, + Idea and automatic starts. Existing sessions keep their agent.
+  A single agent appears without a menu.
 - `Issue ↗` opens the issue's page, in the GitHub app if the phone has it.
 
 There is no details view at this width. Labels have the color GitHub gives them.
