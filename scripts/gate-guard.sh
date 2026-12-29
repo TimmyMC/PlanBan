@@ -96,8 +96,10 @@ r=$(cnt "$python_tests" '^-[[:space:]]*def test_'); a=$(cnt "$python_tests" '^\+
 if [ "$r" -gt "$a" ]; then add "net removal of Python tests (-$r added back +$a)"; fi
 
 # 3) Added skip / disable / focus markers (a focused `.only` silently skips the rest).
-skips='\.skip\(|\bit\.skip|\btest\.skip|describe\.skip|xfail|\.only\(|continue-on-error:[[:space:]]*true|if:[[:space:]]*false'
-s=$(cnt "$added_lines" "$skips")
+#    Rust's `.skip(` is an iterator's method, so only that marker leaves out Rust files.
+skips='xfail|\.only\(|continue-on-error:[[:space:]]*true|if:[[:space:]]*false'
+skip_calls="$(diff_of "${scan[@]}" ':(exclude)*.rs' | grep -E '^\+[^+]' || true)"
+s=$(($(cnt "$added_lines" "$skips") + $(cnt "$skip_calls" '\.skip\(|\bit\.skip|\btest\.skip|describe\.skip')))
 if [ "$s" -gt 0 ]; then add "added $s test-skip/disable marker(s): .skip/.only/continue-on-error/if:false"; fi
 # Rust's `ignore`, also with a reason or inside a `cfg_attr`, which can span lines.
 # Strings and comments are dropped first; the `/` finds a file where one came right before.
