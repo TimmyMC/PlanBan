@@ -53,14 +53,12 @@ jobs:
       human: ${{ steps.pick.outputs.human }}
       lightweight: ${{ steps.pick.outputs.lightweight }}
       trial: ${{ steps.pick.outputs.trial }}
-    # `cancelled` can also mean that GitHub had no Mac. ci_policy.py checks the jobs.
     if: >
       vars.AGENTS_ENABLED == 'true' &&
       github.ref == 'refs/heads/trunk' &&
       (github.event_name == 'workflow_dispatch' ||
-       (contains(fromJSON('["success", "failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
-        (github.event.workflow_run.event == 'pull_request' ||
-         github.event.workflow_run.event == 'dynamic')))
+       github.event.workflow_run.event == 'pull_request' ||
+       github.event.workflow_run.event == 'dynamic')
     steps:
       - uses: actions/checkout@v7
         with:

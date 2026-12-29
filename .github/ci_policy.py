@@ -24,11 +24,13 @@ def jobs_pass(jobs):
 
 def no_mac(jobs):
     """Whether GitHub never found a Mac for the tests. It also abandons a job whose machine stops responding,
-    which our tests can cause, so the job must not have started."""
+    which our tests can cause, so the job must not have started in any attempt of this run."""
     if jobs.get("test-macos", {}).get("result") != "abandoned":
         return False
-    run = gh("run", "view", os.environ["GITHUB_RUN_ID"], "--json", "jobs")
-    return [job["steps"] for job in run["jobs"] if job["name"] == "Test (macOS)"] == [[]]
+    pages = gh("api", "--paginate", "--slurp",
+               "repos/{owner}/{repo}/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/jobs?filter=all&per_page=100")
+    tries = [job["steps"] for page in pages for job in page["jobs"] if job["name"] == "Test (macOS)"]
+    return bool(tries) and not any(tries)
 
 
 def wants_review(pr):

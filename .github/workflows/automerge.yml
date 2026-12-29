@@ -4,7 +4,7 @@ name: Auto-merge
 # and a designated reviewer or the owner approves. The owner's own PRs need no approval here.
 #
 # Two triggers, one decision:
-#   * workflow_run (CI complete, CodeQL or Gate integrity finished) — the original path.
+#   * workflow_run (CI complete finished, or CodeQL or Gate integrity passed) — the original path.
 #     The merge step waits for the `CI complete` job, which passes only if every CI job
 #     that applies did; no ordering footgun, no dependence on branch-protection settings.
 #   * pull_request_review (submitted) — needed because an approval usually lands

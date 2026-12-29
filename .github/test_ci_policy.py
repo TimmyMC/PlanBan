@@ -36,14 +36,17 @@ class RequiredJobs(unittest.TestCase):
 
     def test_only_a_mac_that_github_never_provided_is_forgiven(self):
         def forgiven(result, *steps, name="Test (macOS)"):
-            run = {"jobs": [{"name": "Lint & test", "steps": []}, *({"name": name, "steps": s} for s in steps)]}
-            with patch("ci_policy.gh", return_value=run), patch.dict(os.environ, GITHUB_RUN_ID="1"):
+            pages = [{"jobs": [{"name": "Lint & test", "steps": []}]}, {"jobs": [{"name": name, "steps": s} for s in steps]}]
+            with patch("ci_policy.gh", return_value=pages), patch.dict(os.environ, GITHUB_RUN_ID="1"):
                 return no_mac({"test-macos": {"result": result}})
         self.assertTrue(forgiven("abandoned", []))
+        self.assertTrue(forgiven("abandoned", [], []))
         for result in ("failure", "cancelled", "skipped", "success"):
             self.assertFalse(forgiven(result, []))
         # A machine that stopped responding during the tests, and a job that can't be found.
         self.assertFalse(forgiven("abandoned", [{"name": "Test"}]))
+        # A rerun without a Mac doesn't undo an earlier failure.
+        self.assertFalse(forgiven("abandoned", [{"name": "Test"}], []))
         self.assertFalse(forgiven("abandoned"))
         self.assertFalse(forgiven("abandoned", [], name="Renamed"))
         self.assertFalse(no_mac({}))
