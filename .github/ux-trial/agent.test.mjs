@@ -7,6 +7,52 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+test("refining an issue off the board names its wrong labels, then moves it to Refined", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-refine-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "docs/examples/jira"), { recursive: true });
+  const labels = ["status:ready", "status:blocked", "type:bug"].map((name) => ({ name }));
+  const issues = [
+    { key: "PROJ-1", fields: { status: { name: "To Do" }, labels: [] } },
+    { key: "PROJ-2", fields: { labels: [{ name: "roadmap" }] } },
+    { key: "PROJ-3", fields: { labels } },
+  ];
+  writeFileSync(join(root, "docs/examples/jira/issues.json"), JSON.stringify(issues));
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  const env = { ...process.env, CLABBY: "" };
+  const fetch = () => execFileSync(process.execPath, [agent, "fetch"], { env, encoding: "utf8", stdio: "pipe" });
+  // Types each line once the agent is ready for it.
+  const refine = async (...lines) => {
+    const child = spawn(process.execPath, [agent, "helper", "refine", "PROJ-3"], { env, timeout: 30_000 });
+    let output = "";
+    let seen = 0;
+    for await (const chunk of child.stdout) {
+      output += chunk;
+      if (!output.slice(seen).endsWith("> ")) continue;
+      seen = output.length;
+      child.stdin.write(`${lines.shift() ?? "exit"}\n`);
+    }
+    return output;
+  };
+  const keys = () => {
+    const { issues, others } = JSON.parse(fetch());
+    return [issues, others].map((list) => list.map((i) => i.key).join());
+  };
+  assert.deepEqual(keys(), ["PROJ-1", "PROJ-3,PROJ-2"]);
+  assert.match(await refine("shorter"), /removes these labels: status:ready, status:blocked\n/);
+  assert.deepEqual(keys(), ["PROJ-1", "PROJ-3,PROJ-2"], "nothing changes before a yes");
+  await refine("shorter", "yes");
+  assert.deepEqual(keys(), ["PROJ-1,PROJ-3", "PROJ-2"]);
+  const { fields } = JSON.parse(fetch()).issues[1];
+  assert.deepEqual(fields, { labels: [{ name: "type:bug" }], status: { name: "Refined" } });
+
+  await refine("offline");
+  assert.throws(() => fetch(), /tracker is offline/);
+  await refine("online");
+  assert.deepEqual(keys(), ["PROJ-1,PROJ-3", "PROJ-2"]);
+});
+
 test("the merged agent keeps working until permission and completion", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "trial-agent-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
