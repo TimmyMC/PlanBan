@@ -1000,26 +1000,41 @@ impl Board {
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
+    /// Goes through everything that needs the operator, first on the board and then in the other
+    /// issues, wrapping around. It opens and closes those as needed.
     fn next_attention(&mut self) {
         let columns = self.columns();
-        let order: Vec<&OverviewRow> = columns
+        let board = columns
             .iter()
-            .flat_map(|(_, rows)| rows.iter().map(|&i| &self.rows[i]))
-            .collect();
-        let selected = self.selected.as_deref();
-        let current = order
-            .iter()
-            .position(|r| Some(r.issue.key.as_str()) == selected);
+            .flat_map(|(_, rows)| rows.iter().map(|&i| (false, &self.rows[i])));
+        let others = self.others().into_iter().map(|row| (true, row));
+        let order: Vec<(bool, &OverviewRow)> = board.chain(others).collect();
+        let shown = if self.others.open {
+            self.selected_other().map(|row| row.issue.key.as_str())
+        } else {
+            self.selected.as_deref()
+        };
+        let current = order.iter().position(|(other, row)| {
+            *other == self.others.open && Some(row.issue.key.as_str()) == shown
+        });
         let after = current.map_or(0, |i| i + 1);
         let next = (order[after..].iter().chain(&order[..after]))
-            .find(|r| self.needs_attention(r))
-            .map(|r| r.issue.key.clone());
+            .find(|(_, row)| self.needs_attention(row))
+            .map(|(other, row)| (*other, row.issue.key.clone()));
         match next {
-            Some(key) => {
+            Some((true, key)) => {
+                if !self.others.open {
+                    self.open_others();
+                }
+                self.select_other(&key);
+            }
+            Some((false, key)) => {
+                if self.others.open {
+                    self.close_others();
+                }
                 self.selected = Some(key);
                 self.details = self.details.map(|_| 0);
             }
-            None if self.show_other_attention() => {}
             None => self.notice = Some("nothing needs attention".to_owned()),
         }
     }

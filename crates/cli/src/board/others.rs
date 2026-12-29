@@ -30,7 +30,7 @@ pub(super) struct Others {
 
 impl Board {
     /// The open issues without a card.
-    fn others(&self) -> Vec<&OverviewRow> {
+    pub(super) fn others(&self) -> Vec<&OverviewRow> {
         let has_card = |key: &str| self.rows.iter().any(|row| row.issue.key == key);
         let others = self.others.rows.iter().flatten();
         others.filter(|row| !has_card(&row.issue.key)).collect()
@@ -82,33 +82,17 @@ impl Board {
         self.pin_other();
         let shown = self.selected_other();
         if !shown.is_some_and(|row| self.needs_attention(row)) {
-            self.show_other_attention();
+            let others = self.others();
+            let waiting = others.iter().find(|row| self.needs_attention(row));
+            if let Some(key) = waiting.map(|row| row.issue.key.clone()) {
+                self.select_other(&key);
+            }
         }
     }
 
     pub(super) fn close_others(&mut self) {
         self.focus = 0;
         self.others.open = false;
-    }
-
-    /// Show the next one whose refining session needs the operator, if any, wrapping around.
-    pub(super) fn show_other_attention(&mut self) -> bool {
-        let others = self.others();
-        let after = if self.others.open && !others.is_empty() {
-            self.other_index(&others) + 1
-        } else {
-            0
-        };
-        let mut order = others[after..].iter().chain(&others[..after]);
-        let next = order.find(|row| self.needs_attention(row));
-        let Some(key) = next.map(|row| row.issue.key.clone()) else {
-            return false;
-        };
-        if !self.others.open {
-            self.open_others();
-        }
-        self.select_other(&key);
-        true
     }
 
     /// `None` leaves the key to the board. Those that act on its selected issue do nothing here.
@@ -143,12 +127,7 @@ impl Board {
                     return Some(Action::Refine(Some(key)));
                 }
             }
-            KeyCode::Char('a') => {
-                if !self.show_other_attention() {
-                    self.notice = Some("nothing here needs attention".to_owned());
-                }
-            }
-            KeyCode::Char('c' | 'n' | 'q' | 'r' | 't') => return None,
+            KeyCode::Char('a' | 'c' | 'n' | 'q' | 'r' | 't') => return None,
             _ => {}
         }
         Some(Action::None)
@@ -563,6 +542,21 @@ mod tests {
         for next in ["B-1", "B-2", "B-1"] {
             press(&mut b, KeyCode::Char('a'));
             assert_eq!(b.selected_other().unwrap().issue.key, next);
+        }
+        // One on the board and those without a card are one round, from either view.
+        let agent = ("A-2".to_owned(), Activity::NeedsPermission);
+        b.set_agents(Ok([agent].into()));
+        b.close_others();
+        b.selected = Some("A-1".into());
+        assert!(screen(&b, 130, 24).contains("3 need attention"));
+        for next in ["A-2", "B-1", "B-2", "A-2", "B-1"] {
+            press(&mut b, KeyCode::Char('a'));
+            let shown = if b.others.open {
+                b.selected_other().map(|row| row.issue.key.as_str())
+            } else {
+                b.selected.as_deref()
+            };
+            assert_eq!(shown, Some(next));
         }
     }
 
