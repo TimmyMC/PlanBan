@@ -287,6 +287,29 @@ fn choose_the_agent_for_an_idea_during_a_message() {
 }
 
 #[test]
+fn highlighted_agent_uses_the_same_contrast_as_the_focused_button() {
+    let mut b = phone();
+    tap(&mut b, "codex ▾");
+    let mut terminal = Terminal::new(TestBackend::new(57, 30)).unwrap();
+    for symbol in ["✓", "l"] {
+        terminal
+            .draw(|f| {
+                b.draw(f);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let cell = |text: &str| {
+            buf.content()
+                .iter()
+                .find(|c| c.symbol() == text && c.modifier.contains(Modifier::REVERSED))
+                .unwrap()
+        };
+        assert_eq!(cell(symbol).style(), cell("G").style());
+        press(&mut b, KeyCode::Up);
+    }
+}
+
+#[test]
 fn agent_menu_consumes_outside_taps_and_keys() {
     let mut b = phone();
     b.ideas = true;

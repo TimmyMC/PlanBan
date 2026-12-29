@@ -316,11 +316,14 @@ impl Board {
                 } else {
                     " "
                 };
-                let line = Paragraph::new(format!(" {mark} {agent}"))
-                    .white()
-                    .on_dark_gray();
+                let line = Paragraph::new(format!(" {mark} {agent}"));
+                let line = if cursor == i {
+                    line.bold().reversed()
+                } else {
+                    line.white().on_dark_gray()
+                };
                 frame.render_widget(ratatui::widgets::Clear, rect);
-                frame.render_widget(if cursor == i { line.reversed() } else { line }, rect);
+                frame.render_widget(line, rect);
                 drawn.hits.push((rect, Target::Agent(i)));
             }
         }
