@@ -131,6 +131,7 @@ fn shape(symbol: &str) -> Option<fn(f32, f32) -> bool> {
             |x, y| corner(x, y - H / 2.0 + W / 2.0) || (line(x - W / 2.0) && y < H / 2.0 - W / 2.0)
         }
         "●" => |x, y| (x - W / 2.0).hypot(y - H / 2.0) <= W * 0.4,
+        "▾" => |x, y| y >= H / 2.0 - W / 6.0 && (x - W / 2.0).abs() <= H / 2.0 + W / 5.0 - y,
         "▄" => |_, y| y > H / 2.0,
         "▀" => |_, y| y < H / 2.0,
         "▌" => |x, _| x < W / 2.0,

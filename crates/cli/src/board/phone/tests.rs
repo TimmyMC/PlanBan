@@ -266,6 +266,99 @@ fn issues_that_can_wait_are_grouped_by_status_and_shown_in_full() {
 }
 
 #[test]
+fn choose_the_agent_for_an_idea_during_a_message() {
+    let mut b = phone();
+    b.ideas = true;
+    b.notice = Some("still syncing".into());
+    for (w, h) in [CLOSED, KEYBOARD, (40, 30)] {
+        let s = screen(&b, w, h);
+        assert!(
+            s.contains("still syncing") && s.contains("codex ▾") && s.contains("+ Idea"),
+            "{s}"
+        );
+    }
+    assert_eq!(tap(&mut b, "codex ▾"), Action::None);
+    assert!(screen(&b, 57, 53).contains("✓ codex"));
+    assert_eq!(tap(&mut b, "claude"), Action::None);
+    let s = screen(&b, 57, 53);
+    assert!(s.contains("claude ▾") && !s.contains("✓"));
+    assert_eq!(tap(&mut b, "+ Idea"), Action::Refine(None));
+    assert_eq!(b.starter.as_deref(), Some("claude"));
+}
+
+#[test]
+fn highlighted_agent_uses_the_same_contrast_as_the_focused_button() {
+    let mut b = phone();
+    tap(&mut b, "codex ▾");
+    let mut terminal = Terminal::new(TestBackend::new(57, 30)).unwrap();
+    for symbol in ["✓", "l"] {
+        terminal
+            .draw(|f| {
+                b.draw(f);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let cell = |text: &str| {
+            buf.content()
+                .iter()
+                .find(|c| c.symbol() == text && c.modifier.contains(Modifier::REVERSED))
+                .unwrap()
+        };
+        assert_eq!(cell(symbol).style(), cell("G").style());
+        press(&mut b, KeyCode::Up);
+    }
+}
+
+#[test]
+fn agent_menu_consumes_outside_taps_and_keys() {
+    let mut b = phone();
+    b.ideas = true;
+    for outside in ["+ Idea", "Summary of R-2", "Go to codex"] {
+        tap(&mut b, "codex ▾");
+        assert_eq!(tap(&mut b, outside), Action::None);
+        assert_eq!(b.selected.as_deref(), Some("W-2"));
+        assert!(!screen(&b, 57, 53).contains("✓"));
+    }
+    tap(&mut b, "codex ▾");
+    press(&mut b, KeyCode::Up);
+    press(&mut b, KeyCode::Esc);
+    assert!(!screen(&b, 57, 53).contains("✓"));
+    assert_eq!(b.starter.as_deref(), Some("codex"));
+    tap(&mut b, "codex ▾");
+    press(&mut b, KeyCode::Up);
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    tap(&mut b, "claude ▾");
+    press(&mut b, KeyCode::Down);
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert_eq!(b.starter.as_deref(), Some("codex"));
+    assert_eq!(b.selected.as_deref(), Some("W-2"));
+}
+
+#[test]
+fn empty_phone_board_only_offers_a_menu_for_multiple_agents() {
+    let mut b = phone();
+    b.set_rows(vec![]);
+    assert!(screen(&b, 40, 30).contains("codex ▾"));
+    b.starters.remove(0);
+    let s = screen(&b, 40, 30);
+    assert!(s.contains("codex") && !s.contains('▾'));
+    b.starters.clear();
+    assert!(!screen(&b, 40, 30).contains("codex"));
+}
+
+#[test]
+fn menu_can_replace_an_unavailable_default_and_show_long_names() {
+    let mut b = phone();
+    b.ideas = true;
+    b.starters = vec!["claude-work".into(), "智能助手".into()];
+    tap(&mut b, "codex ▾");
+    press(&mut b, KeyCode::Enter);
+    tap(&mut b, "claude-work ▾");
+    tap(&mut b, "智能助手");
+    assert!(screen(&b, 57, 30).contains("智能助手 ▾"));
+}
+
+#[test]
 fn taps_select_issues_and_press_buttons() {
     let mut b = phone();
     assert_eq!(tap(&mut b, "Go to codex"), Action::Focus("W-2".into()));
@@ -273,7 +366,9 @@ fn taps_select_issues_and_press_buttons() {
     assert_eq!(b.selected.as_deref(), Some("R-2"));
     let page = Action::Open("https://example.com/R-2".into());
     assert_eq!(tap(&mut b, "Issue ↗"), page);
-    assert_eq!(tap(&mut b, "Use claude"), Action::None);
+    assert_eq!(tap(&mut b, "codex ▾"), Action::None);
+    assert_eq!(tap(&mut b, "claude"), Action::None);
+    assert!(screen(&b, 57, 53).contains("Start claude"));
     assert_eq!(b.starter.as_deref(), Some("claude"));
     // Headings and other events do nothing.
     assert_eq!(tap(&mut b, "Needs you"), Action::None);
@@ -298,17 +393,38 @@ fn swipes_move_one_issue_per_event() {
 fn arrow_keys_choose_a_button_and_only_enter_presses_it() {
     let mut b = phone();
     select(&mut b, "R-1");
-    for focus in [1, 2, 2, 2] {
+    for focus in [1, 1, 1, 1] {
         assert_eq!(press(&mut b, KeyCode::Right), Action::None);
         assert_eq!(b.focus, focus);
     }
     let page = Action::Open("https://example.com/R-1".into());
     assert_eq!(press(&mut b, KeyCode::Enter), page);
     press(&mut b, KeyCode::Left);
-    press(&mut b, KeyCode::Enter);
+    assert_eq!(b.focus, 0);
+    press(&mut b, KeyCode::Char('t'));
     assert_eq!(b.starter.as_deref(), Some("claude"));
     press(&mut b, KeyCode::Down);
     assert_eq!(b.focus, 0, "another issue starts at its main button");
+}
+
+#[test]
+fn narrow_start_and_confirmation_fit_beside_refine_and_issue() {
+    let mut b = phone();
+    b.refinable = vec!["ready".into()];
+    select(&mut b, "R-1");
+    tap(&mut b, "codex ▾");
+    tap(&mut b, "claude");
+    let s = screen(&b, 40, 30);
+    assert!(
+        s.contains("Start ")
+            && !s.contains("Start c")
+            && s.contains("Refine")
+            && s.contains("Issue ↗"),
+        "{s}"
+    );
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert!(screen(&b, 40, 30).contains("Confirm"));
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::Start("R-1".into()));
 }
 
 #[test]
@@ -360,7 +476,8 @@ fn messages_are_shown_in_full() {
         Some("Rex is not accepting actions. Turn on Remote Control\nin its Settings.".into());
     let s = screen(&b, 57, 30);
     assert!(
-        s.contains("Turn on Remote Control") && s.contains("its Settings."),
+        s.contains("Rex is not accepting actions. Turn on Remote")
+            && s.contains("Control in its Settings."),
         "{s}"
     );
     b.error = Some("sync failed: offline".into());
@@ -707,10 +824,11 @@ fn an_issue_is_refined_with_one_tap_and_its_open_conversation_can_be_visited() {
     assert_eq!(press(&mut b, KeyCode::Char('f')), refine());
     // The agent is shown and can be switched, also when no issue is ready to start.
     assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Refine with codex"));
-    assert_eq!(tap(&mut b, "Use claude"), Action::None);
+    assert_eq!(tap(&mut b, "codex ▾"), Action::None);
+    assert_eq!(tap(&mut b, "claude"), Action::None);
     assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Refine with claude"));
     b.ideas = true;
-    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("| agent: claude"));
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("claude ▾"));
 
     b.refining = [("L-1".to_owned(), Activity::Working)].into();
     let s = screen(&b, CLOSED.0, CLOSED.1);

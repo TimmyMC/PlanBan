@@ -721,6 +721,8 @@ struct Board {
     /// Agents that can be started, and the one `s` uses.
     starters: Vec<String>,
     starter: Option<String>,
+    /// Highlighted option while the phone's agent menu is open.
+    agent_menu: Option<usize>,
     selected: Option<String>,
     /// Scroll offset of the open details view.
     details: Option<u16>,
@@ -768,6 +770,7 @@ impl Board {
             blocked: BTreeMap::new(),
             starters: Vec::new(),
             starter: None,
+            agent_menu: None,
             selected: None,
             details: None,
             narrow: false,
@@ -787,6 +790,7 @@ impl Board {
 
     fn set_narrow(&mut self, narrow: bool) {
         self.narrow = narrow;
+        self.agent_menu = None;
         self.armed = None;
         // The phone layout has no details view; the issue's page has it all.
         self.details = None;
@@ -1111,18 +1115,18 @@ impl Board {
         Action::None
     }
 
-    fn next_starter(&self) -> Option<&String> {
-        let current = self
-            .starters
+    fn starter_index(&self) -> Option<usize> {
+        self.starters
             .iter()
-            .position(|a| Some(a) == self.starter.as_ref());
-        let next = current.map_or(0, |i| (i + 1) % self.starters.len());
-        self.starters.get(next)
+            .position(|a| Some(a) == self.starter.as_ref())
     }
 
     /// Use the next agent for new starts, wrapping around.
     fn toggle_starter(&mut self) {
-        match self.next_starter().cloned() {
+        let next = self
+            .starter_index()
+            .map_or(0, |i| (i + 1) % self.starters.len());
+        match self.starters.get(next).cloned() {
             Some(agent) => self.starter = Some(agent),
             None => self.notice = Some("no agents are configured to start".to_owned()),
         }
@@ -1171,7 +1175,7 @@ impl Board {
 
     /// Returns what can be tapped, which only the phone layout has.
     fn draw(&self, frame: &mut Frame) -> phone::Drawn {
-        if self.narrow && !self.rows.is_empty() {
+        if self.narrow {
             return self.draw_phone(frame);
         }
         let showing = self.details.zip(self.selected_row());
@@ -1182,19 +1186,14 @@ impl Board {
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
         let [header, body, footer] = Layout::vertical([
-            Constraint::Length(if self.narrow && self.ideas { 5 } else { 2 }),
+            Constraint::Length(2),
             Constraint::Min(0),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
 
-        let (header, hits) = self.draw_idea(frame, header);
-        let mut lines = Paragraph::new(self.header());
-        if self.narrow {
-            lines = lines.wrap(Wrap { trim: true });
-        }
-        frame.render_widget(lines, header);
-        if self.ideas && !self.narrow {
+        frame.render_widget(Paragraph::new(self.header()), header);
+        if self.ideas {
             // Only the phone layout reads the mouse, so show the key instead of a button.
             let top = Rect {
                 height: header.height.min(1),
@@ -1219,7 +1218,6 @@ impl Board {
             self.draw_columns(frame, body);
         }
         phone::Drawn {
-            hits,
             scroll,
             ..Default::default()
         }
@@ -3080,7 +3078,10 @@ idea = { one = ["one"] }
 
     #[tokio::test]
     async fn an_agent_that_takes_a_turn_to_ask_for_the_idea_still_waits_for_it() {
-        let (b, input) = Jumps::new().await;
+        let (mut b, input) = Jumps::new().await;
+        let launch = &mut b.config.start.as_mut().unwrap().launch;
+        launch.extend(["one", "two"].map(|name| (name.to_owned(), vec![name.to_owned()])));
+        b.config.refine.as_mut().unwrap().idea.clone_from(launch);
         let mut sent = Vec::new();
         let shows_up_as = async |state: &str| {
             let mut pane = idea(state);
@@ -3099,6 +3100,9 @@ idea = { one = ["one"] }
             b.send('n');
             b.focused(&["block:102"]).await;
             b.screen.gone("opening").await;
+            // Switching agents affects only new sessions. Keep the waiting conversation.
+            b.send('t');
+            b.screen.shows(5, &["agent: two"]).await;
             for state in ["working", "done"] {
                 shows_up_as(state).await;
                 b.send('n');
@@ -3113,6 +3117,9 @@ idea = { one = ["one"] }
             }
             b.send('n');
             until(LIMIT, "a second pane", || b.calls("run").len(), |n| *n == 2).await;
+            let runs = b.calls("run");
+            assert!(runs[0].ends_with("-- one"), "{runs:?}");
+            assert!(runs[1].ends_with("-- two"), "{runs:?}");
             b.screen.gone("opening").await;
             b.send('q');
         };
