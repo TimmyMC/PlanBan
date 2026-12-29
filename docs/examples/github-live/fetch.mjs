@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { APPROVAL_FIELDS, approved, hasReaction } from "./approved.mjs";
+import { APPROVAL_FIELDS, adminReacted, approved, hasReaction } from "./approved.mjs";
 
 const query = `
   query($endCursor: String) {
@@ -48,7 +48,11 @@ function normalize(issue) {
   if (malformed || (names.includes("roadmap") && statuses.length === 0)) return row;
   if (issue.blockedBy.pageInfo.hasNextPage !== false) throw new Error(`${key} has incomplete blockers`);
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
-  if (status === "refined" && hasReaction(issue) && approved(issue, admins ??= fetchAdmins())) status = "ready";
+  if (status === "refined" && hasReaction(issue)) {
+    admins ??= fetchAdmins();
+    if (approved(issue, admins)) status = "ready";
+    else if (adminReacted(issue, admins)) status = "approve-again";
+  }
   // The existing tracker map supports labels but has no dependency field.
   for (const blocker of issue.blockedBy.nodes) {
     if (blocker.state === "CLOSED") continue;

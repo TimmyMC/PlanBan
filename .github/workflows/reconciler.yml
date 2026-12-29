@@ -46,6 +46,8 @@ jobs:
       - name: Re-queue deferred issues
         run: |
           set -euo pipefail
+          # A workflow's issue needs a new reaction from an admin, which the board then asks for.
+          back_to() { [ "$1" = app/github-actions ] && echo status:refined || echo status:needs-decision; }
           # A GITHUB_TOKEN relabel does NOT re-fire ready-author-guard (GitHub
           # anti-recursion), so this re-promotion to status:ready would otherwise
           # bypass the author check. Re-verify author write-access HERE — server-side
@@ -59,14 +61,16 @@ jobs:
               echo "Re-queueing deferred #$n (author @$author has write)"
               python3 .github/ci_policy.py requeue "$n" status:deferred || echo "::warning::could not finish requeueing #$n"
             else
-              echo "::warning::#$n author @$author lacks write access — not re-promoting; routing to needs-decision."
-              gh issue edit "$n" --remove-label status:deferred --add-label status:needs-decision || true
+              echo "::warning::#$n author @$author lacks write access — not re-promoting; routing to $(back_to "$author")."
+              gh issue edit "$n" --remove-label status:deferred --add-label "$(back_to "$author")" || true
             fi
           done
 
       - name: Reclaim stale in-progress claims
         run: |
           set -euo pipefail
+          # A workflow's issue needs a new reaction from an admin, which the board then asks for.
+          back_to() { [ "$1" = app/github-actions ] && echo status:refined || echo status:needs-decision; }
           now=$(date -u +%s)
           gh issue list --state open --label status:in-progress \
             --json number,updatedAt --jq '.[] | "\(.number) \(.updatedAt)"' |
@@ -88,8 +92,8 @@ jobs:
                 echo "Reclaiming stale #$n (in-progress ${age}h, no PR; author @$author has write)"
                 python3 .github/ci_policy.py requeue "$n" status:in-progress || echo "::warning::could not finish requeueing #$n"
               else
-                echo "::warning::stale #$n author @$author lacks write access — routing to needs-decision."
-                gh issue edit "$n" --remove-label status:in-progress --add-label status:needs-decision || true
+                echo "::warning::stale #$n author @$author lacks write access — routing to $(back_to "$author")."
+                gh issue edit "$n" --remove-label status:in-progress --add-label "$(back_to "$author")" || true
               fi
             fi
           done

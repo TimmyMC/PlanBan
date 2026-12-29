@@ -34,8 +34,7 @@ fn closed(number: u32) -> Value {
 fn select(issues: &[Value], args: &[&str]) -> assert_cmd::assert::Assert {
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("github.json");
-    let data =
-        json!({"repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss"], "issues": issues});
+    let data = json!({"repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss", "chief"], "issues": issues});
     fixture.write_str(&data.to_string()).unwrap();
     Command::new("node")
         .arg(SCRIPT)
@@ -121,6 +120,78 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
     select(&[blocked], &["1"])
         .code(1)
         .stderr(predicate::str::contains("blocked by"));
+}
+
+#[test]
+fn only_the_approvers_own_changes_keep_the_approval() {
+    let changed = |edits: &[(&str, &str)], renames: &[(&str, &str)]| {
+        let mut issue = rocketed(1, "boss", "2026-01-03T00:00:00Z");
+        let edit = |(who, at): &(&str, &str)| json!({"createdAt": at, "actor": {"login": who}});
+        let rename = |(who, at): &(&str, &str)| json!({"createdAt": at, "actor": {"login": who}});
+        issue["edits"] = json!({"nodes": edits.iter().map(edit).collect::<Vec<_>>()});
+        issue["renamed"] = json!({"nodes": renames.iter().map(rename).collect::<Vec<_>>()});
+        issue["lastEditedAt"] = json!(edits.iter().map(|(_, at)| at).max());
+        issue
+    };
+    let (before, later, last) = (
+        "2026-01-02T12:00:00Z",
+        "2026-01-04T00:00:00Z",
+        "2026-01-05T00:00:00Z",
+    );
+    for kept in [
+        changed(&[("Boss", later), ("dev", before)], &[]),
+        changed(&[], &[("dev", before), ("boss", later)]),
+    ] {
+        select(&[kept], &["--auto"]).success().stdout("GH-1\n");
+    }
+
+    // An edit that the history doesn't show yet.
+    let mut unknown = changed(&[("boss", later)], &[]);
+    unknown["lastEditedAt"] = json!(last);
+    let mut deleted_user = changed(&[("boss", later)], &[]);
+    deleted_user["edits"]["nodes"][0]["actor"] = json!(null);
+    let mut undated = changed(&[("boss", later), ("dev", before)], &[]);
+    undated["edits"]["nodes"][1]["createdAt"] = json!(null);
+    for canceled in [
+        changed(&[("dev", later)], &[]),
+        // Also by another admin.
+        changed(&[("chief", later)], &[]),
+        // The approver's later change doesn't approve what someone else wrote.
+        changed(&[("boss", last), ("dev", later)], &[]),
+        changed(&[], &[("dev", later), ("boss", last)]),
+        // Older changes may be left out of a full list.
+        changed(&[("boss", later); 100], &[]),
+        unknown,
+        deleted_user,
+        undated,
+    ] {
+        select(&[canceled], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("an edit by someone else"));
+    }
+}
+
+#[test]
+fn an_issue_from_this_repositorys_workflows_needs_an_admins_reaction() {
+    let from = |kind: &str, login: &str, mut issue: Value| {
+        issue["author"] = json!({"__typename": kind, "login": login});
+        issue
+    };
+    let approved = || rocketed(1, "boss", "2026-01-03T00:00:00Z");
+    select(&[from("Bot", "github-actions", approved())], &["1"])
+        .success()
+        .stdout("1\n");
+    for (kind, login) in [("User", "github-actions"), ("Bot", "other")] {
+        select(&[from(kind, login, approved())], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("lacks write access"));
+    }
+    // A workflow could have added status:ready itself.
+    for unapproved in [issue(1, &["status:refined"]), ready(1)] {
+        select(&[from("Bot", "github-actions", unapproved)], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("opened by a workflow"));
+    }
 }
 
 #[test]

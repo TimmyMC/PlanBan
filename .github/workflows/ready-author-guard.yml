@@ -109,5 +109,5 @@ jobs:
             gh issue comment "$N" --body "$MARKER
           🔒 Revoked \`status:ready\` — $reason.
 
-          Auto-implementation requires an issue **authored by a write collaborator** **and** promoted to \`status:ready\` **by a repo admin** — the human go-decision a compromised bot can't forge. Moved to \`status:needs-decision\`; an admin can re-apply \`status:ready\` to proceed. (See docs/agent-pipeline.md → *Local implementer mode*.)"
+          Auto-implementation requires an issue **authored by a write collaborator** **and** promoted to \`status:ready\` **by a repo admin** — the human go-decision a compromised bot can't forge. Moved to \`status:needs-decision\`; an admin can re-apply \`status:ready\` to proceed. If a workflow opened the issue, restore \`status:refined\` and react with 👍 or 🚀 instead. (See docs/agent-pipeline.md → *Local implementer mode*.)"
           fi

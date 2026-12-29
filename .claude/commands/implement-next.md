@@ -56,9 +56,10 @@ permission. Safety comes from 1–2 above. Still, follow the hygiene rules:
 
 Use the selector below to pick the issue (it is convenience, not a security gate — see the
 security model above). If `$ARGUMENTS` names an issue number it checks *that* issue
-(author write access + approved + not `status:in-progress` + no open blocker)
+(author with write access or this repository's workflows, approved, not `status:in-progress`
+and no open blocker)
 and bails if any check fails; otherwise it picks the next eligible one (priority, then
-oldest), skipping unapproved and non-collaborator-authored issues.
+oldest), skipping unapproved issues and those from other authors.
 
 ```bash
 node scripts/pick-ready-issue.mjs $ARGUMENTS

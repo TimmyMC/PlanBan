@@ -25,6 +25,8 @@ name = "needs-decision"
 [[states]]
 name = "refined"
 [[states]]
+name = "approve-again"
+[[states]]
 name = "ready"
 [[states]]
 name = "in-progress"
