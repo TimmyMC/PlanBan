@@ -50,8 +50,9 @@ main action, report that as a `fix` that names what is missing, because the impl
 it to the PR. Then go on with whatever doesn't need it. This doesn't apply to what the box can never
 show, such as a real phone or GitHub itself.
 
-Begin with the program as the operator knows it: use the screens that the request is not about, at both
-sizes, and take a picture of each. They show what the operator already chose and is used to.
+Begin with the program as the operator knows it: for a minute, use the existing screen that is most like
+what changed, and take a picture of it at both sizes. It shows what the operator already chose and is
+used to.
 
 1. Do the task from the request from start to finish, at phone and at desktop size. Follow its
    example, or its acceptance criteria if it has none, and note whether you saw what the operator
@@ -74,8 +75,8 @@ sizes, and take a picture of each. They show what the operator already chose and
    - Does it ask before work could be lost, and otherwise not?
    - Are the words plain, and does the part that matters stay visible when text is cut off?
    - Are text and layout polished, without clutter?
-5. Put the list away and step back. Look at a new picture of what changed and one of a screen from the
-   beginning, with something selected in both. Go through them from top to bottom: what kind of
+5. Put the list away and step back. Look at a new picture of what changed and one of the screen from
+   the beginning, with something selected in both. Go through them from top to bottom: what kind of
    information or control is in both, and is it in another place, shown at another time or drawn
    another way? Name every such difference in the report, and which of the two the operator would
    rather have everywhere. One that you didn't name is one that you didn't see. Then ask whether the whole
