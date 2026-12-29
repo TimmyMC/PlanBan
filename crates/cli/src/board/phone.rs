@@ -15,8 +15,7 @@ use ratatui::Frame;
 
 mod chips;
 
-use chips::Chips;
-pub(super) use chips::{remove_picture, Picture};
+pub(super) use chips::{remove_picture, Chips, Picture};
 
 use super::{agent_name, dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
 use crate::render::git_cell;
@@ -454,7 +453,8 @@ impl Board {
         }
 
         let (lines, selected) = self.group_lines(width);
-        hits.extend(draw_list(frame, list, lines, selected));
+        let top = list_top(list, &lines, &selected);
+        hits.extend(draw_list(frame, list, lines, top));
         if self.others.configured {
             let mut text = Paragraph::new(Line::from_iter([self.others_label(), " ›".into()]));
             if others.height == 3 {
@@ -668,19 +668,18 @@ impl Board {
     }
 }
 
-/// Draw the part of a list that has the selected lines.
-pub(super) fn draw_list(
-    frame: &mut Frame,
-    area: Rect,
-    mut lines: CardLines,
-    selected: Range<usize>,
-) -> Hits {
-    let height = usize::from(area.height);
+/// The first line to show so that the selected ones are visible.
+pub(super) fn list_top(area: Rect, lines: &CardLines, selected: &Range<usize>) -> usize {
     // Keep the start of the next issue in view while scrolling.
-    let top = (selected.end + 2)
+    (selected.end + 2)
         .min(lines.len())
-        .saturating_sub(height)
-        .min(selected.start);
+        .saturating_sub(area.height.into())
+        .min(selected.start)
+}
+
+/// Draw the part of a list that starts at the line `top`.
+pub(super) fn draw_list(frame: &mut Frame, area: Rect, mut lines: CardLines, top: usize) -> Hits {
+    let height = usize::from(area.height);
     let mut hits = vec![];
     for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
         let row = Rect {

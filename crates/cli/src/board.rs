@@ -1522,10 +1522,7 @@ const DOT: &str = "●";
 
 /// The color of a review's dot. Anything but six hex digits means no dot.
 fn dot(review: &Review) -> Option<Color> {
-    rgb(review.color.as_deref()?)
-}
-
-fn rgb(hex: &str) -> Option<Color> {
+    let hex = review.color.as_deref()?;
     let valid = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
     let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| valid)?;
     let [_, r, g, b] = rgb.to_be_bytes();

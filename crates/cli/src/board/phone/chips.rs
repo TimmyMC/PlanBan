@@ -35,7 +35,7 @@ struct Chip {
 
 /// Labels laid out in cells, and how many did not fit.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Chips {
+pub(in crate::board) struct Chips {
     chips: Vec<Chip>,
     rows: u16,
     left_out: usize,
@@ -45,7 +45,7 @@ pub(super) struct Chips {
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::board) struct Picture {
     pub(super) chips: Chips,
-    pub(super) area: Rect,
+    pub(in crate::board) area: Rect,
     /// Width and height of a cell in pixels.
     pub(super) cell: (u16, u16),
     /// Pixels the chips sit below the top of the area.
@@ -54,7 +54,7 @@ pub(in crate::board) struct Picture {
 
 impl Chips {
     /// Fill at most `rows` lines of `width` cells.
-    pub(super) fn new(row: &OverviewRow, width: usize, rows: u16) -> Self {
+    pub(in crate::board) fn new(row: &OverviewRow, width: usize, rows: u16) -> Self {
         let labels = &row.issue.labels;
         let mut chips = vec![];
         let (mut line, mut used, mut left_out) = (0, 0, 0);
@@ -98,7 +98,7 @@ impl Chips {
     }
 
     /// One line per row. `blank` leaves the cells of the chips to a picture.
-    pub(super) fn lines(&self, blank: bool) -> Vec<Line<'static>> {
+    pub(in crate::board) fn lines(&self, blank: bool) -> Vec<Line<'static>> {
         let mut lines = vec![Line::default(); usize::from(self.rows)];
         for chip in &self.chips {
             let line = &mut lines[usize::from(chip.row)];
@@ -125,18 +125,41 @@ impl Chips {
         lines
     }
 
+    /// The chips of several issues that are visible in a list, each with its first row. The
+    /// list starts at the row `top` and shows `height` of them.
+    pub(in crate::board) fn visible(all: Vec<(usize, Chips)>, top: usize, height: u16) -> Self {
+        let mut chips = vec![];
+        for (first, issue) in all {
+            chips.extend(issue.chips.into_iter().filter_map(|chip| {
+                let row = (first + usize::from(chip.row)).checked_sub(top)?;
+                let row = u16::try_from(row).ok().filter(|row| *row < height)?;
+                Some(Chip { row, ..chip })
+            }));
+        }
+        Chips {
+            rows: chips.iter().map(|chip| chip.row + 1).max().unwrap_or(0),
+            chips,
+            left_out: 0,
+        }
+    }
+
+    /// Whether a picture can show them: the bundled font may lack characters of a label.
+    pub(in crate::board) fn drawable(&self, cell: (u16, u16)) -> bool {
+        let known = |chip: &Chip| chip.text.chars().all(|c| FONT.has_glyph(c));
+        cell.0 >= 4 && cell.1 >= 8 && self.chips.iter().all(known)
+    }
+
     /// The chips as a picture whose top left cell is at `x`, `y`. `None` if there is
     /// nothing to draw, or a label has characters the bundled font lacks. `centered` moves
     /// the chips toward the half row of margin that tall buttons leave below them.
-    pub(super) fn picture(
+    pub(in crate::board) fn picture(
         self,
         x: u16,
         y: u16,
         cell: (u16, u16),
         centered: bool,
     ) -> Option<Picture> {
-        let known = |chip: &Chip| chip.text.chars().all(|c| FONT.has_glyph(c));
-        if cell.0 < 4 || cell.1 < 8 || !self.chips.iter().all(known) {
+        if !self.drawable(cell) {
             return None;
         }
         let end = |chip: &Chip| chip.column + chip.text.chars().count() as u16 + 2;
