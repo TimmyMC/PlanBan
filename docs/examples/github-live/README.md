@@ -39,7 +39,8 @@ tapped, scrolled or swiped. Returning refreshes everything at once. If your term
 report focus, your first input after a break does that instead.
 
 After a failure, the board waits at least a minute before it tries again by itself. `r` always
-tries at once. Each refresh takes the same number of GitHub requests for one session as for ten.
+tries at once. Each refresh batches sessions together. For merged pull requests with more
+than 100 commits, the board fetches older pages until it finds the local commit or runs out.
 Only `work.toml` shows pull requests and agents.
 
 ## Start work from the board

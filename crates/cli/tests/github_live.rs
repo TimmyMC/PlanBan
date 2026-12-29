@@ -388,6 +388,53 @@ fn a_merge_that_lacks_local_commits_needs_attention() {
 }
 
 #[test]
+fn the_first_of_101_merged_commits_clears_attention_and_allows_cleanup() {
+    let first = format!("{:040x}", 1);
+    let other = "f".repeat(40);
+    let recent: Vec<_> = (2..=101)
+        .map(|n| json!({"commit": {"oid": format!("{n:040x}")}}))
+        .collect();
+    let last =
+        json!({"nodes": recent, "pageInfo": {"hasPreviousPage": true, "startCursor": "two"}});
+    let older =
+        json!({"nodes": [{"commit": {"oid": first}}], "pageInfo": {"hasPreviousPage": false}});
+    let associated = json!({"associatedPullRequests": {"nodes": [
+        {"number": 231, "merged": true, "commits": last}
+    ]}});
+    let mut data = json!({"local": first, "repository": {
+        "r0": {"nodes": [{"state": "MERGED", "number": 231, "own": last}]},
+        "c0": associated, "c1": associated
+    }, "pages": {"231": {"two": {"repository": {"pullRequest": {"commits": older}}}}}});
+    let review =
+        |data: &serde_json::Value| review_fixture(data, &["GH-1", "clabby/GH-1"])["GH-1"].clone();
+    assert_eq!(
+        review(&data),
+        json!({"text": "#231 merged", "attention": false, "color": "a371f7"})
+    );
+    data["local"] = json!(other);
+    assert_eq!(
+        review(&data)["text"],
+        "#231 merged, but local commits differ"
+    );
+
+    delivered_fixture(&data, &[&first, &other])
+        .success()
+        .stdout(format!("{first}\n"));
+
+    data["pages"]["231"]["two"]["repository"]["pullRequest"]["commits"] = last;
+    delivered_fixture(&data, &[&other])
+        .failure()
+        .stderr(predicate::str::contains("Invalid commit cursor"));
+    data["pages"]["231"]["two"] = json!({"errors": [{"message": "fetch failed"}]});
+    assert_eq!(review(&data), json!({"error": "fetch failed"}));
+    let second = format!("{:040x}", 2);
+    delivered_fixture(&data, &[&second, &first])
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("fetch failed"));
+}
+
+#[test]
 fn only_commits_of_a_merged_pull_request_are_delivered() {
     let [old, head, squash, open, local] = ["a", "b", "c", "d", "e"].map(|c| c.repeat(40));
     let own = |oid: &str| json!({"commit": {"oid": oid}});
@@ -396,17 +443,22 @@ fn only_commits_of_a_merged_pull_request_are_delivered() {
     // GitHub also links the commit on trunk to the pull request. A new workspace starts there.
     let fixture = json!({"repository": {"c0": merged, "c1": merged, "c2": merged,
         "c3": pulls(false, json!([own(&open)])), "c4": null}});
+    delivered_fixture(&fixture, &[&old, &head, &squash, &open, &local])
+        .success()
+        .stdout(format!("{old}\n{head}\n"));
+}
+
+fn delivered_fixture(fixture: &serde_json::Value, heads: &[&str]) -> assert_cmd::assert::Assert {
     let tmp = assert_fs::TempDir::new().unwrap();
     let file = tmp.child("fixture.json");
     file.write_str(&fixture.to_string()).unwrap();
     Command::new("node")
         .arg("../../docs/examples/github-live/delivered.mjs")
-        .args([&old, &head, &squash, &open, &local])
+        .args(heads)
         .arg("--fixture")
         .arg(file.path())
+        .timeout(std::time::Duration::from_secs(10))
         .assert()
-        .success()
-        .stdout(format!("{old}\n{head}\n"));
 }
 
 #[test]

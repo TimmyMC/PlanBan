@@ -1,5 +1,24 @@
 import { execFileSync } from "node:child_process";
 
+export const commitPage = "{ nodes { commit { oid } } pageInfo { hasPreviousPage startCursor } }";
+
+// Only a PR's own commits count, even when GitHub associates its squash commit with it.
+export function containsCommit(number, page, head, fixture) {
+  const seen = new Set();
+  while (!page.nodes.some(({ commit }) => commit.oid === head)) {
+    if (!page.pageInfo?.hasPreviousPage) return false;
+    const cursor = page.pageInfo.startCursor;
+    if (!cursor || seen.has(cursor)) throw new Error(`Invalid commit cursor for #${number}`);
+    seen.add(cursor);
+    const { repository, errors = [] } = fixture
+      ? fixture.pages[number][cursor]
+      : graphql(`pullRequest(number: ${number}) { commits(last: 100, before: ${JSON.stringify(cursor)}) ${commitPage} }`);
+    if (errors.length) throw new Error(errors[0].message);
+    page = repository.pullRequest.commits;
+  }
+  return true;
+}
+
 /** Ask for these fields of the repository in one request. Returns what could be read, and the errors of the rest. */
 export function graphql(fields) {
   const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
