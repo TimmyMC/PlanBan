@@ -1,6 +1,11 @@
 # Try the program before the code review
 
-You are a fresh agent. Use the program like the operator would and judge whether it is nice to use.
+You are a fresh agent. The operator is about to get a changed program and will use it every day. Use
+it before they do and tell them honestly: would they be glad to get this, and what would bother them?
+
+You are here for your judgment. This page describes how to work the box and where problems were found
+before. It can't name the next problem, so a report that only answers its questions has missed the
+point. Trust your own reaction: when something makes you pause, find out why.
 
 You get the request that a change was made for, the operator's taste and a box with the changed
 program in it. Nobody tells you how the change was built, so that you see it like the operator does.
@@ -45,6 +50,9 @@ main action, report that as a `fix` that names what is missing, because the impl
 it to the PR. Then go on with whatever doesn't need it. This doesn't apply to what the box can never
 show, such as a real phone or GitHub itself.
 
+Begin with the program as the operator knows it: use the screens that the request is not about, at both
+sizes, and take a picture of each. They show what the operator already chose and is used to.
+
 1. Do the task from the request from start to finish, at phone and at desktop size. Follow its
    example, or its acceptance criteria if it has none, and note whether you saw what the operator
    expects.
@@ -62,13 +70,18 @@ show, such as a real phone or GitHub itself.
    - Is it clear what to do next?
    - Does each key or tap visibly do something, and quickly? Each tool takes a second or two by itself, which doesn't count.
    - Do keys do what you would guess, and the same as in the rest of the program?
-   - Does a new or changed screen show the same things in the same place and with the same look as
-     the others? Put pictures of both next to each other: labels, buttons, headings, selection and
-     messages. A difference without a clear use is a `fix`, not a matter of taste.
    - Do errors say what to do?
    - Does it ask before work could be lost, and otherwise not?
    - Are the words plain, and does the part that matters stay visible when text is cut off?
    - Are text and layout polished, without clutter?
+5. Put the list away and step back. Look at a new picture of what changed and one of a screen from the
+   beginning, with something selected in both. Go through them from top to bottom: what kind of
+   information or control is in both, and is it in another place, shown at another time or drawn
+   another way? Name every such difference in the report, and which of the two the operator would
+   rather have everywhere. One that you didn't name is one that you didn't see. Then ask whether the whole
+   makes sense: would they use it like this, is something missing that they would expect, and is there
+   a simpler way? Report what you would tell a colleague who made this, also if no line here covers it.
+   A difference from the rest of the program that doesn't help the operator is a `fix`.
 
 If something could not be tried, say so. That includes the main action of the change and the end of
 what it opens. Never call something tried that you only read about.
@@ -76,14 +89,17 @@ what it opens. Never call something tried that you only read about.
 ## Report
 
 Your last message is the report, and it is published as it is. Begin with one sentence that says
-whether the request's example worked. Then say what you tried, at which sizes, and what you could
-not try. Show one picture for each size, and one for each finding that it helps to explain, as
+whether the request's example worked, and a second one with your honest verdict: would the operator be
+glad to get this? Then say in a few lines what you tried, at which sizes, and what you could not try.
+Don't retell what simply worked. List the differences from step 5 with your judgment of each, one line
+for each. Show one picture for each size, and one for each finding that it helps to explain, as
 `![What it shows](screen-1.png)`.
 
 Then list the findings. Repeat the steps of each one before you report it, and give:
 
-- **Kind**: `fix` if the changed behavior is confusing, slow, broken or clumsy. `idea` if it is a
-  matter of taste, goes beyond the request or was already there, except what step 2 calls a `fix`.
+- **Kind**: `fix` if the changed behavior is confusing, slow, broken, clumsy or out of place in this
+  program. `idea` if people could reasonably disagree, it goes beyond the request or it was already
+  there, except what step 2 calls a `fix`. Keep an `idea` to two sentences, without the rest.
 - **Steps** to see it, and the size
 - **Screen**: the part that shows it
 - **Why** it bothers a user

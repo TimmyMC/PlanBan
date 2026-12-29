@@ -62,6 +62,8 @@ What happens if the operator does it again, including after an undo or release?
 What could the change delete or overwrite, even outside the intended area?
 What does it open or create, and what ends or removes each of those? The answer should rarely be
 the operator.
+How does the program already show or do something like this? Follow it, or let the operator choose
+the difference. Two parts that do the same in different ways are a mistake unless they wanted it.
 Ask the operator only about real choices. Turn each answer that affects the change into an
 acceptance criterion. Skip irrelevant questions and leave them out of the issue.
 
