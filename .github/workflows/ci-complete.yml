@@ -391,6 +391,9 @@ jobs:
     needs: [changes, secret-scan, markdown-links, check, test-macos, coverage, board-linux, frontend, desktop]
     runs-on: ubuntu-latest
     if: always()
+    permissions:
+      contents: read
+      actions: read # whether GitHub found a Mac
     steps:
       - uses: actions/checkout@v7
         with:
@@ -400,6 +403,8 @@ jobs:
       - name: Require each applicable job to pass
         env:
           JOBS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: python3 .github/ci_policy.py <<< "$JOBS"
 
   # `workflow_run` never fires for a run that a bot started, as after every automatic

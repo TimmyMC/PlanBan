@@ -1,6 +1,7 @@
 """Decisions shared by GitHub Actions and offline workflow tests."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,15 @@ def jobs_pass(jobs):
     for job, key in filters.items():
         expected[job] = "success" if flags[key] == "true" else "skipped"
     return {name: job["result"] for name, job in jobs.items()} == expected
+
+
+def no_mac(jobs):
+    """Whether GitHub never found a Mac for the tests. It also abandons a job whose machine stops responding,
+    which our tests can cause, so the job must not have started."""
+    if jobs.get("test-macos", {}).get("result") != "abandoned":
+        return False
+    run = gh("run", "view", os.environ["GITHUB_RUN_ID"], "--json", "jobs")
+    return [job["steps"] for job in run["jobs"] if job["name"] == "Test (macOS)"] == [[]]
 
 
 def wants_review(pr):
@@ -188,5 +198,10 @@ if __name__ == "__main__":
         requeue(*sys.argv[2:])
     elif len(sys.argv) > 1:
         review(*sys.argv[1:])
-    elif not jobs_pass(json.load(sys.stdin)):
-        sys.exit("Required CI job missing, skipped or unsuccessful. Check Detect changes and job results.")
+    else:
+        jobs = json.load(sys.stdin)
+        if no_mac(jobs):
+            print("::warning::GitHub had no Mac available, so the tests did not run on macOS.")
+            jobs["test-macos"]["result"] = "success"
+        if not jobs_pass(jobs):
+            sys.exit("Required CI job missing, skipped or unsuccessful. Check Detect changes and job results.")

@@ -54,6 +54,9 @@ The auto-merge job starts only after **every** CI job passes:
 | `Markdown links`    | local links and heading anchors in all Markdown (Lychee)   |
 | `Gate integrity`    | no clear test/gate loosening (`scripts/gate-guard.sh`)     |
 
+`Test (macOS)` doesn't block a merge if GitHub never had a Mac available for it, which takes GitHub
+15 minutes to decide. `CI complete` then shows a warning. A test that fails always blocks.
+
 The desktop shell lives outside the cargo workspace (WebView2 system deps), so the
 workspace `cargo test --workspace` deliberately doesn't touch it — the `Desktop app`
 job is what gates that crate so it can't silently stop compiling.
