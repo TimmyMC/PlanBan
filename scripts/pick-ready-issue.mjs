@@ -10,7 +10,7 @@
 //
 // Convenience, NOT a security gate: see docs/agent-pipeline.md for what contains an
 // agent. Trusted authors are write collaborators, read live from GitHub, and this
-// repository's own workflows.
+// repository's own workflows, but only with an admin's reaction.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -126,6 +126,8 @@ function rejection(source, trusted, admins, issue) {
   if (issue.labels.pageInfo.hasNextPage) return "incomplete labels.";
   // The type matters: a person could be called github-actions.
   const workflow = issue.author?.__typename === "Bot" && author === "github-actions";
+  // No guard sees a label that a workflow adds, so status:ready proves nothing here.
+  if (workflow && !approved(issue, admins)) return "opened by a workflow, and no current admin thumbs up or rocket.";
   if (!workflow && !trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
   if (!labels.includes("status:ready") && !approved(issue, admins))

@@ -50,13 +50,11 @@ jobs:
           # anti-recursion), so this re-promotion to status:ready would otherwise
           # bypass the author check. Re-verify author write-access HERE — server-side
           # CI, not agent-controlled, so it's a real control — to keep the invariant
-          # "status:ready ⇒ trusted author" true on the reconciler path too.
+          # "status:ready ⇒ write-collaborator author" true on the reconciler path too.
           for n in $(gh issue list --state open --label status:deferred --json number --jq '.[].number'); do
             author=$(gh issue view "$n" --json author --jq .author.login)
             ok=$(gh api "repos/$GH_REPO/collaborators/$author/permission" \
                    --jq '.user.permissions.push // false' 2>/dev/null || echo false)
-            # What this repository's own workflows open. People can't have a slash in a login.
-            [ "$author" != "app/github-actions" ] || ok=true
             if [ "$ok" = true ]; then
               echo "Re-queueing deferred #$n (author @$author has write)"
               python3 .github/ci_policy.py requeue "$n" status:deferred || echo "::warning::could not finish requeueing #$n"
@@ -86,7 +84,6 @@ jobs:
               author=$(gh issue view "$n" --json author --jq .author.login)
               ok=$(gh api "repos/$GH_REPO/collaborators/$author/permission" \
                      --jq '.user.permissions.push // false' 2>/dev/null || echo false)
-              [ "$author" != "app/github-actions" ] || ok=true
               if [ "$ok" = true ]; then
                 echo "Reclaiming stale #$n (in-progress ${age}h, no PR; author @$author has write)"
                 python3 .github/ci_policy.py requeue "$n" status:in-progress || echo "::warning::could not finish requeueing #$n"

@@ -34,8 +34,7 @@ fn closed(number: u32) -> Value {
 fn select(issues: &[Value], args: &[&str]) -> assert_cmd::assert::Assert {
     let tmp = assert_fs::TempDir::new().unwrap();
     let fixture = tmp.child("github.json");
-    let data =
-        json!({"repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss"], "issues": issues});
+    let data = json!({"repo": "Org/Repo", "collaborators": ["dev"], "admins": ["boss", "chief"], "issues": issues});
     fixture.write_str(&data.to_string()).unwrap();
     Command::new("node")
         .arg(SCRIPT)
@@ -120,7 +119,7 @@ fn only_a_current_admin_rocket_approves_a_refined_issue() {
 }
 
 #[test]
-fn only_an_admins_own_changes_keep_the_approval() {
+fn only_the_approvers_own_changes_keep_the_approval() {
     let changed = |edits: &[(&str, &str)], renames: &[(&str, &str)]| {
         let mut issue = rocketed(1, "boss", "2026-01-03T00:00:00Z");
         let edit = |(who, at): &(&str, &str)| json!({"editedAt": at, "editor": {"login": who}});
@@ -149,7 +148,9 @@ fn only_an_admins_own_changes_keep_the_approval() {
     deleted_user["edits"]["nodes"][0]["editor"] = json!(null);
     for canceled in [
         changed(&[("dev", later)], &[]),
-        // An admin's later change doesn't approve what someone else wrote.
+        // Also by another admin.
+        changed(&[("chief", later)], &[]),
+        // The approver's later change doesn't approve what someone else wrote.
         changed(&[("boss", last), ("dev", later)], &[]),
         changed(&[], &[("dev", later), ("boss", last)]),
         // Older changes may be left out of a full list.
@@ -164,26 +165,26 @@ fn only_an_admins_own_changes_keep_the_approval() {
 }
 
 #[test]
-fn an_issue_from_this_repositorys_workflows_needs_only_approval() {
+fn an_issue_from_this_repositorys_workflows_needs_an_admins_reaction() {
     let from = |kind: &str, login: &str, mut issue: Value| {
         issue["author"] = json!({"__typename": kind, "login": login});
         issue
     };
     let approved = || rocketed(1, "boss", "2026-01-03T00:00:00Z");
-    for good in [approved(), ready(1)] {
-        select(&[from("Bot", "github-actions", good)], &["1"])
-            .success()
-            .stdout("1\n");
-    }
+    select(&[from("Bot", "github-actions", approved())], &["1"])
+        .success()
+        .stdout("1\n");
     for (kind, login) in [("User", "github-actions"), ("Bot", "other")] {
         select(&[from(kind, login, approved())], &["1"])
             .code(1)
             .stderr(predicate::str::contains("lacks write access"));
     }
-    let unapproved = issue(1, &["status:refined"]);
-    select(&[from("Bot", "github-actions", unapproved)], &["1"])
-        .code(1)
-        .stderr(predicate::str::contains("not status:ready"));
+    // A workflow could have added status:ready itself.
+    for unapproved in [issue(1, &["status:refined"]), ready(1)] {
+        select(&[from("Bot", "github-actions", unapproved)], &["1"])
+            .code(1)
+            .stderr(predicate::str::contains("opened by a workflow"));
+    }
 }
 
 #[test]

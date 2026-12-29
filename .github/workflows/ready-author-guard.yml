@@ -12,8 +12,7 @@ name: Ready author guard
 # attacker-controllable text — so reaching ready is guarded on BOTH ends:
 #
 #   (1) trusted AUTHOR  — the issue must be authored by someone with WRITE (push) or
-#       admin access to the repo, read live from the collaborator-permission API, or by
-#       this repository's own workflows. A
+#       admin access to the repo, read live from the collaborator-permission API. A
 #       read-only / outside (pull-only) collaborator is NOT trusted: their issue text
 #       feeds the local agent, so the bar is write, not "any collaborator." Stops a
 #       third party getting auto-implemented by filing an issue and waiting for a
@@ -78,9 +77,7 @@ jobs:
           }
 
           # (1) Author must have write (push) access — read-only collaborators excluded.
-          # This repository's own workflows count too. People can't have brackets in a login.
           author_ok=$(perm "$AUTHOR" push)
-          [ "$AUTHOR" != "github-actions[bot]" ] || author_ok=true
 
           # (2) status:ready must be applied by a repo admin (the human go-decision).
           owner_ok=$(perm "$SENDER" admin)
@@ -112,5 +109,5 @@ jobs:
             gh issue comment "$N" --body "$MARKER
           🔒 Revoked \`status:ready\` — $reason.
 
-          Auto-implementation requires an issue **authored by a write collaborator or this repository's workflows** **and** promoted to \`status:ready\` **by a repo admin** — the human go-decision a compromised bot can't forge. Moved to \`status:needs-decision\`; an admin can re-apply \`status:ready\` to proceed. (See docs/agent-pipeline.md → *Local implementer mode*.)"
+          Auto-implementation requires an issue **authored by a write collaborator** **and** promoted to \`status:ready\` **by a repo admin** — the human go-decision a compromised bot can't forge. Moved to \`status:needs-decision\`; an admin can re-apply \`status:ready\` to proceed. (See docs/agent-pipeline.md → *Local implementer mode*.)"
           fi
