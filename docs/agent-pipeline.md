@@ -37,7 +37,11 @@ and the owner approves protected changes.
 
    - **Still right:** build it.
    - **Details changed, same intent and criteria:** adapt, and explain the difference in the PR.
-   - **Already solved, or the intent or a criterion no longer fits:** change nothing. Tell the
+   - **Implementation merged with checks left for after merge:** look for the earlier PR even
+     if this run has a new branch. Check the issue's trusted comments and merged PRs
+     referencing the issue. If the work matches the current brief, resume step 6 with
+     that PR. Don't rebuild it or ask whether to finish verification.
+   - **Otherwise already solved, or the intent or a criterion no longer fits:** change nothing. Tell the
      operator what changed and what you recommend, and wait for their decision.
 
    The issue's `Likely files` are a guess for planning parallel starts, not a limit: edit any file
@@ -82,7 +86,8 @@ and the owner approves protected changes.
 4. **Publish.** Check for an existing PR by repository and branch first. Push
    as Zlyzart and open one ready-for-review PR into `trunk`.
    Link the issue and use `Closes #N` only
-   when all acceptance criteria are met. Otherwise link the issue and say what is left. A small
+   when all acceptance criteria are met. Otherwise write `Part of #N`. For each remaining
+   criterion, say what will prove it and where to check. A small
    fix asked for in chat needs no issue: quote the operator's exact words. A new feature does. Share the link and continue.
 
    In the PR body, give one bullet per applicable build and review step, including
@@ -112,7 +117,23 @@ and the owner approves protected changes.
 6. **Verify.** Leave approval to the independent reviewer and merge to GitHub
    automation or the owner. Verify the actual review on the current commit.
    On merge, fetch trunk, confirm it contains the squash commit, compare the
-   affected files and check the issue disposition.
+   affected files and check whether the issue closed.
+
+   If the issue is still open, finish any checks that needed the merge. Verify every
+   criterion against the current brief and live evidence. A link or merge alone proves
+   nothing about outstanding work. For a required human action, send the link once and
+   watch for the result yourself. Follow a pending PR through changes and new commits.
+   A request for changes is not its final outcome. Keep watching while progress is
+   possible, including when you need to poll. If interrupted, record the remaining
+   checks and links on the issue when possible so another run can resume.
+
+   Once all criteria pass, recheck that the issue is still open and unchanged in scope.
+   The reconciler can requeue a claim during a long wait. Before closing or removing
+   a label, verify the claim is still yours and resolve conflicts as in step 1.
+   Close the issue as completed with a short comment linking the evidence and remove
+   your `status:in-progress` label if still present. No further confirmation is needed. If work
+   remains, keep the issue open. Continue authorized work or report the specific
+   blocker under [Report progress](#report-progress).
 7. **Check the run.** After verifying the merge, or when giving up or handing
    an attempt to the operator, run `node scripts/unusual-runs.mjs N --json`
    before cleanup. Use the PR number, or the issue number without a PR.
