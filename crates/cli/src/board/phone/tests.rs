@@ -408,6 +408,26 @@ fn arrow_keys_choose_a_button_and_only_enter_presses_it() {
 }
 
 #[test]
+fn narrow_start_and_confirmation_fit_beside_refine_and_issue() {
+    let mut b = phone();
+    b.refinable = vec!["ready".into()];
+    select(&mut b, "R-1");
+    tap(&mut b, "codex ▾");
+    tap(&mut b, "claude");
+    let s = screen(&b, 40, 30);
+    assert!(
+        s.contains("Start ")
+            && !s.contains("Start c")
+            && s.contains("Refine")
+            && s.contains("Issue ↗"),
+        "{s}"
+    );
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert!(screen(&b, 40, 30).contains("Confirm"));
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::Start("R-1".into()));
+}
+
+#[test]
 fn starting_an_agent_takes_two_presses_in_a_row() {
     let start = || Action::Start("R-1".into());
     let mut b = phone();

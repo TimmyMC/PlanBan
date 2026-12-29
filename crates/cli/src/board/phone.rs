@@ -467,9 +467,26 @@ impl Board {
             _ => Constraint::Fill(1),
         });
         let cells = Layout::horizontal(widths).split(row);
-        for (n, (label, _)) in buttons.iter().enumerate() {
+        for (n, (label, action)) in buttons.iter().enumerate() {
             let focused = n == self.focus.min(buttons.len() - 1);
-            let mut text = Paragraph::new(label.as_str()).centered();
+            let room = cells[n]
+                .width
+                .saturating_sub(if button == 3 { 2 } else { 0 });
+            let label = if *action == Button::Start
+                && Line::from(label.as_str()).width() > usize::from(room)
+            {
+                if self.armed == self.selected {
+                    "Confirm"
+                } else {
+                    // Keep the verb (Start or Reopen) when the agent name won't fit.
+                    label
+                        .split_once(' ')
+                        .map_or(label.as_str(), |(verb, _)| verb)
+                }
+            } else {
+                label.as_str()
+            };
+            let mut text = Paragraph::new(label).centered();
             if focused {
                 text = text.style(Style::new().bold().reversed());
             }
