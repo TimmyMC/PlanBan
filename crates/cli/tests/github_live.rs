@@ -656,9 +656,9 @@ fn every_start_reads_the_issue_with_trunks_reader_and_keeps_earlier_edits() {
         ] {
             assert!(prompt.contains(rule), "{agent}: {rule}");
         }
-        let commands: Vec<_> = prompt.split('`').skip(1).step_by(2).collect();
-        let [fetch, read] = commands[..] else {
-            panic!("{agent}: {commands:?}");
+        let parts: Vec<_> = prompt.split('`').collect();
+        let [_, fetch, _, read, _] = parts[..] else {
+            panic!("{agent}: {parts:?}");
         };
 
         for edit in ["none", "uncommitted", "committed"] {
