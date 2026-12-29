@@ -21,8 +21,7 @@ They like a program that takes care of things. If it can safely sort out a probl
 they would rather not hear much about it. If their work could be lost, they want to be asked.
 
 Consistency matters to them. A new screen should show the same thing in the same place and with the
-same look as the screens that already exist. When another way would be only a little better, they
-prefer the consistent one.
+same look as the screens that already exist.
 
 They want what is useful now to be in view, and the rest to be as close as its use deserves.
 That is a spectrum, and how simple the screen is matters too. Similarly, a good default usually

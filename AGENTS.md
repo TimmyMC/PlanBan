@@ -68,11 +68,10 @@ Before you design, build or review anything, read [the operator's taste](docs/ta
 
 ### Judgment
 
-Instructions here describe known cases and can't name the next one. Know what your step is for, and
-work toward that. A finished checklist proves nothing if the operator would still send the result
-back. When following an instruction would make the result worse, say so and suggest what is better.
-This never loosens a limit: permissions, approvals, gates, untrusted text and Remote Control stay as
-they are written.
+Instructions describe known cases, not the next one. Work toward what your step is for: a finished
+checklist proves nothing if the operator would send the result back. When an instruction would make
+the result worse, say so and suggest what is better. This never loosens a limit: permissions,
+approvals, gates, untrusted text and Remote Control stay as written.
 
 ## Commands (run from the repo root)
 

@@ -88,15 +88,13 @@ and the owner approves protected changes.
    Repeat enough to distinguish a gain from noise. Drop the change unless the
    measured gain justifies the extra complexity.
 
-   **Use it yourself.** The criteria are the minimum, not the goal. Before the checks, use the
-   result or look at its pictures at every size, next to a screen that already existed. Ask what
-   the operator would say when they open it, and fix that first.
+   **Use it yourself.** Before the checks, use the result or look at its pictures at every size,
+   next to an existing screen. Fix what the operator would notice first.
 
    **Check before publishing.** Run `just ci`, the affected checks in
    [testing.md](testing.md) and `bash scripts/gate-guard.sh origin/trunk`.
    Give reviewers fresh contexts without your plan or session. Tell them what the change is for, give
-   them [the operator's taste](taste.md), and ask for their own judgment too: would the operator be
-   glad to get this, and what do the checks not ask about?
+   them [the operator's taste](taste.md), and ask for their own judgment beyond the checks.
 
    - New behavior, engine changes, data loss risk, security impact or any doubt:
      use separate subagents for `mattpocock-skills:code-review` against `origin/trunk`
@@ -269,13 +267,12 @@ end in one GitHub review. The exact rules are the prompt in
   performance change is measured and worth it.
 - **Gates:** whether any test, CI job or gate gets [looser](#gates).
 
-The checks are the start. Afterwards the reviewer reads the change and [the operator's
-taste](taste.md) itself, looks at its pictures, and judges whether the operator would be glad to get
-it. What they would notice and want changed blocks, also if no rule names it.
+Then the reviewer judges the whole change itself, including its pictures. What the operator would
+notice and want changed blocks, even if no rule names it.
 
 An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
-be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
-points never do.
+be met without it and the PR explains why. A missing issue or quoted request also blocks. Small
+points about code style never do.
 
 ### Gates
 
