@@ -25,6 +25,13 @@ standing permission.
 This rule covers Rex client control. Separately authorized server operations
 such as Clabby starting or closing an agent pane grant no client control.
 
+## Prefer deterministic automation
+
+Whenever reasonably possible, use deterministic scripts or code instead of
+spending model tokens on a task. The main goal is repeatable results for the
+same inputs. Speed and token savings come next. Run mechanical checks before
+starting a model and reserve model calls for steps that need judgment.
+
 ## What this is
 
 `clabby/` is **Clabby** — a local, harness-agnostic command center for agent-assisted
