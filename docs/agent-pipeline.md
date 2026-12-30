@@ -244,7 +244,7 @@ skills, CI or permissions. The operator decides in a grilling session.
 
 Claude reviews every ready PR from a branch in this repository, without a label. Only
 collaborators and Dependabot can push one. A PR from a fork needs `agent-review`,
-and its review is never requested automatically.
+and a collaborator must start its review by hand.
 
 Claude waits for passing CI and CodeQL on the selected commit. CodeQL doesn't scan what
 Dependabot pushes, so there Claude waits only for CI. A valid
@@ -471,7 +471,7 @@ loosening depends on Claude's review (see the residual risks).
 Triggers are **hooks** (issue/PR events), serialized through one repo-wide `agents-global`
 concurrency group so **at most one model session runs at a time** — the main lever against
 bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
-finished run requests a review for the oldest green PR without one, except from forks (`agent-next.yml`). If a run can't finish (usage limit or transient), the implement
+finished run requests a review for the oldest green PR without one (`agent-next.yml`). If a run can't finish (usage limit or transient), the implement
 workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
 green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
 `status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR.
