@@ -81,7 +81,7 @@ test("a worktree of the operator's own in a workspace's place gets no agent and 
   await use("press", { key: "enter", pane });
   await until("the agent ended", (panes) => !panes.includes("PROJ-58 #"));
   await run("start PROJ-58", "was replaced by another worktree");
-  await run("release PROJ-58", "Released PROJ-58");
+  await run("release PROJ-58", "is not Clabby's, so it is left as it was");
   const git = (...args) => inBox("git", "-C", "/trial/docs/examples/jira", ...args);
   assert.match(git("worktree", "list"), /\[own-PROJ-58\]/);
   // The tests below expect the sample as new, also what Clabby remembers of it.

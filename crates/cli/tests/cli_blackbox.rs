@@ -2025,6 +2025,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
                         let own = p.path("wt/PROJ-1");
                         let own = own.to_str().unwrap();
                         p.git("repo", &["worktree", "add", "-q", own, branch]);
+                        p.write("wt/PROJ-1/mine.txt", "mine");
 
                         p.run(&["start", "PROJ-1"]).failure().stderr(
                             contains("replaced by another worktree")
@@ -2032,10 +2033,12 @@ launch.two = ["agent-two", "Refine {{ key }}"]
                         );
                         assert!(p.panes().is_empty());
                         let released = p.run(args).success();
-                        released.stdout(contains("Released PROJ-1"));
+                        released
+                            .stdout(contains("Released PROJ-1").and(contains("left as it was")));
                         assert_eq!(p.releases(), 1);
                         assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), branch);
-                        assert_eq!(p.git("wt/PROJ-1", &["status", "--porcelain"]), "");
+                        let changes = p.git("wt/PROJ-1", &["status", "--porcelain"]);
+                        assert_eq!(changes, "?? mine.txt");
                         assert!(!p.path(ASIDE).exists());
                         assert!(!p.worktrees().contains("~releasing"));
 
@@ -2046,6 +2049,38 @@ launch.two = ["agent-two", "Refine {{ key }}"]
                 });
             }
         });
+    }
+
+    /// The operator needs a moment between removing the workspace and adding their own.
+    #[test]
+    fn a_worktree_added_while_a_sync_releases_the_issue_is_kept() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        let mut panes = p.panes();
+        panes[0]["records"] = json!([{"state": "done"}]);
+        p.set_rex("blocks", json!(panes));
+        let own = p.path("wt/PROJ-1");
+        let own = own.to_str().unwrap();
+        p.git("repo", &["worktree", "remove", own]);
+        // It appears while Clabby closes the pane, after its last check.
+        p.write(
+            "add.mjs",
+            r#"import { execFileSync } from 'node:child_process';
+               import { writeFileSync } from 'node:fs';
+               if (process.argv.includes('close')) {
+                   execFileSync('git', ['worktree', 'add', '-q', '-b', 'own', '../wt/PROJ-1']);
+                   writeFileSync('../wt/PROJ-1/mine.txt', 'mine');
+               }
+               await import('./fake-rex.mjs');"#,
+        );
+        p.command(&["release"])
+            .env("CLABBY_REX", "node ../add.mjs")
+            .assert()
+            .success()
+            .stdout(contains("Released PROJ-1").and(contains("left as it was")));
+        assert!(p.panes().is_empty());
+        assert!(p.path("wt/PROJ-1/mine.txt").exists());
+        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "own");
     }
 
     #[test]

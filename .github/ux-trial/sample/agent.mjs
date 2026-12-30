@@ -146,6 +146,8 @@ async function build(line) {
 
 // What an operator could do after closing the agent: use the workspace's folder for their own worktree.
 function replace() {
+  // Otherwise an open board may close this pane before the new worktree exists.
+  report("working");
   const folder = process.cwd();
   process.chdir(git("worktree", "list", "--porcelain").split("\n")[0].slice("worktree ".length));
   git("worktree", "remove", "--force", folder);
