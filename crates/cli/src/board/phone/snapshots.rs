@@ -314,6 +314,26 @@ fn board() -> Board {
     board
 }
 
+#[test]
+fn snapshot_of_a_waiting_start() {
+    let mut b = board();
+    b.set_steps([("GH-15".to_owned(), Report::new(Step::Building, None))].into());
+    b.selected = Some("GH-21".into());
+    b.waiting.insert(
+        "GH-21".into(),
+        clabby_core::start::Wait {
+            summary: "Waiting for #15 · overlapping files".into(),
+            detail: "crates/core/src/start.rs\nFull capacity · #12, #15".into(),
+        },
+    );
+    check("waiting", &paint(&b, KEYBOARD, &DARK));
+    check("waiting-tall", &paint(&b, CLOSED, &LIGHT));
+    b.set_narrow(false);
+    check("waiting-wide", &paint(&b, WIDE, &DARK));
+    b.details = Some(0);
+    check("waiting-details", &paint(&b, (116, 24), &DARK));
+}
+
 /// The board on a computer, as the README shows it.
 fn wide_board() -> Board {
     let states = ["refined", "ready", "in-progress", "in-review"];

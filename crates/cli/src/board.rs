@@ -21,7 +21,7 @@ use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Issue, SessionStatus};
 use clabby_core::overview::{self, OverviewRow};
-use clabby_core::start::Review;
+use clabby_core::start::{Review, Selection, Wait};
 use clabby_core::sync;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
@@ -483,14 +483,20 @@ where
                     Done::Next(next) => {
                         looks.end(next.is_ok());
                         match next {
-                            Ok(None) => {}
-                            // It did not know about the start that waits, so ask again after it.
-                            Ok(Some(_)) if starting.is_some() => looks.soon(),
-                            Ok(Some(key)) => {
-                                starting = Some(key);
-                                waiting = Some(board.starter.clone());
+                            Ok(selection) => {
+                                board.waiting = selection.waiting;
+                                if let Some(key) = selection.key {
+                                    if starting.is_some() {
+                                        // The selector did not know about the pending start.
+                                        looks.soon();
+                                    } else {
+                                        starting = Some(key);
+                                        waiting = Some(board.starter.clone());
+                                    }
+                                }
                             }
                             Err(e) => {
+                                board.waiting.clear();
                                 let failed = "could not look for an issue to start";
                                 board.notice = Some(format!("{failed}: {e:#}"));
                             }
@@ -554,7 +560,7 @@ async fn finished<T>(task: &mut Option<Task<'_, T>>) -> T {
 enum Done {
     Sync(Result<Synced>),
     /// The issue to start without asking, if any.
-    Next(Result<Option<String>>),
+    Next(Result<Selection>),
     Start(String, Result<Vec<OverviewRow>>, Result<Activities>),
 }
 
@@ -727,6 +733,7 @@ struct Board {
     others: Others,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
+    waiting: HashMap<String, Wait>,
     /// Why the last sync could not clean up a workspace, by issue key; never saved.
     blocked: BTreeMap<String, String>,
     /// Agents that can be started, and the one `s` uses.
@@ -779,6 +786,7 @@ impl Board {
             ideas: false,
             others: Others::default(),
             reviews: HashMap::new(),
+            waiting: HashMap::new(),
             blocked: BTreeMap::new(),
             starters: Vec::new(),
             starter: None,
@@ -1055,6 +1063,7 @@ impl Board {
 
     /// Say that an issue is about to start. An old error would cover the outcome.
     fn starting(&mut self, key: &str) {
+        self.waiting.remove(key);
         let doing = if self.reopens(key) {
             "reopening"
         } else {
@@ -1071,6 +1080,9 @@ impl Board {
     fn finish_sync(&mut self, result: Result<Synced>) {
         self.syncing = false;
         self.fresh = result.is_ok();
+        if !self.fresh {
+            self.waiting.clear();
+        }
         for key in std::mem::take(&mut self.in_sync) {
             if let Some(waits) = self.finishing.get_mut(&key) {
                 *waits = false;
@@ -1351,7 +1363,9 @@ impl Board {
             let index = first + offset;
             let (name, rows) = &columns[index];
             let title = format!("{name} ({}) {}/{}", rows.len(), index + 1, columns.len());
-            let cards = rows.iter().map(|&i| self.card(&self.rows[i]));
+            let cards = rows
+                .iter()
+                .map(|&i| self.card(&self.rows[i], usize::from(area.width.saturating_sub(4))));
             let list = List::new(cards)
                 .block(Block::bordered().title(title))
                 .highlight_symbol("> ")
@@ -1362,7 +1376,52 @@ impl Board {
         }
     }
 
-    fn card<'a>(&'a self, row: &'a OverviewRow) -> ListItem<'a> {
+    /// Agent activity and tracker changes can arrive before the next selector report.
+    fn start_wait(&self, row: &OverviewRow) -> Option<&Wait> {
+        let key = &row.issue.key;
+        let wait = self.waiting.get(key)?;
+        let active = row.sessions.iter().any(|session| {
+            matches!(
+                session.status,
+                SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Idle
+            )
+        });
+        if active
+            || self.agents.contains_key(key)
+            || self.refining.contains_key(key)
+            || self.first.first() == Some(&row.issue.local_status)
+        {
+            return None;
+        }
+        Some(wait)
+    }
+
+    fn wait_lines(&self, row: &OverviewRow, width: usize) -> Vec<String> {
+        let Some(wait) = self.start_wait(row) else {
+            return vec![];
+        };
+        let mut lines = pack(&wait.summary, " ", width);
+        if self.selected.as_ref() == Some(&row.issue.key) {
+            for line in wait.detail.lines().flat_map(|text| pack(text, " ", width)) {
+                // Paths and URLs can be wider than a whole column.
+                let mut part = String::new();
+                let mut used = 0;
+                for g in Span::raw(line).styled_graphemes(Style::default()) {
+                    let cells = Span::raw(g.symbol).width();
+                    if used + cells > width && !part.is_empty() {
+                        lines.push(std::mem::take(&mut part));
+                        used = 0;
+                    }
+                    part.push_str(g.symbol);
+                    used += cells;
+                }
+                lines.push(part);
+            }
+        }
+        lines
+    }
+
+    fn card<'a>(&'a self, row: &'a OverviewRow, width: usize) -> ListItem<'a> {
         let key = if self.needs_attention(row) {
             Line::from(format!("! {}", row.issue.key)).fg(Color::Yellow)
         } else {
@@ -1373,6 +1432,13 @@ impl Board {
             Line::from(row.issue.summary.as_str()),
             Line::from(self.agent_state(row)).dim(),
         ];
+        // A list drops a card that does not fit. Enter opens scrollable details.
+        let mut preview = self.wait_lines(row, width);
+        if preview.len() > 5 {
+            preview.truncate(4);
+            preview.push("Enter for more".into());
+        }
+        lines.extend(preview.into_iter().map(|s| Line::from(s).dim()));
         let review = self.reviews.get(&row.issue.key);
         lines.extend(review.map(|r| {
             let dot = dot(r).map(|color| format!("{DOT} ").fg(color));
@@ -1441,7 +1507,7 @@ impl Board {
         warnings
     }
 
-    fn details_lines<'a>(&self, row: &'a OverviewRow) -> Vec<Line<'a>> {
+    fn details_lines<'a>(&'a self, row: &'a OverviewRow) -> Vec<Line<'a>> {
         let issue = &row.issue;
         let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_owned());
         let labels = if issue.labels.is_empty() {
@@ -1461,6 +1527,14 @@ impl Board {
             Line::from(format!("Worktree: {}", or_dash(&row.worktree_path))),
             Line::from(format!("Git:      {}", git_cell(&row.git))),
         ];
+        if let Some(wait) = self.start_wait(row) {
+            lines.push(Line::from(format!("Reason:   {}", wait.summary)));
+            lines.extend(
+                wait.detail
+                    .lines()
+                    .map(|text| Line::from(format!("          {text}"))),
+            );
+        }
         for warning in self.warnings(row) {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
         }
@@ -3397,6 +3471,7 @@ from = "none"
 claim = "none"
 check = "node -e process.exit(1)"
 next = "node next.mjs"
+next_report = true
 base = "main"
 branch = "{{ key }}"
 agent = "one"
@@ -3405,14 +3480,21 @@ launch = { one = ["one"] }
         );
         std::fs::write(&file, &text).unwrap();
         let next = |script: &str| std::fs::write(tmp.path().join("next.mjs"), script).unwrap();
-        next("console.log('PROJ-12')");
+        next(
+            r##"console.log(JSON.stringify({waiting:{"PROJ-12":{summary:"Waiting for dependencies",detail:"#390"}}}))"##,
+        );
         let config = Config::load(&file).unwrap();
         let db = Db::connect(config.db_file()).await.unwrap();
 
         let screen = SharedScreen::new(140, 24);
         let (tx, rx) = mpsc::unbounded_channel();
         let script = async {
+            screen.shows(30, &["Waiting for dependencies"]).await;
+            next(r#"console.log(JSON.stringify({key:"PROJ-12",waiting:{}}))"#);
+            skip(IN_USE).await;
+            tx.send(Event::FocusGained).unwrap();
             screen.shows(30, &["PROJ-12 was not started"]).await;
+            screen.gone("Waiting for dependencies").await;
             next("console.error('no network'); process.exit(1)");
             let key = |c| tx.send(Event::Key(KeyEvent::from(KeyCode::Char(c))));
             // Coming back to the board looks again, though nothing changed.
@@ -3424,18 +3506,38 @@ launch = { one = ["one"] }
         };
         screen.play(rx, &config, &db, script).await;
 
+        let reporting = config;
+        let text = text.replace("next_report = true", "");
+        std::fs::write(&file, &text).unwrap();
+        let config = Config::load(&file).unwrap();
         let none = BTreeMap::new();
         next("");
-        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        assert_eq!(
+            workspace::next(&config, &db, &none).await.unwrap().key,
+            None
+        );
         next("console.log('../evil')");
         assert!(workspace::next(&config, &db, &none).await.is_err());
         next("console.log('PROJ-12')");
         let found = Some("PROJ-12".to_owned());
-        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        assert_eq!(
+            workspace::next(&config, &db, &none).await.unwrap().key,
+            found
+        );
         db.insert_run("PROJ-31", "one", "b", "w").await.unwrap();
-        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        next(
+            r#"console.log(JSON.stringify({key:"PROJ-12",waiting:{"PROJ-44":{summary:"Full",detail:"PROJ-31"}}}))"#,
+        );
+        let full = workspace::next(&reporting, &db, &none).await.unwrap();
+        assert_eq!(full.key, None);
+        assert_eq!(full.waiting["PROJ-44"].detail, "PROJ-31");
+        next("console.log('PROJ-12')");
+        assert_eq!(
+            workspace::next(&config, &db, &none).await.unwrap().key,
+            None
+        );
         let delivered = [("PROJ-31".to_owned(), "pane is open".to_owned())].into();
-        let after = workspace::next(&config, &db, &delivered).await.unwrap();
+        let after = workspace::next(&config, &db, &delivered).await.unwrap().key;
         assert_eq!(after, found);
 
         // With a higher limit the command decides, knowing the work under way.
@@ -3447,10 +3549,119 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
         std::fs::write(&file, two).unwrap();
         let config = Config::load(&file).unwrap();
         next("if (process.argv.slice(2).join() === 'PROJ-31,b,w') console.log('PROJ-12')");
-        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), found);
+        assert_eq!(
+            workspace::next(&config, &db, &none).await.unwrap().key,
+            found
+        );
         db.insert_run("PROJ-44", "one", "b2", "w2").await.unwrap();
         next("console.log('PROJ-12')");
-        assert_eq!(workspace::next(&config, &db, &none).await.unwrap(), None);
+        assert_eq!(
+            workspace::next(&config, &db, &none).await.unwrap().key,
+            None
+        );
+    }
+
+    #[test]
+    fn capacity_has_its_own_line_below_the_blocker() {
+        for width in [57, 116, 160] {
+            let mut b = board();
+            b.set_narrow(width == 57);
+            b.waiting.insert(
+                "A-1".into(),
+                Wait {
+                    summary: "Waiting for dependencies".into(),
+                    detail: "PROJ-31 (In Review)\nFull capacity · PROJ-58".into(),
+                },
+            );
+            let check = |view: String| {
+                let mut lines = view
+                    .lines()
+                    .skip_while(|line| !line.contains("PROJ-31 (In Review)"));
+                assert!(
+                    lines.next().is_some_and(|line| !line.contains("Full")),
+                    "{view}"
+                );
+                assert!(
+                    lines
+                        .next()
+                        .is_some_and(|line| line.contains("Full capacity · PROJ-58")),
+                    "{view}"
+                );
+            };
+            check(screen(&b, width, 30));
+            if width >= 80 {
+                press(&mut b, KeyCode::Enter);
+                check(screen(&b, width, 30));
+            }
+        }
+    }
+
+    #[test]
+    fn many_blockers_leave_the_selected_card_visible() {
+        let mut b = board();
+        b.waiting.insert(
+            "A-1".into(),
+            Wait {
+                summary: "Waiting for dependencies".into(),
+                detail: "https://github.com/example/project/issues/1234 ".repeat(20),
+            },
+        );
+        let preview = screen(&b, 116, 24);
+        assert!(
+            preview.contains("A-1") && preview.contains("Enter for more"),
+            "{preview}"
+        );
+        press(&mut b, KeyCode::Enter);
+        assert!(screen(&b, 116, 24).contains("example/project/issues/1234"));
+    }
+
+    #[test]
+    fn selecting_a_waiting_issue_reveals_why_on_phone_and_desktop() {
+        for width in [57, 160] {
+            for (summary, detail) in [
+                (
+                    "Waiting for #390 · overlapping files",
+                    "crates/cli/src/board.rs",
+                ),
+                ("Waiting for dependencies", "#390 (open), #392 (open)"),
+                ("Waiting · full capacity", "Running: #390, #392"),
+            ] {
+                let mut b = Board::new("Demo", vec!["ready".into()]);
+                b.set_narrow(width == 57);
+                b.set_rows(vec![row("GH-394", "ready"), row("GH-395", "ready")]);
+                b.waiting.insert(
+                    "GH-395".into(),
+                    Wait {
+                        summary: summary.into(),
+                        detail: detail.into(),
+                    },
+                );
+                let before = screen(&b, width, 30);
+                assert!(before.contains(summary), "{before}");
+                assert!(!before.contains(detail));
+                press(&mut b, KeyCode::Down);
+                let selected = screen(&b, width, 30);
+                assert!(selected.contains(detail), "{selected}");
+                if width == 160 {
+                    press(&mut b, KeyCode::Enter);
+                    assert!(screen(&b, width, 30).contains(detail));
+                    let details = screen(&b, width, 30);
+                    assert!(details.contains(&format!("Reason:   {summary}")));
+                    assert!(details.contains(&format!("          {detail}")));
+                }
+                // Another pane can start the issue before the next selection poll.
+                b.set_agents(Ok([("GH-395".into(), Activity::Working)].into()));
+                let active = screen(&b, width, 30);
+                assert!(
+                    !active.contains(summary) && !active.contains(detail),
+                    "{active}"
+                );
+                if width == 160 {
+                    press(&mut b, KeyCode::Esc);
+                    assert!(!screen(&b, width, 30).contains(summary));
+                }
+            }
+        }
     }
 
     /// The real loop: a launch that fails can be tried again, and says so.

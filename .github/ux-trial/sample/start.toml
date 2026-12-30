@@ -4,6 +4,8 @@
 from = "To Do"
 claim = "In Progress"
 check = "git --version"
+next_report = true
+next = "node /trial/agent.mjs next{% for run in running %} {{ run.key }}{% endfor %}"
 refresh = "git fetch -q origin trunk"
 base = "origin/trunk"
 branch = "work/{{ key }}"

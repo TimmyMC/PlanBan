@@ -76,6 +76,19 @@ test("the box sees no secret, Docker or file of this computer", async () => {
   assert.equal(inBox("id", "-un").trim(), "node");
 });
 
+test("selecting a waiting issue shows the shared path", async () => {
+  await use("open", { columns: 57, rows: 30 });
+  for (let i = 0; i < 30; i++) {
+    if ((await use("look")).text.includes("overlapping files")) {
+      assert.match((await use("tap", { text: "PROJ-61" })).text, /src\/sync\.rs/);
+      await use("press", { key: "q" });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  assert.fail("missing overlap on the phone board");
+});
+
 test("an idea is followed from the tap to its end", async () => {
   const board = await use("open", { columns: 57, rows: 30 });
   assert.match(board.text, /\+ Idea/);

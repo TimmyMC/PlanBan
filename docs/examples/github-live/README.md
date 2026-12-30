@@ -192,6 +192,11 @@ the next one gets its chance:
 
 The list only decides what starts by itself. An agent may edit any file.
 
+The board shows why a 🚀 issue waits, for example “Waiting for #390 · overlapping files”.
+Select it to see the shared path, open dependencies or issues using the available slots.
+When all slots are full, the card still shows a dependency or overlap. Select it to see both.
+The reason updates each time the board checks for work and disappears when the wait ends.
+
 ### Pull requests
 
 Below the agent state, the board shows how far the issue's newest pull request has come. It

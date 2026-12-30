@@ -92,30 +92,51 @@ async fn command(config: &Config, what: &str, template: &str, ctx: &Value) -> Re
     Err(Error::command(format!("{what}: {}", out.detail())))
 }
 
-/// The issue the configured command wants started beside `running`, the runs with
-/// undelivered work, if any.
-pub async fn next(config: &Config, running: &[Run]) -> Result<Option<String>> {
+#[derive(Debug, Deserialize)]
+pub struct Wait {
+    pub summary: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Selection {
+    pub key: Option<String>,
+    pub waiting: HashMap<String, Wait>,
+}
+
+/// The next automatic start and the reasons other issues have to wait.
+pub async fn next(config: &Config, running: &[Run]) -> Result<Selection> {
     let Some(start) = &config.start else {
-        return Ok(None);
+        return Ok(Selection::default());
     };
     let Some(next) = &start.next else {
-        return Ok(None);
+        return Ok(Selection::default());
     };
-    if running.len() >= start.max_parallel {
-        return Ok(None);
+    let full = running.len() >= start.max_parallel;
+    if full && !start.next_report {
+        return Ok(Selection::default());
     }
     let running: Vec<_> = running.iter().map(context).collect();
-    let line = template::render(next, &json!({ "running": running }))?;
+    let line = template::render(next, &json!({ "running": running, "full": full }))?;
     let out = runner::run_capture_within(&line, Some(&config.repo_dir()), READ_LIMIT).await?;
     if !out.success() {
         return Err(Error::command(out.stderr.trim()));
     }
-    let key = out.stdout.trim();
-    if key.is_empty() {
-        return Ok(None);
+    let mut selection = if start.next_report {
+        serde_json::from_str(&out.stdout)?
+    } else {
+        let key = out.stdout.trim();
+        Selection {
+            key: (!key.is_empty()).then(|| key.to_owned()),
+            ..Selection::default()
+        }
+    };
+    if full {
+        selection.key = None;
+    } else if let Some(key) = &selection.key {
+        check_key(key)?;
     }
-    check_key(key)?;
-    Ok(Some(key.to_owned()))
+    Ok(selection)
 }
 
 /// The command that refines an issue with the operator, or a new idea without a key, and

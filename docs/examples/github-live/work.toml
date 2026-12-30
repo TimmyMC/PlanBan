@@ -25,7 +25,8 @@ claim = "in-progress"
 check = "node ../../../scripts/pick-ready-issue.mjs {{ key | replace('GH-', '') }}"
 # Started by an open board: the same rule, but only with an admin's rocket, and not beside
 # running work that is likely to change the same files.
-next = """node ../../../scripts/pick-ready-issue.mjs --auto\
+next_report = true
+next = """node ../../../scripts/pick-ready-issue.mjs --auto {% if full %}--full{% else %}--report{% endif %}\
 {% for run in running %} --running {{ run.key }} {{ run.branch }} "{{ run.worktree_path }}"{% endfor %}"""
 max_parallel = 2
 refresh = "git fetch origin trunk"

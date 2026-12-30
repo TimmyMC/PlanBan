@@ -390,6 +390,83 @@ fn nothing_starts_beside_an_issue_whose_files_cannot_be_read() {
 }
 
 #[test]
+fn board_reports_rocket_waits_without_changing_the_pick() {
+    let tree = worktree();
+    let rocket = |n, body| with_body(rocketed(n, "boss", "2026-01-03T00:00:00Z"), body);
+    let issues = [
+        with_body(issue(390, &["status:in-progress"]), LISTED),
+        rocket(395, "## Likely files\n`docs/a.md`"),
+        rocket(396, "Blocked by #390"),
+        ready(397),
+        rocket(398, "## Likely files\n`x.rs`"),
+        rocket(399, "Blocked by #390"),
+    ];
+    let report = |mode| {
+        let work = clabby_core::Config::load("../../docs/examples/github-live/work.toml").unwrap();
+        let start = work.start.unwrap();
+        assert!(start.next_report);
+        let line = clabby_core::template::render(
+            start.next.as_deref().unwrap(),
+            &json!({"full": mode == "--full", "running": [{"key":"GH-390", "branch":"work/390", "worktree_path":"my tree"}]}),
+        ).unwrap();
+        assert!(
+            line.ends_with(&format!(
+                "--auto {mode} --running GH-390 work/390 \"my tree\""
+            )),
+            "{line}"
+        );
+        let result = select(
+            &issues,
+            &[
+                "--auto",
+                mode,
+                "--running",
+                "GH-390",
+                "work/390",
+                tree.path().to_str().unwrap(),
+            ],
+        )
+        .success();
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+    };
+    let pick = report("--report");
+    assert_eq!(pick["key"], "GH-398");
+    // Later blocker lookups must not delay an eligible start.
+    assert!(pick["waiting"]["GH-399"].is_null());
+    assert_eq!(
+        pick["waiting"]["GH-395"],
+        json!({"summary":"Waiting for #390 · overlapping files", "detail":"docs/a.md"})
+    );
+    assert_eq!(pick["waiting"]["GH-396"]["detail"], "#390 (open)");
+    assert!(pick["waiting"]["GH-397"].is_null());
+    let full = report("--full");
+    assert!(full["key"].is_null());
+    for (key, detail) in [("GH-395", "docs/a.md"), ("GH-396", "#390 (open)")] {
+        assert_eq!(
+            full["waiting"][key]["summary"],
+            pick["waiting"][key]["summary"]
+        );
+        assert_eq!(
+            full["waiting"][key]["detail"],
+            format!("{detail}\nFull capacity · #390")
+        );
+    }
+    assert_eq!(full["waiting"]["GH-398"]["detail"], "Running: #390");
+    assert!(full["waiting"]["GH-397"].is_null());
+    let disabled = select(&issues, &["--auto", "--full"]).success();
+    let disabled: Value = serde_json::from_slice(&disabled.get_output().stdout).unwrap();
+    assert!(disabled["key"].is_null());
+    assert_eq!(
+        disabled["waiting"]["GH-396"]["detail"],
+        "#390 (open)\nAutomatic starts disabled"
+    );
+    assert_eq!(
+        disabled["waiting"]["GH-398"]["summary"],
+        "Automatic starts disabled"
+    );
+}
+
+#[test]
 fn an_overlapping_issue_does_not_hold_up_the_ones_after_it() {
     let tree = worktree();
     let at = "2026-01-03T00:00:00Z";

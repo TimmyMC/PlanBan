@@ -18,6 +18,28 @@ if (name === "delivered") {
 }
 
 const issues = new URL("docs/examples/jira/issues.json", import.meta.url);
+if (name === "next") {
+  const running = process.argv.slice(3);
+  const waiting = {};
+  const rows = JSON.parse(readFileSync(issues));
+  const status = (key) => rows.find((row) => row.key === key)?.fields.status?.name ?? "Done";
+  for (const issue of rows) {
+    if (issue.fields.status?.name !== "To Do") continue;
+    if (issue.key === "PROJ-61" && status("PROJ-12") !== "Done") {
+      waiting[issue.key] = { summary: "Waiting for PROJ-12 · overlapping files", detail: "src/sync.rs" };
+    } else if (issue.key === "PROJ-67" && status("PROJ-31") !== "Done") {
+      waiting[issue.key] = { summary: "Waiting for dependencies", detail: `PROJ-31 (${status("PROJ-31")})` };
+    }
+    if (running.length) {
+      const keys = running.join(", ");
+      if (waiting[issue.key]) waiting[issue.key].detail += `\nFull capacity · ${keys}`;
+      else waiting[issue.key] = { summary: "Waiting · full capacity", detail: `Running: ${keys}` };
+    }
+  }
+  console.log(JSON.stringify({ waiting }));
+  process.exit();
+}
+
 const offline = new URL("offline", import.meta.url);
 if (name === "fetch") {
   if (existsSync(offline)) {
