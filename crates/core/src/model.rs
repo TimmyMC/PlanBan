@@ -348,10 +348,12 @@ pub struct Run {
     pub session_id: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Whether its workspace got Clabby's mark. One from an older version has none.
+    pub marked: bool,
 }
 
 impl Run {
-    /// Name for the agent's terminal, unique within a project database.
+    /// Name for the agent's terminal and mark of its workspace, unique within a project database.
     pub fn label(&self) -> String {
         format!("{} #{}", self.issue_key, self.id)
     }

@@ -122,3 +122,25 @@ test("the merged agent keeps working until permission and completion", async (t)
   assert.equal(git("rev-list", "--count", "origin/trunk"), "2");
   assert.deepEqual(JSON.parse(readFileSync(issues)), [{ key: "PROJ-61" }]);
 });
+
+test("an agent can leave the operator's own worktree in its place", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-replace-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "trunk", "repo");
+  const user = ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"];
+  git("-C", "repo", ...user, "commit", "-q", "--allow-empty", "-m", "sample");
+  git("-C", "repo", "update-ref", "refs/remotes/origin/trunk", "HEAD");
+  git("-C", "repo", "worktree", "add", "-q", "-b", "work/PROJ-58", "../wt");
+  writeFileSync(join(root, "wt", "draft.txt"), "");
+  const env = { ...process.env, CLABBY: "" };
+  const options = { cwd: join(root, "wt"), env, timeout: 30_000 };
+  const child = spawn(process.execPath, [agent, "helper", "start", "PROJ-58"], options);
+  const closed = once(child, "close");
+  for await (const chunk of child.stdout) if (`${chunk}`.endsWith("> ")) child.stdin.write("replace\n");
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(git("-C", "wt", "branch", "--show-current"), "own-PROJ-58");
+  assert.equal(git("-C", "wt", "status", "--porcelain"), "");
+});

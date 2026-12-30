@@ -810,14 +810,6 @@ impl<'a> World<'a> {
     /// Fix every problem outside Clabby and commit all work. Then each issue must be free
     /// to release and start again.
     fn settle(&mut self) -> Result<(), Broken> {
-        // Clabby rightly asks the operator which of the two folders is theirs.
-        let blocking = self.own.iter().filter(|dir| self.is_aside(dir));
-        let blocking: Vec<_> = blocking.cloned().collect();
-        for dir in blocking {
-            let path = self.path(&dir);
-            self.git("repo", &["worktree", "remove", path.to_str().unwrap()]);
-            self.own.remove(&dir);
-        }
         for issue in [1, 2] {
             self.serial += 1;
             self.set_panes(issue, None);

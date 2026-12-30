@@ -132,5 +132,6 @@ diesel::table! {
         session_id -> Nullable<BigInt>,
         created_at -> Text,
         updated_at -> Text,
+        marked -> Bool,
     }
 }

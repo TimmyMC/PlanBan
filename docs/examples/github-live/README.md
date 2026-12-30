@@ -265,6 +265,10 @@ in it are removed, never followed. While another program uses the folder, such a
 shell you left open in it, the issue is released and the whole folder stays. The first
 sync after that program ends removes it.
 
+Clabby marks each workspace in its Git data, so it still knows it after the agent switched
+branches. If you remove a workspace and put your own worktree in its place, no agent opens
+there, and a release closes the issue and leaves your worktree alone.
+
 To abandon work, push or discard it, close the pane and run `release KEY`. Clabby
 leaves the issue `in-progress`, because only a person can make it ready again.
 Starting it again uses a fresh branch, such as `clabby/GH-1-2`. The old one is kept.

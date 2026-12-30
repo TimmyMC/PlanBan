@@ -63,6 +63,28 @@ test("the box reaches no network", () => {
   assert.match(open, /fulfilled/);
 });
 
+// First, because an open board would release the issue by itself.
+test("a worktree of the operator's own in a workspace's place gets no agent and is kept", async () => {
+  const run = async (command, done) => {
+    await use("open", { columns: 160, rows: 45, command });
+    let shown = "";
+    for (let i = 0; i < 30 && !shown.includes(done); i++) {
+      await new Promise((next) => setTimeout(next, 500));
+      shown = (await use("look")).text.replaceAll("\n", "");
+    }
+    assert.ok(shown.includes(done), shown);
+  };
+  await run("start PROJ-58", "Started helper on PROJ-58");
+  const open = await until("the agent rests", (panes) => /PROJ-58 #\d+ \(.*done\)/.test(panes));
+  const [pane] = open.split("\n").find((line) => line.includes("PROJ-58 #")).split(":");
+  await use("type", { text: "replace", pane });
+  await use("press", { key: "enter", pane });
+  await until("the agent ended", (panes) => !panes.includes("PROJ-58 #"));
+  await run("start PROJ-58", "was replaced by another worktree");
+  await run("release PROJ-58", "Released PROJ-58");
+  assert.match(inBox("git", "-C", "/trial/docs/examples/jira", "worktree", "list"), /\[own-PROJ-58\]/);
+});
+
 test("the box sees no secret, Docker or file of this computer", async () => {
   await use("open", { columns: 57, rows: 30 }); // the program's own process counts too
   const seen = inBox("sh", "-c", "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'");

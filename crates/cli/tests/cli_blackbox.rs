@@ -1854,9 +1854,8 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         let own = path(&p, "wt/PROJ-1");
         p.git("repo", &["worktree", "remove", "--force", &own]);
         p.git("repo", &["worktree", "add", "-q", "-b", "own", &own]);
-        let kept = p.run(&["release"]).success();
-        kept.stdout(contains("is kept: it is no longer on branch work/PROJ-1"));
-        assert!(p.worktree_exists());
+        p.run(&["release"]).success().stdout("");
+        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "own");
     }
 
     #[cfg(windows)]
@@ -1960,6 +1959,142 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         p.run(&["release", "PROJ-1"]).success();
         assert_eq!(p.releases(), 1);
         assert!(p.worktrees().contains("PROJ-1"), "left for the operator");
+    }
+
+    impl Project {
+        /// Change the open run of PROJ-1 and remove the mark of its workspace, if it has one.
+        fn unmark(&self, change: impl Fn(&mut clabby_core::model::Run)) {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                let file = self.path("repo/.clabby/clabby.db");
+                let db = clabby_core::db::Db::connect(file).await.unwrap();
+                let mut run = db.open_run("PROJ-1").await.unwrap().unwrap();
+                assert!(run.marked);
+                run.marked = false;
+                change(&mut run);
+                db.update_run(&run).await.unwrap();
+            });
+            std::fs::remove_file(self.mark()).unwrap();
+        }
+
+        fn mark(&self) -> PathBuf {
+            let file = self.git("wt/PROJ-1", &["rev-parse", "--git-path", "clabby-run"]);
+            self.path("wt/PROJ-1").join(file)
+        }
+    }
+
+    #[test]
+    fn the_operators_own_worktree_in_the_place_of_a_workspace_is_never_touched() {
+        let git = |p: &Project, args: &[&str], paths: &[&str]| {
+            let paths = paths.iter().map(|path| p.path(path));
+            let paths: Vec<_> = paths.map(|p| p.to_str().unwrap().to_owned()).collect();
+            let paths = paths.iter().map(String::as_str);
+            p.git(
+                "repo",
+                &args.iter().copied().chain(paths).collect::<Vec<_>>(),
+            );
+        };
+        let set_aside = |p: &Project| git(p, &["worktree", "move"], &["wt/PROJ-1", ASIDE]);
+        type Gone<'a> = &'a (dyn Fn(&Project) + Sync);
+        let gone: [(&str, &str, Gone); 4] = [
+            ("removed", "own", &|p| {
+                git(p, &["worktree", "remove"], &["wt/PROJ-1"]);
+            }),
+            // Even on the issue's branch it is not the one that Clabby made.
+            ("removed", "work/PROJ-1", &|p| {
+                git(p, &["worktree", "remove"], &["wt/PROJ-1"]);
+            }),
+            ("set aside by an interrupted release", "own", &set_aside),
+            ("deleted by it, but listed", "own", &|p| {
+                set_aside(p);
+                std::fs::remove_dir_all(p.path(ASIDE)).unwrap();
+            }),
+        ];
+        std::thread::scope(|scope| {
+            for (state, branch, remove) in gone {
+                scope.spawn(move || {
+                    for args in [&["release", "PROJ-1"][..], &["release"]] {
+                        println!("{state}, {branch}, {args:?}");
+                        let p = finished();
+                        p.commit("wt/PROJ-1", "work");
+                        p.write("delivered.mjs", ALL_DELIVERED);
+                        remove(&p);
+                        p.git("repo", &["branch", "own", "origin/main"]);
+                        let own = p.path("wt/PROJ-1");
+                        let own = own.to_str().unwrap();
+                        p.git("repo", &["worktree", "add", "-q", own, branch]);
+
+                        p.run(&["start", "PROJ-1"]).failure().stderr(
+                            contains("replaced by another worktree")
+                                .and(contains("`clabby release PROJ-1`")),
+                        );
+                        assert!(p.panes().is_empty());
+                        let released = p.run(args).success();
+                        released.stdout(contains("Released PROJ-1"));
+                        assert_eq!(p.releases(), 1);
+                        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), branch);
+                        assert_eq!(p.git("wt/PROJ-1", &["status", "--porcelain"]), "");
+                        assert!(!p.path(ASIDE).exists());
+                        assert!(!p.worktrees().contains("~releasing"));
+
+                        p.set_status(0, "Ready");
+                        p.run(&["start", "PROJ-1"]).success();
+                        assert!(p.path("wt/PROJ-1-2/.git").exists());
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_workspace_is_recognized_after_its_agent_switched_branches_or_stopped_a_rebase() {
+        let p = finished();
+        p.commit("wt/PROJ-1", "work");
+        let editor = "sequence.editor=echo break >";
+        p.git("wt/PROJ-1", &["-c", editor, "rebase", "-q", "-i", "HEAD~1"]);
+        assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "");
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(p.panes().len(), 1);
+
+        p.rex(json!({"blocks": []}));
+        p.git("wt/PROJ-1", &["rebase", "--abort"]);
+        p.git("wt/PROJ-1", &["switch", "-q", "-c", "other", "origin/main"]);
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+    }
+
+    #[test]
+    fn a_workspace_without_a_mark_is_recognized_only_by_its_branch() {
+        let p = finished();
+        p.unmark(|_| ());
+        p.git("wt/PROJ-1", &["switch", "-q", "-c", "other"]);
+        p.write("delivered.mjs", ALL_DELIVERED);
+        let reason = "is not on branch work/PROJ-1, so it may not be Clabby's";
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains(reason));
+        p.refuse(reason);
+        p.run(&["release"]).success().stdout(contains(reason));
+        assert!(p.panes().is_empty() && p.worktree_exists());
+        assert_eq!(p.releases(), 0);
+
+        p.git("wt/PROJ-1", &["switch", "-q", "work/PROJ-1"]);
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+    }
+
+    #[test]
+    fn a_start_that_stopped_before_the_mark_continues_in_its_workspace() {
+        let p = finished();
+        p.unmark(|run| run.state = clabby_core::model::RunState::Claimed);
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(p.panes().len(), 1);
+        assert!(!p.path("wt/PROJ-1-2").exists());
+        assert!(p.mark().exists());
     }
 
     #[test]
