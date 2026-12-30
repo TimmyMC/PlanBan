@@ -441,6 +441,16 @@ fn board_reports_rocket_waits_without_changing_the_pick() {
     assert!(pick["waiting"]["GH-397"].is_null());
     let full = report("--full");
     assert!(full["key"].is_null());
+    for (key, detail) in [("GH-395", "docs/a.md"), ("GH-396", "#390 (open)")] {
+        assert_eq!(
+            full["waiting"][key]["summary"],
+            pick["waiting"][key]["summary"]
+        );
+        assert_eq!(
+            full["waiting"][key]["detail"],
+            format!("{detail} · full capacity · Running: #390")
+        );
+    }
     assert_eq!(full["waiting"]["GH-398"]["detail"], "Running: #390");
     assert!(full["waiting"]["GH-397"].is_null());
 }

@@ -21,7 +21,11 @@ test("the trial clears waits as each blocker finishes", (t) => {
     return Object.keys(JSON.parse(execFileSync(process.execPath, [agent, "next"])).waiting);
   };
   assert.deepEqual(check("In Progress", "In Review"), ["PROJ-61", "PROJ-67"]);
+  const full = () => JSON.parse(execFileSync(process.execPath, [agent, "next", "PROJ-58"])).waiting;
+  assert.equal(full()["PROJ-61"].detail, "src/sync.rs · full capacity · Running: PROJ-58");
+  assert.equal(full()["PROJ-67"].detail, "PROJ-31 (In Review) · full capacity · Running: PROJ-58");
   assert.deepEqual(check("In Progress", "Done"), ["PROJ-61"]);
+  assert.equal(full()["PROJ-67"].summary, "Waiting · full capacity");
   assert.deepEqual(check("Done", "Done"), []);
 });
 
