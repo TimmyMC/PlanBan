@@ -284,7 +284,7 @@ permissions, wider access to secrets, and changes to who may approve or merge co
 | --- | --- |
 | Nothing gets looser | Claude approves and the PR merges |
 | Something gets looser without a good reason | Claude requests changes |
-| Something gets looser for a good reason, or Claude is unsure | The owner. Claude's review mentions them and says what gets looser, why, and the risk |
+| Something gets looser for a good reason, or Claude is unsure | The owner. Claude's review mentions them and says what gets looser, why, and the risk, and the workflow requests their review |
 | It changes the reviewer or the rules | The owner, asked the same way |
 
 Two things hold whatever Claude says:
