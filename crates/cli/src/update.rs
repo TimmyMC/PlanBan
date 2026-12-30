@@ -236,7 +236,7 @@ impl Updates {
     }
 
     pub fn went_back(&self) -> String {
-        format!("The new version did not start, so {} is back", self.version)
+        format!("Update failed, so {} is back", self.version)
     }
 
     /// Tell the waiting process that this version works.
@@ -340,7 +340,7 @@ impl Source {
         let next = versions.into_iter().filter(|v| v.follows(running)).max();
         let build = match next {
             Some(next) => match self.fetch(&client, next, &failed).await {
-                Ok(build) => Ok(Some(build)),
+                Ok(build) => Ok(build),
                 Err(e) if e.is::<Rejected>() => Err(e),
                 Err(e) => return Err(e),
             },
@@ -349,12 +349,13 @@ impl Source {
         Ok(Found { major, build })
     }
 
+    /// Nothing if this build did not start before.
     async fn fetch(
         &self,
         client: &reqwest::Client,
         version: Version,
         failed: &str,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>> {
         let reject = |why: &str| Rejected(format!("Clabby {version} was not installed: {why}"));
         let get = async |name: &str| -> Result<Vec<u8>> {
             let url = format!("{}/v{version}/{name}", self.downloads);
@@ -382,7 +383,7 @@ impl Source {
             bail!(reject(&format!("it has no {ASSET}")));
         };
         if expected == failed {
-            bail!(reject("it did not start before"));
+            return Ok(None); // the operator knows
         }
         let bytes = get(ASSET).await?;
         if sha256(&bytes).to_hex() != *expected {
@@ -391,7 +392,7 @@ impl Source {
         if prove(&bytes)? != commit {
             bail!(reject("its build is from another commit"));
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 }
 
@@ -854,8 +855,7 @@ pub(crate) mod tests {
         updates.build = updates.check().await.unwrap().build.unwrap();
         Lock::take(&program).unwrap().set_failed(&failed).unwrap();
         assert!(!updates.install().unwrap());
-        let error = updates.check().await.unwrap().build.unwrap_err();
-        assert!(error.to_string().contains("did not start"), "{error}");
+        assert!(updates.check().await.unwrap().build.unwrap().is_none());
     }
 
     /// The process that waits, with scripts in place of the board.

@@ -224,7 +224,7 @@ where
         Some((How::Failed, updates)) => {
             let failed: Result<()> = Err(anyhow!(updates.went_back()));
             log::outcome("updating Clabby", None, None, &failed);
-            board.release = Some(updates.went_back());
+            board.notice = Some(updates.went_back());
         }
         _ => {}
     }
@@ -386,6 +386,9 @@ where
                     }
                     used = Instant::now();
                 }
+                if let (true, Some(updates)) = (is_input(&event), &updates) {
+                    board.notice.take_if(|notice| *notice == updates.went_back());
+                }
                 let action = match event {
                     Event::Key(key) => board.on_key(key),
                     Event::Mouse(mouse) if board.narrow => board.on_mouse(mouse, &screen.hits),
@@ -506,7 +509,8 @@ where
                     Err(e) => Some(format!("{e:#}")),
                 };
             }
-            _ = ticks.tick(), if polling.is_none() => {
+            // Without the board's pane it would find no ideas.
+            _ = ticks.tick(), if polling.is_none() && here.is_none() => {
                 measured = false;
                 let here = saved.pane.clone();
                 polling = Some(Box::pin(async move {
@@ -3404,7 +3408,7 @@ idea = { one = ["one"] }
         std::fs::write(saved_file(&b.config), r#"{"selected":"PROJ-12"}"#).unwrap();
         for (how, news) in [
             (How::Updated, "Updated to 0.1.0"),
-            (How::Failed, "0.1.0 is back"),
+            (How::Failed, "Update failed, so 0.1.0 is back"),
         ] {
             assert!(kept.exists());
             b.screen.0.lock().unwrap().clear().unwrap();
@@ -3421,6 +3425,7 @@ idea = { one = ["one"] }
                     .unwrap();
                 until(LIMIT, "a jump", || b.calls("-C").len(), |n| *n == 1).await;
                 assert_eq!(b.calls("run").len(), 1, "no other pane opens");
+                b.screen.gone(news).await; // the operator has seen it
                 keys.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                     .unwrap();
             };
@@ -3430,6 +3435,35 @@ idea = { one = ["one"] }
             assert_eq!(play.await, End::Quit);
         }
         assert!(!kept.exists());
+    }
+
+    #[tokio::test]
+    async fn an_open_idea_never_leaves_a_board_that_restarts() {
+        let (b, input) = Jumps::new().await;
+        b.rex(json!({"blocks": [agent(), refining(), idea("working")]}));
+        let mut before = board();
+        let pane = Pane {
+            session: "s".into(),
+            block: Some("block:9".into()),
+        };
+        before.idea_panes.insert("New idea".to_owned(), pane);
+        let kept = saved_file(&b.config).with_extension("1.json");
+        save(&kept, &before.keep(Saved::default(), None)).unwrap();
+        let install = assert_fs::TempDir::new().unwrap();
+        let updates = update::tests::offline(install.path(), How::Updated);
+        let script = async {
+            b.screen.shows(20, &["New idea"]).await;
+            for _ in 0..300 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                assert!(!b.screen.found(&["New idea"]).is_empty());
+            }
+            b.send('q');
+        };
+        let (config, db) = (&b.config, &b.db);
+        let play = b
+            .screen
+            .play_installed(input, config, db, Some(updates), script);
+        assert_eq!(play.await, End::Quit);
     }
 
     #[tokio::test]

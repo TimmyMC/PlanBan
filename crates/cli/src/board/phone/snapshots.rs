@@ -435,6 +435,21 @@ fn snapshot_of_the_other_issues() {
 }
 
 #[test]
+fn an_update_or_a_failed_one_moves_nothing() {
+    let mut board = board();
+    let below = |board: &Board| {
+        let screen = screen(board, KEYBOARD.0, KEYBOARD.1);
+        screen.lines().skip(3).collect::<Vec<_>>().join("\n")
+    };
+    let expected = below(&board);
+    board.updated = Some("Updated to 10.10.10".to_owned());
+    assert_eq!(below(&board), expected);
+    board.updated = None;
+    board.notice = Some("Update failed, so 10.10.10 is back".to_owned());
+    assert_eq!(below(&board), expected);
+}
+
+#[test]
 fn snapshot_of_a_newer_major_version() {
     let mut board = board();
     board.release = Some(crate::update::newer_major("2.0.0"));

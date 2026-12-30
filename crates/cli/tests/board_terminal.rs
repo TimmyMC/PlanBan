@@ -251,7 +251,7 @@ fn untouched_boards_restart_into_an_update_as_they_were() {
 #[test]
 fn a_version_that_does_not_start_gives_way_to_the_previous_one() {
     let broken = b"#!/bin/sh\n[ \"$1\" = --version ] && echo 'clabby 0.2.0 (second)'\nexit 1\n";
-    let news = "The new version did not start, so 0.1.0 is back";
+    let news = "Update failed, so 0.1.0 is back";
     let (install, _boards) = update(broken, news);
     let program = install.child("clabby");
     let version = Command::new(program.path()).arg("--version").output();

@@ -161,7 +161,7 @@ function update(works) {
   // Newer than the installed one, but as long, so that the patched program still works.
   const [, minor, patch] = /\.(\d)\.(\d)/.exec(execFileSync(program, ["--version"], { encoding: "utf8" }));
   const version = `0.9.${minor === "9" ? Number(patch) + 1 : 0} (trial1)`;
-  const broken = `#!/bin/sh\n[ "$1" = --version ] && echo "clabby ${version}"\nexit 1\n`;
+  const broken = `#!/bin/sh\n[ "$1" = --version ] && echo "clabby ${version}"\nexit 1 # ${Date.now()}\n`; // another build each time
   const working = () => readFileSync("/trial/clabby-next", "latin1").replaceAll("0.9.0 (trial1)", version);
   writeFileSync(next, works ? working() : broken, { encoding: "latin1", mode: 0o755 });
   renameSync(next, program);
