@@ -1324,12 +1324,32 @@ impl Board {
         }
     }
 
-    fn wait_lines(&self, key: &str, width: usize) -> Vec<String> {
-        let Some(wait) = self.waiting.get(key) else {
+    /// Agent activity and tracker changes can arrive before the next selector report.
+    fn start_wait(&self, row: &OverviewRow) -> Option<&Wait> {
+        let key = &row.issue.key;
+        let wait = self.waiting.get(key)?;
+        let active = row.sessions.iter().any(|session| {
+            matches!(
+                session.status,
+                SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Idle
+            )
+        });
+        if active
+            || self.agents.contains_key(key)
+            || self.refining.contains_key(key)
+            || self.first.first() == Some(&row.issue.local_status)
+        {
+            return None;
+        }
+        Some(wait)
+    }
+
+    fn wait_lines(&self, row: &OverviewRow, width: usize) -> Vec<String> {
+        let Some(wait) = self.start_wait(row) else {
             return vec![];
         };
         let mut lines = pack(&wait.summary, " ", width);
-        if self.selected.as_deref() == Some(key) {
+        if self.selected.as_ref() == Some(&row.issue.key) {
             for line in pack(&wait.detail, " ", width) {
                 // Paths and URLs can be wider than a whole column.
                 let mut part = String::new();
@@ -1361,7 +1381,7 @@ impl Board {
             Line::from(self.agent_state(row)).dim(),
         ];
         // A list drops a card that does not fit. Enter opens scrollable details.
-        let mut preview = self.wait_lines(&row.issue.key, width);
+        let mut preview = self.wait_lines(row, width);
         if preview.len() > 5 {
             preview.truncate(4);
             preview.push("Enter for more".into());
@@ -1455,10 +1475,10 @@ impl Board {
             Line::from(format!("Worktree: {}", or_dash(&row.worktree_path))),
             Line::from(format!("Git:      {}", git_cell(&row.git))),
         ];
-        if let Some(wait) = self.waiting.get(&issue.key) {
+        if let Some(wait) = self.start_wait(row) {
             lines.extend([
-                Line::from(wait.summary.as_str()),
-                Line::from(wait.detail.as_str()),
+                Line::from(format!("Reason:   {}", wait.summary)),
+                Line::from(format!("          {}", wait.detail)),
             ]);
         }
         for warning in self.warnings(row) {
@@ -3470,6 +3490,20 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
                 if width == 160 {
                     press(&mut b, KeyCode::Enter);
                     assert!(screen(&b, width, 30).contains(detail));
+                    let details = screen(&b, width, 30);
+                    assert!(details.contains(&format!("Reason:   {summary}")));
+                    assert!(details.contains(&format!("          {detail}")));
+                }
+                // Another pane can start the issue before the next selection poll.
+                b.set_agents(Ok([("GH-395".into(), Activity::Working)].into()));
+                let active = screen(&b, width, 30);
+                assert!(
+                    !active.contains(summary) && !active.contains(detail),
+                    "{active}"
+                );
+                if width == 160 {
+                    press(&mut b, KeyCode::Esc);
+                    assert!(!screen(&b, width, 30).contains(summary));
                 }
             }
         }

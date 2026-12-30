@@ -594,7 +594,7 @@ impl Board {
                 for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
                     lines.push((vec![edge(), text.into()].into(), Some(key)));
                 }
-                for text in self.wait_lines(key, width.saturating_sub(2)) {
+                for text in self.wait_lines(row, width.saturating_sub(2)) {
                     lines.push((vec![edge(), text.dim()].into(), Some(key)));
                 }
                 if current {
