@@ -260,7 +260,8 @@ jobs:
           # bot-initiated runs by default ("Workflow initiated by non-human actor:
           # dependabot"). The triggering actor for these reviews is dependabot[bot] (the
           # PR author), so allow it explicitly. Safe: the reviewer only reads the diff.
-          allowed_bots: "dependabot"
+          # When agent-next.yml requests a missing review, the actor is github-actions[bot].
+          allowed_bots: "dependabot,github-actions"
           # No github_token on purpose: with it omitted, the action authenticates as
           # the installed Claude GitHub App (the reviewer identity) — distinct from the
           # local implementer (Zlyzart), so its APPROVE is a real second-party review

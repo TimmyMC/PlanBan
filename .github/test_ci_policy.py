@@ -89,6 +89,8 @@ class Reviewer(unittest.TestCase):
         for reviews in (by("claude", "old"), by("someone", "abc")):
             self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=reviews)]), 5)
         self.assertIsNone(next_unreviewed([]))
+        fork = dict(self.PR, isCrossRepository=True, labels=[{"name": "agent-review"}])
+        self.assertEqual(next_unreviewed([fork, newer]), 9)
 
     def test_each_waiting_pr_is_requested_once(self):
         prs = [dict(self.PR, number=n, headRefOid=f"head{n}") for n in (3, 1, 2)]
