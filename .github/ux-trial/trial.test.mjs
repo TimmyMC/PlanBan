@@ -93,6 +93,33 @@ test("an idea is followed from the tap to its end", async () => {
   await until("the finished idea's pane closes", (panes) => !panes.includes("Refine a new idea"));
 });
 
+test("issues without a card can be refined onto the board", async () => {
+  const board = await use("open", { columns: 57, rows: 30 });
+  assert.match(board.text, /Other issues/);
+  await use("tap", { text: "Other issues" });
+  let view = "";
+  for (let i = 0; i < 20 && !view.includes("Other issues (7)"); i++) {
+    await new Promise((next) => setTimeout(next, 500));
+    view = (await use("look")).text;
+  }
+  assert.match(view, /Other issues \(7\)/);
+  assert.match(view, /PROJ-76[^]*PROJ-75[^]*status:ready[^]*GitHub ↗/);
+  await use("tap", { text: "Refine with" });
+  const open = await until("a tap opens a pane", (panes) => panes.includes("Refine PROJ-76"));
+  const [pane] = open.split("\n").find((line) => line.includes("Refine PROJ-76")).split(":");
+  for (const text of ["shorter", "yes"]) {
+    await use("type", { text, pane });
+    await use("press", { key: "enter", pane });
+    if (text === "shorter") await until("the agent asks", (panes) => panes.includes("(Needs your answer) (done)"));
+  }
+  await until("the finished pane closes", (panes) => !panes.includes("Refine PROJ-76"));
+  for (let i = 0; i < 30 && !view.includes("Other issues (6)"); i++) {
+    await new Promise((next) => setTimeout(next, 500));
+    view = (await use("look")).text;
+  }
+  assert.match(view, /Other issues \(6\)/);
+});
+
 test("a stand-in can wait, end and be closed", async () => {
   await use("open", { columns: 160, rows: 45 });
   await use("press", { key: "n" });

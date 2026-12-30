@@ -14,7 +14,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::config::{Config, StartConfig};
+use crate::config::{Config, RefineConfig, StartConfig};
 use crate::db::{Db, NewSession};
 use crate::events::EventBus;
 use crate::model::{Run, RunState, SessionKind, SessionStatus};
@@ -120,17 +120,16 @@ pub async fn next(config: &Config, running: &[Run]) -> Result<Option<String>> {
 
 /// The command that refines an issue with the operator, or a new idea without a key, and
 /// the directory to run it in. Without an agent it uses the default of a start. Changes nothing.
-pub async fn refine(
-    db: &Db,
+/// Call [`check_refinable`] first for an issue that takes part in the workflow.
+pub fn refine(
     config: &Config,
     key: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>)> {
-    let missing = || Error::config("[refine] is not configured; cannot refine issues");
-    let refine = config.refine.as_ref().ok_or_else(missing)?;
+    let refine = refining(config)?;
     let (table, launch) = match key {
         Some(key) => {
-            check_refinable(db, &refine.from, key).await?;
+            check_key(key)?;
             ("refine.launch", &refine.launch)
         }
         None => ("refine.idea", &refine.idea),
@@ -145,7 +144,14 @@ pub async fn refine(
     Ok((cwd, argv))
 }
 
-async fn check_refinable(db: &Db, from: &[String], key: &str) -> Result<()> {
+fn refining(config: &Config) -> Result<&RefineConfig> {
+    let missing = || Error::config("[refine] is not configured; cannot refine issues");
+    config.refine.as_ref().ok_or_else(missing)
+}
+
+/// Whether the workflow allows refining this issue from the status it has.
+pub async fn check_refinable(db: &Db, config: &Config, key: &str) -> Result<()> {
+    let from = &refining(config)?.from;
     check_key(key)?;
     let issue = db.get_issue(key).await?;
     let issue = issue.ok_or_else(|| Error::not_found(format!("unknown issue '{key}'")))?;

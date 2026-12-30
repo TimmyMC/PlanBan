@@ -8,7 +8,8 @@ worktrees_dir = ".clabby/worktrees"
 fetch = "node fetch.mjs"
 
 [tracker.map]
-items = "$"
+items = "issues"
+others = "others"
 key = "key"
 summary = "title"
 status = "status"

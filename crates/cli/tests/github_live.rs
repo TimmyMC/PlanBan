@@ -55,12 +55,71 @@ fn github_fetch_reports_only_open_blockers_without_changing_status() {
     let actual: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(
         actual,
-        json!([{
+        json!({"issues": [{
             "key":"GH-118","title":"Example","status":"needs-decision",
             "url":"https://github.com/TimmyMC/PlanBan/issues/118",
             "labels":["status:needs-decision","area:desktop","blocked by GH-83","blocked by other/repo#4"]
-        }])
+        }], "others": []})
     );
+}
+
+#[test]
+fn every_open_issue_is_on_the_board_or_among_the_others() {
+    let tmp = project();
+    let fixture = tmp.child("pages.json");
+    // It was on the board before somebody added a second status.
+    let before = page(vec![issue(7, &["status:refined"])], false);
+    fixture.write_str(&json!([before]).to_string()).unwrap();
+    cli(&tmp).arg("sync").assert().success();
+
+    // Without a card nobody sees its blockers, so they can't fail the sync.
+    let mut shelved = issue(2, &["roadmap"]);
+    shelved["blockedBy"]["pageInfo"]["hasNextPage"] = json!(true);
+    let pages = json!([
+        page(
+            vec![
+                shelved,
+                issue(7, &["status:ready", "status:blocked"]),
+                issue(3, &[]),
+            ],
+            true
+        ),
+        page(
+            vec![
+                issue(5, &["roadmap", "status:refined"]),
+                issue(12, &["status:"]),
+                issue(9, &["roadmap", "status:ready", "status:refined"]),
+            ],
+            false
+        )
+    ]);
+    fixture.write_str(&pages.to_string()).unwrap();
+    let output = Command::new("node")
+        .current_dir(tmp.path())
+        .args(["fetch.mjs", "--pages", "pages.json"])
+        .assert()
+        .success();
+    let actual: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let keys = |list: &str| -> Vec<String> {
+        let rows = actual[list].as_array().unwrap().iter();
+        rows.map(|row| row["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(keys("issues"), ["GH-3", "GH-5"]);
+    assert_eq!(keys("others"), ["GH-12", "GH-9", "GH-7", "GH-2"]);
+    assert_eq!(
+        actual["others"][2],
+        json!({
+            "key":"GH-7","title":"Example",
+            "url":"https://github.com/TimmyMC/PlanBan/issues/7",
+            "labels":["status:ready","status:blocked"]
+        })
+    );
+    cli(&tmp)
+        .arg("sync")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Synced 2 issue(s)"));
 }
 
 #[test]
@@ -148,12 +207,12 @@ fn failed_or_incomplete_fetch_never_changes_the_cached_board() {
     cli(&tmp).arg("sync").assert().success();
     let mut partial = issue(8, &["status:ready"]);
     partial["blockedBy"]["pageInfo"]["hasNextPage"] = json!(true);
+    // Even an issue that is not on the board, or the list of the others would lie.
+    let mut unknown_labels = issue(8, &["roadmap"]);
+    unknown_labels["labels"]["pageInfo"]["hasNextPage"] = json!(true);
     for bad in [
-        json!([page(
-            vec![issue(7, &["status:ready", "status:blocked"])],
-            false
-        )]),
         json!([page(vec![partial], false)]),
+        json!([page(vec![unknown_labels], false)]),
         json!([page(vec![issue(8, &[])], true)]),
         json!([page(vec![issue(8, &[])],true), {"errors":[{"message":"unavailable"}]}]),
         json!([]),

@@ -69,6 +69,7 @@ fn make_config(root: &Path, issues_file: &Path) -> Config {
             push: Some("cmd /c exit 0".to_string()),
             jql: String::new(),
             map: TrackerMap {
+                others: None,
                 items: "issues".to_string(),
                 key: "key".to_string(),
                 summary: "fields.summary".to_string(),
@@ -263,6 +264,39 @@ async fn sync_logs_bad_items_and_reconciles_valid_neighbors() {
             "item 5: expected scalar at fields.summary",
         ]
     );
+}
+
+#[tokio::test]
+async fn sync_returns_other_issues_without_storing_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("issues.json");
+    let write = |text: &str| std::fs::write(&file, text).unwrap();
+    let mut config = make_config(tmp.path(), &file);
+    let db = Db::connect(config.db_file()).await.unwrap();
+    let bus = EventBus::new();
+    write(
+        r#"{ "issues": [
+            { "key": "PROJ-1", "fields": { "summary": "first", "status": { "name": "Ready" } } }
+        ], "others": [
+            { "key": "PROJ-3", "fields": { "summary": "newest" } },
+            { "key": "PROJ-4", "fields": {} },
+            { "key": "PROJ-2", "fields": { "summary": "oldest" } }
+        ] }"#,
+    );
+    let out = sync::sync(&db, &config, &bus).await.unwrap();
+    assert!(out.others.is_empty(), "they are optional");
+
+    config.tracker.map.others = Some("others".into());
+    let out = sync::sync(&db, &config, &bus).await.unwrap();
+    let others: Vec<_> = out.others.iter().map(|i| i.summary.as_str()).collect();
+    assert_eq!(others, ["newest", "oldest"]);
+    // The one without a summary counts, so nobody takes the list for complete.
+    assert_eq!((out.fetched, out.skipped), (1, 1));
+    assert_eq!(db.list_issues().await.unwrap().len(), 1);
+
+    write(r#"{ "issues": [] }"#);
+    let error = sync::sync(&db, &config, &bus).await.unwrap_err();
+    assert!(error.to_string().contains("tracker.map.others"), "{error}");
 }
 
 async fn init_git_repo(root: &Path) {

@@ -15,14 +15,16 @@ use ratatui::Frame;
 
 mod chips;
 
-use chips::Chips;
-pub(super) use chips::{remove_picture, Picture};
+pub(super) use chips::{remove_picture, Chips, Picture};
 
 use super::{agent_name, dot, pack, Action, Activity, Board, OverviewRow, DOT, NO_AGENT};
 use crate::render::git_cell;
 
 /// Narrower screens get this layout. A phone in portrait is 57 columns.
 pub(super) const BELOW_WIDTH: u16 = 80;
+
+/// Lower screens, such as a phone with its keyboard open, get a layout with less space.
+const TALL: u16 = 40;
 
 const NEEDS_YOU: &str = "Needs you";
 const IN_PROGRESS: &str = "In progress";
@@ -36,10 +38,14 @@ pub(super) enum Target {
     Idea,
     AgentMenu,
     Agent(usize),
+    /// Open the other issues.
+    Others,
+    /// Return from them.
+    Back,
 }
 
 /// Width of each header control including its outline.
-const CONTROL_WIDTH: u16 = 10;
+pub(super) const CONTROL_WIDTH: u16 = 10;
 
 pub(super) type Hits = Vec<(Rect, Target)>;
 
@@ -53,10 +59,10 @@ pub(super) struct Drawn {
     pub(super) scroll: Option<u16>,
 }
 
-type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
+pub(super) type CardLines<'a> = Vec<(Line<'a>, Option<&'a str>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Button {
+pub(super) enum Button {
     Go,
     Start,
     Refine,
@@ -113,8 +119,17 @@ impl Board {
         colors.get(distance).copied()
     }
 
-    fn buttons(&self) -> Vec<(String, Button)> {
-        let Some(row) = self.selected_row() else {
+    /// The issue that the buttons are for.
+    fn shown_row(&self) -> Option<&OverviewRow> {
+        if self.others.open {
+            self.selected_other()
+        } else {
+            self.selected_row()
+        }
+    }
+
+    pub(super) fn buttons(&self) -> Vec<(String, Button)> {
+        let Some(row) = self.shown_row() else {
             return vec![];
         };
         let mut buttons = vec![];
@@ -139,10 +154,14 @@ impl Board {
             }
             _ => {}
         }
+        let refinable = if self.others.open {
+            !self.refinable.is_empty()
+        } else {
+            self.refinable.contains(&row.issue.local_status)
+        };
         if self.refining.contains_key(key) {
             buttons.push(("Go to refining".to_owned(), Button::Refine));
-        } else if !self.agents.contains_key(key) && self.refinable.contains(&row.issue.local_status)
-        {
+        } else if !self.agents.contains_key(key) && refinable {
             match &self.starter {
                 Some(agent) if buttons.is_empty() => {
                     buttons.push((format!("Refine with {agent}"), Button::Refine));
@@ -150,15 +169,17 @@ impl Board {
                 _ => buttons.push(("Refine".to_owned(), Button::Refine)),
             }
         }
-        if web_page(row).is_some() {
-            buttons.push(("Issue ↗".to_owned(), Button::Issue));
+        if let Some(url) = web_page(row) {
+            let github = self.others.open && url.starts_with("https://github.com/");
+            let site = if github { "GitHub ↗" } else { "Issue ↗" };
+            buttons.push((site.to_owned(), Button::Issue));
         }
         buttons
     }
 
     /// `armed` is the issue whose start was waiting for this second press.
-    fn press(&mut self, button: Button, armed: Option<String>) -> Action {
-        let Some(key) = self.selected.clone() else {
+    pub(super) fn press(&mut self, button: Button, armed: Option<String>) -> Action {
+        let Some(key) = self.shown_row().map(|row| row.issue.key.clone()) else {
             return Action::None;
         };
         match button {
@@ -180,7 +201,7 @@ impl Board {
                 Action::None
             }
             Button::Issue => {
-                let url = self.selected_row().and_then(web_page);
+                let url = self.shown_row().and_then(web_page);
                 url.map_or(Action::None, |url| Action::Open(url.to_owned()))
             }
         }
@@ -204,7 +225,7 @@ impl Board {
     }
 
     /// Any input cancels a start that waits for its second press.
-    fn disarm(&mut self) -> Option<String> {
+    pub(super) fn disarm(&mut self) -> Option<String> {
         let armed = self.armed.take();
         if armed.is_some() {
             self.notice = None;
@@ -248,6 +269,9 @@ impl Board {
     }
 
     pub(super) fn on_mouse(&mut self, event: MouseEvent, hits: &Hits) -> Action {
+        if event.kind != MouseEventKind::Moved {
+            self.forget_opened();
+        }
         let step = match event.kind {
             MouseEventKind::ScrollUp => KeyCode::Up,
             MouseEventKind::ScrollDown => KeyCode::Down,
@@ -255,10 +279,18 @@ impl Board {
                 let armed = self.disarm();
                 let at = (event.column, event.row).into();
                 match hits.iter().find(|(area, _)| area.contains(at)) {
+                    Some((_, Target::Card(key))) if self.others.open => self.select_other(key),
                     Some((_, Target::Card(key))) => {
-                        self.selected = Some(key.clone());
-                        self.focus = 0;
+                        if self.rows.iter().any(|row| row.issue.key == *key) {
+                            self.selected = Some(key.clone());
+                            self.focus = 0;
+                        } else {
+                            self.open_others();
+                            self.select_other(key);
+                        }
                     }
+                    Some((_, Target::Others)) => self.open_others(),
+                    Some((_, Target::Back)) => self.close_others(),
                     Some((_, Target::Button(n))) => {
                         self.focus = *n;
                         if let Some(&(_, button)) = self.buttons().get(*n) {
@@ -281,6 +313,9 @@ impl Board {
         };
         if self.agent_menu.is_some() {
             return self.on_phone_key(step).unwrap_or(Action::None);
+        }
+        if self.others.open {
+            return self.on_others_key(step).unwrap_or(Action::None);
         }
         self.disarm();
         self.focus = 0;
@@ -368,7 +403,7 @@ impl Board {
         }
         let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
         let header = lines.line_count(beside.max(1)).min(8) as u16;
-        let tall = area.height >= 40;
+        let tall = area.height >= TALL;
         let chips = match self.selected_row() {
             Some(row) if tall => Some(Chips::new(row, width, 2)),
             _ => None,
@@ -384,9 +419,15 @@ impl Board {
         let margin = u16::from(button == 1);
         let bar = 1 + facts + margin + button;
         let header = header.max(if controls.is_empty() { 0 } else { button });
-        let [header, list, bar] = Layout::vertical([
+        let others = match (self.others.configured, tall) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 3,
+        };
+        let [header, list, others, bar] = Layout::vertical([
             Constraint::Length(header),
             Constraint::Min(0),
+            Constraint::Length(others),
             Constraint::Length(bar),
         ])
         .areas(area);
@@ -419,7 +460,17 @@ impl Board {
             self.draw_columns(frame, list);
         }
 
-        hits.extend(self.draw_groups(frame, list));
+        let (lines, selected) = self.group_lines(width);
+        hits.extend(draw_list(frame, list, lines, selected));
+        if self.others.configured {
+            let mut text = Paragraph::new(Line::from_iter([self.others_label(), " ›".into()]));
+            if others.height == 3 {
+                let block = Block::bordered().border_type(BorderType::Rounded);
+                text = text.centered().block(block);
+            }
+            frame.render_widget(text, others);
+            hits.push((others, Target::Others));
+        }
         let Some(row) = self.selected_row() else {
             return Drawn {
                 hits,
@@ -438,12 +489,7 @@ impl Board {
                 (Chips::new(row, width - left, 1), (left as u16, 1))
             }
         };
-        let picture = self.cell.and_then(|cell| {
-            let chips = chips.clone();
-            chips.picture(bar.x + at.0, bar.y + at.1, cell, tall)
-        });
-        // Never draw outside a screen too small for all of this.
-        let picture = picture.filter(|p| area.intersection(p.area) == p.area);
+        let picture = self.chips_picture(&chips, (bar.x + at.0, bar.y + at.1), area);
         let mut chips = chips.lines(picture.is_some());
         if let Some(git) = git {
             if tall {
@@ -460,6 +506,32 @@ impl Board {
             height: button.min(bar.height),
             ..bar
         };
+        hits.extend(self.draw_buttons(frame, row));
+        Drawn {
+            hits,
+            chips: picture,
+            scroll: None,
+        }
+    }
+
+    /// The chips as a picture at a position on the screen, if the terminal can show it.
+    pub(super) fn chips_picture(
+        &self,
+        chips: &Chips,
+        (x, y): (u16, u16),
+        screen: Rect,
+    ) -> Option<Picture> {
+        let picture = chips
+            .clone()
+            .picture(x, y, self.cell?, screen.height >= TALL)?;
+        // Never draw outside a screen too small for all of this.
+        (screen.intersection(picture.area) == picture.area).then_some(picture)
+    }
+
+    /// The buttons of the shown issue side by side. They have an outline in three rows.
+    pub(super) fn draw_buttons(&self, frame: &mut Frame, row: Rect) -> Hits {
+        let mut hits = vec![];
+        let button = row.height;
         let buttons = self.buttons();
         // The same width whatever is beside it, so the link always covers the same cells.
         let widths = buttons.iter().map(|(_, button)| match button {
@@ -505,11 +577,7 @@ impl Board {
             frame.render_widget(text, cells[n]);
             hits.push((cells[n], Target::Button(n)));
         }
-        Drawn {
-            hits,
-            chips: picture,
-            scroll: None,
-        }
+        hits
     }
 
     fn counts(&self) -> Line<'static> {
@@ -518,14 +586,15 @@ impl Board {
             let group = columns.iter().find(|(n, _)| *n == name);
             group.map_or(0, |(_, rows)| rows.len())
         };
-        let needs_you = format!("{} need you", count(NEEDS_YOU));
+        let waiting = count(NEEDS_YOU) + self.others_waiting();
+        let needs_you = format!("{waiting} need you");
         let rest = if self.first.is_empty() {
             format!("   {} issue(s)", self.issues())
         } else {
             let (busy, ready) = (count(IN_PROGRESS), count(READY));
             format!("   {busy} in progress   {ready} ready")
         };
-        let needs_you = match count(NEEDS_YOU) {
+        let needs_you = match waiting {
             0 => needs_you.into(),
             _ => needs_you.bold().fg(Color::Red),
         };
@@ -536,7 +605,14 @@ impl Board {
     fn group_lines(&self, width: usize) -> (CardLines<'_>, Range<usize>) {
         let mut lines: CardLines = vec![];
         let mut selected = 0..0;
-        for (name, rows) in self.columns() {
+        let mut columns = self.columns();
+        // Those without a card wait here too. A tap shows them in their own list.
+        let mut waiting = self.others();
+        waiting.retain(|row| self.needs_attention(row));
+        if !waiting.is_empty() && columns.first().is_none_or(|(name, _)| *name != NEEDS_YOU) {
+            columns.insert(0, (NEEDS_YOU, vec![]));
+        }
+        for (name, rows) in columns {
             let color = match name {
                 NEEDS_YOU => Color::Red,
                 IN_PROGRESS => Color::Blue,
@@ -602,29 +678,20 @@ impl Board {
                 }
                 lines.push((Line::default(), None));
             }
+            if name == NEEDS_YOU {
+                for row in std::mem::take(&mut waiting) {
+                    let key = Some(row.issue.key.as_str());
+                    let state = format!("  {}", self.agent_state(row));
+                    let first = vec!["  ".into(), row.issue.key.as_str().bold(), state.fg(color)];
+                    lines.push((first.into(), key));
+                    for text in pack(&row.issue.summary, " ", width.saturating_sub(2)) {
+                        lines.push((format!("  {text}").into(), key));
+                    }
+                    lines.push((Line::default(), None));
+                }
+            }
         }
         (lines, selected)
-    }
-
-    fn draw_groups(&self, frame: &mut Frame, area: Rect) -> Hits {
-        let (width, height) = (usize::from(area.width), usize::from(area.height));
-        let (mut lines, selected) = self.group_lines(width);
-        // Keep the start of the next issue in view while scrolling.
-        let top = (selected.end + 2)
-            .min(lines.len())
-            .saturating_sub(height)
-            .min(selected.start);
-        let mut hits = vec![];
-        for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
-            let row = Rect {
-                y,
-                height: 1,
-                ..area
-            };
-            frame.render_widget(line, row);
-            hits.extend(key.map(|key| (row, Target::Card(key.to_owned()))));
-        }
-        hits
     }
 
     /// The Issue button's place on screen and the page it leads to.
@@ -632,8 +699,34 @@ impl Board {
         let buttons = self.buttons();
         let n = buttons.iter().position(|(_, b)| *b == Button::Issue)?;
         let (area, _) = hits.iter().find(|(_, t)| *t == Target::Button(n))?;
-        Some((*area, web_page(self.selected_row()?)?))
+        Some((*area, web_page(self.shown_row()?)?))
     }
+}
+
+/// Draw the part of a list that has the selected lines.
+pub(super) fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    mut lines: CardLines,
+    selected: Range<usize>,
+) -> Hits {
+    let height = usize::from(area.height);
+    // Keep the start of the next issue in view while scrolling.
+    let top = (selected.end + 2)
+        .min(lines.len())
+        .saturating_sub(height)
+        .min(selected.start);
+    let mut hits = vec![];
+    for (y, (line, key)) in (area.top()..).zip(lines.drain(top..).take(height)) {
+        let row = Rect {
+            y,
+            height: 1,
+            ..area
+        };
+        frame.render_widget(line, row);
+        hits.extend(key.map(|key| (row, Target::Card(key.to_owned()))));
+    }
+    hits
 }
 
 /// The issue's page. It ends up in an escape sequence, so nothing but a plain web
