@@ -94,7 +94,7 @@ Then list the findings. Repeat the steps of each one before you report it, and g
 
 - **Kind**: `fix` if the changed behavior is confusing, slow, broken, clumsy or out of place in this
   program. `idea` if people could reasonably disagree, it goes beyond the request or it was already
-  there, except what step 3 calls a `fix`. Keep an `idea` to two sentences, without the rest.
+  there, except what steps 2 and 3 call a `fix`. Keep an `idea` to two sentences, without the rest.
 - **Steps** to see it, and the size
 - **Screen**: the part that shows it
 - **Why** it bothers a user
