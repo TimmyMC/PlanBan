@@ -38,16 +38,15 @@ function fetchAdmins() {
 
 function normalize(issue) {
   const key = `GH-${issue.number}`;
-  if (issue.labels.pageInfo.hasNextPage !== false || issue.blockedBy.pageInfo.hasNextPage !== false) {
-    throw new Error(`${key} has incomplete labels or blockers`);
-  }
+  if (issue.labels.pageInfo.hasNextPage !== false) throw new Error(`${key} has incomplete labels`);
   const names = issue.labels.nodes.map(({ name }) => name);
   const labels = issue.labels.nodes.map(({ name, color }) => (color ? { name, color } : name));
   const statuses = names.filter(name => name.startsWith("status:"));
-  if (statuses.length > 1 || statuses[0] === "status:") {
-    throw new Error(`${key} has invalid status labels: ${statuses.join(", ")}`);
-  }
-  if (names.includes("roadmap") && statuses.length === 0) return [];
+  // Nobody but the operator can say which of several statuses is right.
+  const malformed = statuses.length > 1 || statuses[0] === "status:";
+  const row = { key, title: issue.title, url: issue.url, labels };
+  if (malformed || (names.includes("roadmap") && statuses.length === 0)) return row;
+  if (issue.blockedBy.pageInfo.hasNextPage !== false) throw new Error(`${key} has incomplete blockers`);
   let status = statuses[0]?.slice("status:".length) ?? "unclassified";
   if (status === "refined" && hasReaction(issue)) {
     admins ??= fetchAdmins();
@@ -63,13 +62,7 @@ function normalize(issue) {
       .replace(/^https:\/\/github\.com\/(.+)\/issues\//, "$1#");
     labels.push(`blocked by ${ref}`);
   }
-  return [{
-    key,
-    title: issue.title,
-    url: issue.url,
-    status,
-    labels,
-  }];
+  return { ...row, status };
 }
 
 try {
@@ -80,10 +73,14 @@ try {
     if (page.errors?.length || issues?.pageInfo?.hasNextPage !== (index < pages.length - 1)) {
       throw new Error(`Incomplete GitHub page ${index + 1}`);
     }
-    return issues.nodes.flatMap(normalize);
+    return issues.nodes.map(normalize);
   });
   // Emit only after validating the entire response, before Clabby can upsert any rows.
-  console.log(JSON.stringify(rows));
+  console.log(JSON.stringify({
+    issues: rows.filter(({ status }) => status),
+    // Open issues without a place on the board, newest first.
+    others: rows.filter(({ status }) => !status).sort((a, b) => b.key.slice(3) - a.key.slice(3)),
+  }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

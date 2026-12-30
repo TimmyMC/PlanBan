@@ -108,7 +108,7 @@ async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
             Ok(())
         }
         Command::Refine { key, agent } => {
-            let refine = workspace::refine(config, db, Some(&key), agent.as_deref(), None);
+            let refine = workspace::refine(config, db, Some(&key), agent.as_deref(), None, false);
             let (pane, was_open) = refine.await?;
             if was_open {
                 rex::focus(&pane).await?;

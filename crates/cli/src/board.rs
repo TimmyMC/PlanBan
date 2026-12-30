@@ -43,15 +43,19 @@ use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
 use crate::workspace::{self, Asking, Refining, Released, Reviews};
 
+mod others;
 mod phone;
 mod timer;
 
+use others::Others;
 use timer::Timer;
 
 const COLUMN_WIDTH: u16 = 28;
 const NO_AGENT: &str = "no agent";
 /// Why a cleanup is still blocked once its agent has finished.
 const NEEDS_SYNC: &str = "waiting for a sync";
+/// Said on a phone once a refining pane opened. It is over with the next key or tap.
+const OPENED: &str = "opened; swipe to its pane";
 const OUTSIDE: &str = "started outside Clabby";
 const POLL: Duration = Duration::from_secs(2);
 /// How often to check what the operator is looking at or an agent is changing.
@@ -161,6 +165,7 @@ where
         board.refinable.clone_from(&refine.from);
         board.ideas = !refine.idea.is_empty();
     }
+    board.others.configured = config.tracker.map.others.is_some();
     board.set_rows(overview::build(db).await?);
 
     let mut job: Option<Job> = None;
@@ -357,13 +362,15 @@ where
                             None => "opening a pane for your idea…".to_owned(),
                         });
                         let agent = board.starter.clone();
+                        let other = key.as_deref().is_some_and(|key| board.is_other(key));
                         let asking = &asking;
                         focusing = Some(Box::pin(async move {
                             let refine = async {
                                 let device = rex::device().await;
                                 let asked = asking.borrow().as_ref().map(|a| a.pane.clone());
                                 let (key, agent) = (key.as_deref(), agent.as_deref());
-                                let refine = workspace::refine(config, db, key, agent, asked.as_ref());
+                                let asked = asked.as_ref();
+                                let refine = workspace::refine(config, db, key, agent, asked, other);
                                 let (pane, was_open) = refine.await?;
                                 if !was_open {
                                     if key.is_none() {
@@ -376,7 +383,7 @@ where
                                     // A phone does not follow the focus by itself. The operator
                                     // chose this for a new idea only, see AGENTS.md.
                                     if key.is_some() {
-                                        return Ok(Some("opened; swipe to its pane".to_owned()));
+                                        return Ok(Some(OPENED.to_owned()));
                                     }
                                     let shown = async { rex::show(&pane, &device?).await }.await;
                                     log::outcome("showing a new pane", None, None, &shown);
@@ -561,6 +568,8 @@ struct Synced {
     synced_from: Option<DateTime<Utc>>,
     skipped: usize,
     rows: Vec<OverviewRow>,
+    /// Open issues that the tracker reports outside the workflow.
+    others: Vec<Issue>,
     /// Issues with an open run.
     open: BTreeSet<String>,
     released: Released,
@@ -616,6 +625,7 @@ async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
         synced_from,
         skipped: outcome.skipped,
         rows,
+        others: outcome.others,
         released,
     })
 }
@@ -720,6 +730,7 @@ struct Board {
     refinable: Vec<String>,
     /// Whether a new idea can be refined.
     ideas: bool,
+    others: Others,
     /// Progress of each open run's PR by issue key, if it has one; never saved.
     reviews: HashMap<String, Review>,
     waiting: HashMap<String, Wait>,
@@ -773,6 +784,7 @@ impl Board {
             idea_panes: BTreeMap::new(),
             refinable: Vec::new(),
             ideas: false,
+            others: Others::default(),
             reviews: HashMap::new(),
             waiting: HashMap::new(),
             blocked: BTreeMap::new(),
@@ -845,12 +857,8 @@ impl Board {
         self.rows = rows;
         // Where an issue would start.
         let status = self.refinable.first().cloned().unwrap_or_default();
-        let ideas = self.idea_panes.keys().map(|key| OverviewRow {
-            issue: Issue::new(key, "Started from an idea", &status),
-            sessions: vec![],
-            worktree_path: None,
-            git: None,
-        });
+        let idea = |key| only_issue(Issue::new(key, "Started from an idea", &status));
+        let ideas = self.idea_panes.keys().map(idea);
         self.rows.extend(ideas);
         if self.selected_row().is_none() {
             self.details = None;
@@ -909,6 +917,13 @@ impl Board {
             refining.open.insert(key.clone(), activity);
             refining.steps.extend(step.map(|step| (key.clone(), step)));
             self.idea_panes.insert(key, pane);
+        }
+        if self
+            .refining
+            .keys()
+            .any(|key| !refining.open.contains_key(key))
+        {
+            self.forget_opened();
         }
         self.refining = refining.open;
         self.refining_steps = refining.steps;
@@ -993,27 +1008,47 @@ impl Board {
     }
 
     /// Select the next issue needing attention in board order, wrapping around.
+    /// Goes through everything that needs the operator, first on the board and then in the other
+    /// issues, wrapping around. It opens and closes those as needed.
     fn next_attention(&mut self) {
         let columns = self.columns();
-        let order: Vec<&OverviewRow> = columns
+        let board = columns
             .iter()
-            .flat_map(|(_, rows)| rows.iter().map(|&i| &self.rows[i]))
-            .collect();
-        let selected = self.selected.as_deref();
-        let current = order
-            .iter()
-            .position(|r| Some(r.issue.key.as_str()) == selected);
+            .flat_map(|(_, rows)| rows.iter().map(|&i| (false, &self.rows[i])));
+        let others = self.others().into_iter().map(|row| (true, row));
+        let order: Vec<(bool, &OverviewRow)> = board.chain(others).collect();
+        let shown = if self.others.open {
+            self.selected_other().map(|row| row.issue.key.as_str())
+        } else {
+            self.selected.as_deref()
+        };
+        let current = order.iter().position(|(other, row)| {
+            *other == self.others.open && Some(row.issue.key.as_str()) == shown
+        });
         let after = current.map_or(0, |i| i + 1);
         let next = (order[after..].iter().chain(&order[..after]))
-            .find(|r| self.needs_attention(r))
-            .map(|r| r.issue.key.clone());
+            .find(|(_, row)| self.needs_attention(row))
+            .map(|(other, row)| (*other, row.issue.key.clone()));
         match next {
-            Some(key) => {
+            Some((true, key)) => {
+                if !self.others.open {
+                    self.open_others();
+                }
+                self.select_other(&key);
+            }
+            Some((false, key)) => {
+                if self.others.open {
+                    self.close_others();
+                }
                 self.selected = Some(key);
                 self.details = self.details.map(|_| 0);
             }
             None => self.notice = Some("nothing needs attention".to_owned()),
         }
+    }
+
+    fn forget_opened(&mut self) {
+        self.notice.take_if(|notice| notice == OPENED);
     }
 
     /// The operator asked for a sync. An old message would cover its progress on a
@@ -1059,6 +1094,8 @@ impl Board {
                 self.synced_from = synced.synced_from;
                 self.skipped = synced.skipped;
                 self.set_rows(synced.rows);
+                self.others.rows = Some(synced.others.into_iter().map(only_issue).collect());
+                self.pin_other();
                 self.blocked = synced.released.blocked;
                 // A problem that lasts must not cover newer messages again and again.
                 let messages = synced.released.messages;
@@ -1076,7 +1113,12 @@ impl Board {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
-        if self.narrow {
+        self.forget_opened();
+        if self.others.open {
+            if let Some(action) = self.on_others_key(key.code) {
+                return action;
+            }
+        } else if self.narrow {
             if let Some(action) = self.on_phone_key(key.code) {
                 return action;
             }
@@ -1093,6 +1135,7 @@ impl Board {
                 let key = self.selected.clone();
                 return key.map_or(Action::None, |key| Action::Refine(Some(key)));
             }
+            KeyCode::Char('o') if self.others.configured => self.open_others(),
             KeyCode::Char('n') if self.ideas => return Action::Refine(None),
             KeyCode::Char(c @ ('s' | 'g')) => {
                 let Some(key) = self.selected.clone() else {
@@ -1187,6 +1230,9 @@ impl Board {
 
     /// Returns what can be tapped, which only the phone layout has.
     fn draw(&self, frame: &mut Frame) -> phone::Drawn {
+        if self.others.open {
+            return self.draw_others(frame);
+        }
         if self.narrow {
             return self.draw_phone(frame);
         }
@@ -1197,9 +1243,10 @@ impl Board {
             "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
-        let [header, body, footer] = Layout::vertical([
+        let [header, body, others, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
+            Constraint::Length(self.others.configured.into()),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
@@ -1217,6 +1264,10 @@ impl Board {
             );
         }
         frame.render_widget(Text::from_iter(help), footer);
+        if self.others.configured {
+            let line = Line::from_iter([" o ".reversed(), " ".into(), self.others_label()]);
+            frame.render_widget(line, others);
+        }
         let scroll = showing.map(|(scroll, row)| {
             let details = Paragraph::new(self.details_lines(row)).wrap(Wrap { trim: false });
             let below = details
@@ -1273,7 +1324,8 @@ impl Board {
             state.push_str(&format!(" | agent: {agent}"));
         }
         let attention = self.rows.iter().filter(|r| self.needs_attention(r));
-        let attention = format!("{} need attention", attention.count());
+        let attention = attention.count() + self.others_waiting();
+        let attention = format!("{attention} need attention");
         // The total stays visible beside a message.
         let message = |text: &str, color| {
             let first = text.lines().next().unwrap_or_default();
@@ -1505,6 +1557,16 @@ impl Board {
             lines.push(Line::from(format!("  #{} {agent}: {}", s.id, s.status)));
         }
         lines
+    }
+}
+
+/// An issue without anything on this machine.
+fn only_issue(issue: Issue) -> OverviewRow {
+    OverviewRow {
+        issue,
+        sessions: vec![],
+        worktree_path: None,
+        git: None,
     }
 }
 
@@ -1935,6 +1997,7 @@ mod tests {
             synced_from: None,
             skipped: 0,
             rows: board.rows.clone(),
+            others: vec![],
             released: Released {
                 blocked: blocked.collect(),
                 ..Released::default()
@@ -2322,6 +2385,7 @@ mod tests {
             synced_from: Some(started),
             skipped: 0,
             rows: vec![gone, seen],
+            others: vec![],
             open: BTreeSet::new(),
             released: Released::default(),
         }));
@@ -3146,6 +3210,60 @@ idea = { one = ["one"] }
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert!(runs[0].ends_with("-- two PROJ-12"), "{runs:?}");
         assert!(runs[1].ends_with("-- one"), "{runs:?}");
+    }
+
+    /// Finds an issue outside the board, refines it, and meets it on the board.
+    #[tokio::test]
+    async fn an_other_issue_is_refined_onto_the_board() {
+        let (mut b, input) = Jumps::new().await;
+        b.config.tracker.map.items = "issues".into();
+        b.config.tracker.map.others = Some("others".into());
+        let file = b.tmp.path().join("issues.json");
+        let issues: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let write = |issues: &Value, others: Value| {
+            let data = json!({"issues": issues, "others": others});
+            std::fs::write(&file, data.to_string()).unwrap();
+        };
+        let mut lost = json!({"key": "PROJ-99", "fields": {"summary": "Lost issue"}});
+        write(&issues, json!([lost]));
+        let script = async {
+            b.opened().await;
+            b.screen.shows(20, &["Other issues (1)", "> PROJ-12"]).await;
+            b.send('o');
+            b.screen.shows(5, &["Lost issue", "Esc back"]).await;
+            b.send('f');
+            b.focused(&["block:102"]).await;
+            let label = "Refine PROJ-99";
+            let pane = |step: &str, state: &str| {
+                json!({"block_id": "block:102", "window_id": "window:1",
+                    "label": format!("{label}{step}"), "records": [{"state": state}]})
+            };
+            b.rex(json!({"blocks": [agent(), pane("", "blocked")]}));
+            b.screen
+                .shows(20, &["! Other issues (1)", "Go to refining"])
+                .await;
+
+            // A failed sync keeps the list, and says that it may be old.
+            std::fs::write(&file, "broken").unwrap();
+            b.send('r');
+            let stale = ["Other issues (1, out of date)", "sync failed", "Lost issue"];
+            b.screen.shows(20, &stale).await;
+
+            lost["fields"]["status"] = json!({"name": "Refined"});
+            let mut all = issues.clone();
+            all.as_array_mut().unwrap().push(lost);
+            write(&all, json!([]));
+            b.send('r');
+            let none = ["Other issues (0)", "Every open issue is on the board."];
+            b.screen.shows(20, &none).await;
+            b.keys
+                .send(Event::Key(KeyEvent::from(KeyCode::Esc)))
+                .unwrap();
+            b.screen.shows(5, &["Refined (1)", "> PROJ-12"]).await;
+            b.send('q');
+        };
+        b.play(input, script).await;
+        assert_eq!(b.calls("run").len(), 1);
     }
 
     #[tokio::test]

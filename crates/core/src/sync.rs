@@ -27,6 +27,9 @@ pub struct SyncOutcome {
     pub skipped: usize,
     pub diverged: usize,
     pub diverged_keys: Vec<String>,
+    /// Open issues that the tracker left out of the synced ones, in its order. Their status
+    /// is empty.
+    pub others: Vec<Issue>,
 }
 
 /// Pull all issues from the tracker and reconcile them into the local store.
@@ -45,18 +48,26 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
         .map_err(|e| Error::other(format!("tracker fetch did not return valid JSON: {e}")))?;
 
     let map = &config.tracker.map;
-    let items = jsonpath::get_array(&value, &map.items).ok_or_else(|| {
-        Error::other(format!(
-            "tracker.map.items path '{}' did not resolve to an array",
-            map.items
-        ))
-    })?;
+    let array = |name: &str, path: &str| {
+        jsonpath::get_array(&value, path).ok_or_else(|| {
+            Error::other(format!(
+                "tracker.map.{name} path '{path}' did not resolve to an array"
+            ))
+        })
+    };
+    let items = array("items", &map.items)?;
+    let others = match &map.others {
+        Some(path) => array("others", path)?.as_slice(),
+        None => &[],
+    };
 
     let mut outcome = SyncOutcome::default();
     let mut errors = Vec::new();
-    for (index, record) in items.iter().enumerate() {
+    for (index, record) in items.iter().chain(others).enumerate() {
         let item = index + 1;
-        let parsed = match parse_item(record, map) {
+        let other = index >= items.len();
+        let status = if other { None } else { Some(&map.status) };
+        let parsed = match parse_item(record, map, status) {
             Ok(parsed) => parsed,
             Err(reason) => {
                 let issue = jsonpath::get_str(record, &map.key).filter(|key| !key.is_empty());
@@ -71,6 +82,10 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
         };
         tracing::debug!(recovered = true, issue = parsed.key);
         tracing::debug!(recovered = true, item); // it may have had no key before
+        if other {
+            outcome.others.push(parsed);
+            continue;
+        }
         let existing = db.get_issue(&parsed.key).await?;
         let issue = reconcile(existing, parsed);
 
@@ -102,7 +117,12 @@ pub async fn sync(db: &Db, config: &Config, bus: &EventBus) -> Result<SyncOutcom
     Ok(outcome)
 }
 
-fn parse_item(item: &serde_json::Value, map: &TrackerMap) -> std::result::Result<Issue, String> {
+/// Without a path for it, the status is empty.
+fn parse_item(
+    item: &serde_json::Value,
+    map: &TrackerMap,
+    status: Option<&String>,
+) -> std::result::Result<Issue, String> {
     let scalar = |path: &str| {
         jsonpath::get_str(item, path).ok_or_else(|| format!("expected scalar at {path}"))
     };
@@ -116,7 +136,8 @@ fn parse_item(item: &serde_json::Value, map: &TrackerMap) -> std::result::Result
     if key.is_empty() {
         return Err(format!("empty {}", map.key));
     }
-    let mut issue = Issue::new(key, scalar(&map.summary)?, scalar(&map.status)?);
+    let status = status.map(|path| scalar(path)).transpose()?;
+    let mut issue = Issue::new(key, scalar(&map.summary)?, status.unwrap_or_default());
     if let Some(path) = &map.assignee {
         issue.assignee = optional(path)?;
     }
@@ -203,7 +224,7 @@ mod tests {
             {"name": "hash", "color": "#ABCDEF"}, {"name": "bad", "color": "red"},
             {"name": "long", "color": "d73a4a0"}, {"color": "ffffff"}
         ]});
-        let issue = parse_item(&item, &map).unwrap();
+        let issue = parse_item(&item, &map, Some(&map.status)).unwrap();
         assert_eq!(
             issue.labels,
             ["plain", "none", "bug", "hash", "bad", "long"]

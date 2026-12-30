@@ -84,6 +84,10 @@ pub struct TrackerConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrackerMap {
     pub items: String,
+    /// The array of open issues that `items` leaves out, such as those outside the workflow.
+    /// They are read with the paths below, except for a status, and never stored.
+    #[serde(default)]
+    pub others: Option<String>,
     pub key: String,
     pub summary: String,
     pub status: String,

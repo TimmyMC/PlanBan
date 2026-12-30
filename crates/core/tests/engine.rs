@@ -53,6 +53,7 @@ fn base_config(root: &Path, transitions: Vec<TransitionConfig>) -> Config {
             push: Some(ok_cmd()),
             jql: String::new(),
             map: TrackerMap {
+                others: None,
                 items: "issues".to_string(),
                 key: "key".to_string(),
                 summary: "summary".to_string(),

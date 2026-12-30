@@ -1,9 +1,10 @@
 # Try the program before the code review
 
-You are a fresh agent. Use the program like the operator would and judge whether it is nice to use.
+You are a fresh agent. The operator is about to get a changed program and will use it every day. Use
+it before they do and tell them honestly: would they be glad to get this, and what would bother them?
 
-You get the request that a change was made for, the operator's taste and a box with the changed
-program in it. Nobody tells you how the change was built, so that you see it like the operator does.
+This page names where problems were found before, not the next one. Trust your own reaction: when
+something makes you pause, find out why.
 
 ## The box
 
@@ -21,7 +22,7 @@ or person, so press everything, also what sounds dangerous. Use only its tools:
 - `close_pane` and `end_agent` end things from the outside.
 
 Agents are stand-ins. They pretend to work on whatever you type, and also know `ask`, `permission`,
-`exit`, `report STEP`, which reports a step from `report --help`, and, on a started issue, `finish`, which merges the work and keeps checking trunk.
+`exit`, `offline` and `online`, which make the issue tracker fail and recover, `report STEP`, which reports a step from `report --help`, and, on a started issue, `finish`, which merges the work and keeps checking trunk.
 
 When trying delivery, check each stage on both the phone (57x30) and desktop (160x45).
 Use `resize` before advancing. Compare with the attention count before starting the issue.
@@ -45,15 +46,23 @@ main action, report that as a `fix` that names what is missing, because the impl
 it to the PR. Then go on with whatever doesn't need it. This doesn't apply to what the box can never
 show, such as a real phone or GitHub itself.
 
+Begin with the program as the operator knows it: for a minute, use the existing screen that is most like
+what changed, and take a picture of it at both sizes. It shows what the operator already chose and is
+used to.
+
 1. Do the task from the request from start to finish, at phone and at desktop size. Follow its
    example, or its acceptance criteria if it has none, and note whether you saw what the operator
    expects.
-2. Follow everything the change opens or creates to its end: do it twice, finish the work, then
+2. Compare a picture of what changed with the one from the beginning, from top to bottom. Name each
+   kind of information or control that is in another place, shown at another time or drawn another
+   way, and which version the operator would rather have everywhere. A difference that doesn't help
+   them is a `fix`.
+3. Follow everything the change opens or creates to its end: do it twice, finish the work, then
    look at what is left, such as panes, folders or messages. Wait a few seconds and look again,
    because the board refreshes by itself. Report as `fix` what the operator would have to remember,
    find or clean up, even if the request doesn't mention it.
-3. Make at least one mistake or cause an error, such as a wrong key or an unknown issue.
-4. Judge what you saw:
+4. Make at least one mistake or cause an error, such as a wrong key or an unknown issue.
+5. Judge what you saw. These are only the known questions:
    - Does it ask for attention exactly when the operator has something to do? Each `!`, warning color
      or place under "Needs you" must be about something they can act on now, not about work that
      goes on or sorts itself out. Whatever does wait for them must be there.
@@ -66,6 +75,8 @@ show, such as a real phone or GitHub itself.
    - Does it ask before work could be lost, and otherwise not?
    - Are the words plain, and does the part that matters stay visible when text is cut off?
    - Are text and layout polished, without clutter?
+   - Does the whole make sense: would they use it like this, is something missing, and is there a
+     simpler way?
 
 If something could not be tried, say so. That includes the main action of the change and the end of
 what it opens. Never call something tried that you only read about.
@@ -73,14 +84,17 @@ what it opens. Never call something tried that you only read about.
 ## Report
 
 Your last message is the report, and it is published as it is. Begin with one sentence that says
-whether the request's example worked. Then say what you tried, at which sizes, and what you could
-not try. Show one picture for each size, and one for each finding that it helps to explain, as
+whether the request's example worked, and a second one with your honest verdict: would the operator be
+glad to get this? Then say in a few lines what you tried, at which sizes, and what you could not try.
+Don't retell what simply worked. List the differences from step 2, one line for each with your
+judgment. Show one picture for each size, and one for each finding that it helps to explain, as
 `![What it shows](screen-1.png)`.
 
 Then list the findings. Repeat the steps of each one before you report it, and give:
 
-- **Kind**: `fix` if the changed behavior is confusing, slow, broken or clumsy. `idea` if it is a
-  matter of taste, goes beyond the request or was already there, except what step 2 calls a `fix`.
+- **Kind**: `fix` if the changed behavior is confusing, slow, broken, clumsy or out of place in this
+  program. `idea` if people could reasonably disagree, it goes beyond the request or it was already
+  there, except what steps 2 and 3 call a `fix`. Keep an `idea` to two sentences, without the rest.
 - **Steps** to see it, and the size
 - **Screen**: the part that shows it
 - **Why** it bothers a user

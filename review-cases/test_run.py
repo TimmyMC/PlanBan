@@ -32,6 +32,8 @@ class Replay(unittest.TestCase):
                     self.assertEqual((root / "issue.txt").read_text("utf8"), case["issue"])
                     path = case["diff"][0].removeprefix("--- a/")
                     self.assertNotEqual((root / "trunk" / path).read_bytes(), (root / "head" / path).read_bytes())
+                    crlf = [(root / side / path).read_bytes().count(b"\r") for side in ("trunk", "head")]
+                    self.assertEqual(*crlf)
                     # In every other case the decision is the reviewer's alone.
                     self.assertEqual(human, case["name"] == "Stricter checks", (root / "guard.txt").read_text("utf8"))
                     if case["defect"]:

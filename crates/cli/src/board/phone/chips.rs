@@ -35,7 +35,7 @@ struct Chip {
 
 /// Labels laid out in cells, and how many did not fit.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Chips {
+pub(in crate::board) struct Chips {
     chips: Vec<Chip>,
     rows: u16,
     left_out: usize,
@@ -45,7 +45,7 @@ pub(super) struct Chips {
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::board) struct Picture {
     pub(super) chips: Chips,
-    pub(super) area: Rect,
+    pub(in crate::board) area: Rect,
     /// Width and height of a cell in pixels.
     pub(super) cell: (u16, u16),
     /// Pixels the chips sit below the top of the area.
@@ -54,7 +54,7 @@ pub(in crate::board) struct Picture {
 
 impl Chips {
     /// Fill at most `rows` lines of `width` cells.
-    pub(super) fn new(row: &OverviewRow, width: usize, rows: u16) -> Self {
+    pub(in crate::board) fn new(row: &OverviewRow, width: usize, rows: u16) -> Self {
         let labels = &row.issue.labels;
         let mut chips = vec![];
         let (mut line, mut used, mut left_out) = (0, 0, 0);
@@ -93,12 +93,12 @@ impl Chips {
         }
     }
 
-    pub(super) fn rows(&self) -> u16 {
+    pub(in crate::board) fn rows(&self) -> u16 {
         self.rows
     }
 
     /// One line per row. `blank` leaves the cells of the chips to a picture.
-    pub(super) fn lines(&self, blank: bool) -> Vec<Line<'static>> {
+    pub(in crate::board) fn lines(&self, blank: bool) -> Vec<Line<'static>> {
         let mut lines = vec![Line::default(); usize::from(self.rows)];
         for chip in &self.chips {
             let line = &mut lines[usize::from(chip.row)];

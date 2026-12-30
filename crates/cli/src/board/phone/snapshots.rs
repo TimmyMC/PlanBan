@@ -277,6 +277,39 @@ fn board() -> Board {
     board.set_agents(Ok(agents.into()));
     board.set_steps([("GH-15".to_owned(), Report::new(Step::Verifying, None))].into());
     board.set_rows(rows);
+    board.others.configured = true;
+    board.refinable = vec!["refined".into()];
+    board.fresh = true;
+    let blocked = ("status:blocked", "b60205");
+    let others = [
+        (
+            "GH-33",
+            "Phone crashes when the list is empty",
+            vec![("status:ready", "0e8a16"), blocked],
+        ),
+        (
+            "GH-30",
+            "Let the operator search all issues by title, label and status without opening GitHub",
+            [&labels[1..5], &[blocked]].concat(),
+        ),
+        (
+            "GH-18",
+            "Idea: a timeline of what every agent did today",
+            vec![("roadmap", "d4c5f9")],
+        ),
+    ];
+    let others = others.map(|(key, title, labels)| {
+        let mut row = row(key, "");
+        row.issue.summary = title.into();
+        row.issue.url = Some(format!("https://github.com/o/r/issues/{key}"));
+        row.issue.labels = labels.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let colors = labels
+            .iter()
+            .map(|(n, c)| ((*n).to_owned(), (*c).to_owned()));
+        row.issue.label_colors = colors.collect();
+        row
+    });
+    board.others.rows = Some(others.into());
     board.cell = Some(CELL);
     board
 }
@@ -284,6 +317,7 @@ fn board() -> Board {
 #[test]
 fn snapshot_of_a_waiting_start() {
     let mut b = board();
+    b.set_steps([("GH-15".to_owned(), Report::new(Step::Building, None))].into());
     b.selected = Some("GH-21".into());
     b.waiting.insert(
         "GH-21".into(),
@@ -293,6 +327,11 @@ fn snapshot_of_a_waiting_start() {
         },
     );
     check("waiting", &paint(&b, KEYBOARD, &DARK));
+    check("waiting-tall", &paint(&b, CLOSED, &LIGHT));
+    b.set_narrow(false);
+    check("waiting-wide", &paint(&b, WIDE, &DARK));
+    b.details = Some(0);
+    check("waiting-details", &paint(&b, (116, 24), &DARK));
 }
 
 /// The board on a computer, as the README shows it.
@@ -381,6 +420,18 @@ fn snapshot_of_the_phone_board_in_both_themes_and_sizes() {
     check("dark", &paint(&board, CLOSED, &DARK));
     check("light-keyboard", &paint(&board, KEYBOARD, &LIGHT));
     check("dark-keyboard", &paint(&board, KEYBOARD, &DARK));
+}
+
+#[test]
+fn snapshot_of_the_other_issues() {
+    let mut board = board();
+    board.open_others();
+    board.select_other("GH-30");
+    check("others-light", &paint(&board, KEYBOARD, &LIGHT));
+    check("others-dark", &paint(&board, KEYBOARD, &DARK));
+    assert_data_eq!(screen(&board, KEYBOARD.0, KEYBOARD.1), saved("others"));
+    board.set_narrow(false);
+    assert_data_eq!(screen(&board, WIDE.0, 24), saved("others-wide"));
 }
 
 #[test]

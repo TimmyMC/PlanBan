@@ -131,6 +131,7 @@ function rejection(source, trusted, admins, issue) {
   const workflow = issue.author?.__typename === "Bot" && author === "github-actions";
   if (!workflow && !trusted.has(author.toLowerCase())) return `author ${author} lacks write access.`;
   if (labels.includes("status:in-progress")) return "already in progress.";
+  if (labels.filter((name) => name.startsWith("status:")).length > 1) return "conflicting statuses.";
   // No guard sees a label that a workflow adds, so status:ready proves nothing on its issue.
   if ((workflow || !labels.includes("status:ready")) && !approved(issue, admins))
     return `${workflow ? "opened by a workflow" : "not status:ready"}, and no admin thumbs up or rocket that still counts. Refining it, or an edit by someone else, cancels one.`;

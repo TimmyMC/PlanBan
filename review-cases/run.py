@@ -63,10 +63,11 @@ def prepare(root, case):
     head = root / "head"
     shutil.copytree(root / "trunk", head)
     diff = "\n".join(case["diff"]) + "\n"
-    subprocess.run(["git", "apply", "--no-index", "--ignore-space-change", "-"],
-                   input=diff, cwd=head, encoding="utf8", check=True)
+    # As bytes, because Windows would add carriage returns, which a reviewer rightly rejects.
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--no-index", "--ignore-space-change", "-"],
+                   input=diff.encode(), cwd=head, check=True)
     (root / "issue.txt").write_text(case["issue"], "utf8")
-    (root / "pr.diff").write_text(diff, "utf8")
+    (root / "pr.diff").write_bytes(diff.encode())
     (root / "pr.txt").write_text(case.get("pr", "Closes #1"), "utf8")
     findings, human = guard(root)
     (root / "guard.txt").write_text(findings, "utf8")

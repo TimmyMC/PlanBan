@@ -1,6 +1,6 @@
 // A stand-in for a coding agent. It reports its state to Rex like a real one, and can finish.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const [name, mode, key] = process.argv.slice(2);
@@ -22,9 +22,9 @@ if (name === "next") {
   const running = process.argv.slice(3);
   const waiting = {};
   const rows = JSON.parse(readFileSync(issues));
-  const open = (key) => rows.some((row) => row.key === key && row.fields.status.name !== "Done");
+  const open = (key) => rows.some((row) => row.key === key && row.fields.status?.name !== "Done");
   for (const issue of rows) {
-    if (issue.fields.status.name !== "To Do") continue;
+    if (issue.fields.status?.name !== "To Do") continue;
     if (running.length) {
       waiting[issue.key] = { summary: "Waiting · full capacity", detail: `Running: ${running.join(", ")}` };
     } else if (issue.key === "PROJ-61" && open("PROJ-12")) {
@@ -36,6 +36,20 @@ if (name === "next") {
   console.log(JSON.stringify({ waiting }));
   process.exit();
 }
+
+const offline = new URL("offline", import.meta.url);
+if (name === "fetch") {
+  if (existsSync(offline)) {
+    console.error("the issue tracker is offline");
+    process.exit(1);
+  }
+  const all = JSON.parse(readFileSync(issues, "utf8"));
+  // Like on GitHub, an issue has no place on the board without one clear status.
+  const others = all.filter((i) => !i.fields.status).reverse();
+  console.log(JSON.stringify({ issues: all.filter((i) => i.fields.status), others }));
+  process.exit();
+}
+
 const report = (state) => process.stdout.write(`\x1b]7501;state=${state}:app=stand-in\x1b\\`);
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 const say = (text) => console.log(`\n${text}\n`);
@@ -61,6 +75,13 @@ const complete = (text) => {
   stop(text);
 };
 
+// What keeps an issue off the board: `roadmap`, or statuses that contradict each other.
+const wrongLabels = () => {
+  const issue = JSON.parse(readFileSync(issues, "utf8")).find((i) => i.key === key);
+  if (!issue || issue.fields.status) return [];
+  return issue.fields.labels.map((l) => l.name).filter((l) => /^(roadmap$|status:)/.test(l));
+};
+
 let draft;
 async function refine(line) {
   if (!draft || !/^y(es)?$/i.test(line)) {
@@ -68,12 +89,23 @@ async function refine(line) {
     draft = line.replace("/refine-issue New idea:", "").trim() || "Untitled idea";
     await work();
     step("needs-answer");
+    const wrong = wrongLabels();
+    if (wrong.length) say(`Saving removes these labels: ${wrong.join(", ")}`);
     return stop(`Draft: ${draft}\nType yes to save it, or describe what to change.`);
   }
   step("saving");
   await work(2);
-  if (mode === "refine") return complete(`Saved ${key}. Nothing is left to do.`);
   const all = JSON.parse(readFileSync(issues, "utf8"));
+  if (mode === "refine") {
+    const wrong = wrongLabels();
+    const issue = all.find((i) => i.key === key);
+    if (wrong.length) {
+      issue.fields.labels = issue.fields.labels.filter((l) => !wrong.includes(l.name));
+      issue.fields.status = { name: "Refined" };
+      writeFileSync(issues, JSON.stringify(all, null, 2));
+    }
+    return complete(`Saved ${key}. Nothing is left to do.`);
+  }
   const like = all.find((i) => i.key === "PROJ-58");
   const added = `PROJ-${Math.max(...all.map((i) => Number(i.key.slice(5)))) + 1}`;
   const status = { ...like.fields.status, name: "To Do" };
@@ -114,6 +146,7 @@ It pretends to work on whatever you type. It also knows:
   ask         waits for an answer
   permission  waits for a permission
   report STEP reports a step, such as fixing-checks, waiting-checks or needs-approval
+  offline     makes the issue tracker fail until you type online
   exit        ends${mode === "start" ? "\n  finish      commits, pushes and merges the work" : ""}
 `);
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
@@ -130,7 +163,11 @@ for await (const line of input) {
   const text = line.trim();
   if (text === "exit") process.exit();
   if (text) step();
-  if (text === "ask" || text === "permission") {
+  if (text === "offline" || text === "online") {
+    if (text === "offline") writeFileSync(offline, "");
+    else rmSync(offline, { force: true });
+    stop(`The issue tracker is ${text}.`);
+  } else if (text === "ask" || text === "permission") {
     if (merged && text === "permission") say("May I run the final checks? Type finish to allow and finish.");
     else say(text === "ask" ? "Which color do you prefer?" : "May I delete the folder build/? (yes/no)");
     report(`blocked:kind=${text === "ask" ? "question" : "permission"}`);
