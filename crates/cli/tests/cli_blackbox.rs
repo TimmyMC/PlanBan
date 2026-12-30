@@ -1318,8 +1318,10 @@ launch.two = ["agent-two", "Refine {{ key }}"]
             .stderr(contains("never confirmed"));
         assert!(!p.worktree_exists() && p.panes().is_empty());
 
-        // Discarding it lets a person make the issue ready again.
+        // Discarding it lets a person make the issue ready again, whatever is in its folder.
+        p.write("wt/PROJ-1/mine.txt", "mine");
         p.run(&["release", "PROJ-1"]).success();
+        assert!(p.path("wt/PROJ-1/mine.txt").exists());
         p.edit_config(&format!("{push} && exit 1"), push);
         p.set_status(0, "Ready");
         p.run(&["start", "PROJ-1"]).success();
