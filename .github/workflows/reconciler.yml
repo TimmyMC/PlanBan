@@ -124,6 +124,6 @@ jobs:
       contents: read
       actions: write
       checks: read
-      pull-requests: read
+      pull-requests: write
       statuses: read
     uses: ./.github/workflows/agent-next.yml

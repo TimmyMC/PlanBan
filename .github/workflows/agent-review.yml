@@ -1,4 +1,6 @@
 name: Agent · review
+# ci_policy.py counts the failed runs of a commit by this name.
+run-name: Agent · review ${{ inputs.head || github.event.workflow_run.head_sha || inputs.pr }}
 
 # Only trusted trunk code runs with reviewer credentials. GitHub CodeQL
 # default setup emits a dynamic run for the same PR head as CI complete.
@@ -11,6 +13,10 @@ on:
       pr:
         description: "PR number to review"
         required: true
+        type: string
+      head:
+        description: "Leave empty. Set by agent-next.yml"
+        required: false
         type: string
       tried:
         description: "Leave empty. Set by agent-next.yml"
@@ -475,7 +481,7 @@ jobs:
       contents: read
       actions: write
       checks: read
-      pull-requests: read
+      pull-requests: write
       statuses: read
     uses: ./.github/workflows/agent-next.yml
     with:

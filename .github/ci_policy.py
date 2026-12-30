@@ -60,6 +60,37 @@ def next_unreviewed(prs, tried=()):
                 and pr["headRefOid"] not in tried and review_ready(pr, pr["headRefOid"])), default=None)
 
 
+def request_next(tried):
+    """The PR and commit to request a review for, if any. A commit whose reviews failed ATTEMPT_CAP times
+    goes to the owner instead. agent-review.yml ends the name of each run with the commit."""
+    fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
+              "reviews,statusCheckRollup")
+    prs = {pr["number"]: pr for pr in gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)}
+    # ponytail: only the newest 100 failures, add pages if other PRs ever fail that often in between.
+    failed = gh("api", "repos/{owner}/{repo}/actions/workflows/agent-review.yml/runs?status=failure&per_page=100")
+    while number := next_unreviewed(prs.values(), tried):
+        head = prs[number]["headRefOid"]
+        runs = [run["html_url"] for run in failed["workflow_runs"] if run["display_title"].endswith(head)]
+        if len(runs) < ATTEMPT_CAP:
+            return number, head
+        stop_reviews(str(number), head, runs)
+        tried = [*tried, head]
+    return None
+
+
+def stop_reviews(number, head, runs):
+    """Ask the owner once for each commit."""
+    marker = f"<!-- review-stopped {head} -->"
+    pages = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + "/comments?per_page=100")
+    if any(c["user"]["login"] == "github-actions[bot]" and c["body"].startswith(marker) for page in pages for c in page):
+        return
+    # Its output would be taken for the PR to request.
+    subprocess.run(["gh", "pr", "comment", number, "--body",
+                    f"{marker}\n{OWNER} The review of this version failed {len(runs)} times, so it is no longer "
+                    f"requested. To try once more, re-run [the last one]({runs[0]}). A new commit starts the count again."],
+                   check=True, stdout=sys.stderr)
+
+
 def review_ready(pr, head):
     if pr["headRefOid"] != head:
         return False
@@ -191,12 +222,9 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["pins"]:
         sys.exit(not only_pins(sys.stdin.read()))
     elif sys.argv[1:2] == ["next"]:
-        fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
-                  "reviews,statusCheckRollup")
-        prs = {pr["number"]: pr for pr in gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)}
-        number = next_unreviewed(prs.values(), " ".join(sys.argv[2:]).split())
-        if number:
-            print(number, prs[number]["headRefOid"])
+        found = request_next(" ".join(sys.argv[2:]).split())
+        if found:
+            print(*found)
     elif sys.argv[1:2] == ["requeue"]:
         requeue(*sys.argv[2:])
     elif len(sys.argv) > 1:
