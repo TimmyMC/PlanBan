@@ -2116,6 +2116,27 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     }
 
     #[test]
+    fn a_release_interrupted_after_an_interrupted_start_is_finished() {
+        let p = finished();
+        p.unmark(|run| run.state = clabby_core::model::RunState::Claimed);
+        p.write("wt/PROJ-1/notes.txt", "unsaved");
+        // As if Clabby stopped while it wrote the mark.
+        std::fs::write(p.mark(), "").unwrap();
+        p.refuse("notes.txt");
+        std::fs::remove_file(p.path("wt/PROJ-1/notes.txt")).unwrap();
+        // The next release stops after moving the folder.
+        let (from, to) = (p.path("wt/PROJ-1"), p.path(ASIDE));
+        let paths = [from.to_str().unwrap(), to.to_str().unwrap()];
+        p.git("repo", &["worktree", "move", paths[0], paths[1]]);
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains("is missing; `clabby release PROJ-1`"));
+        assert!(!p.path("wt/PROJ-1-2").exists());
+        p.run(&["release", "PROJ-1"]).success();
+        p.assert_released();
+    }
+
+    #[test]
     fn a_workspace_that_was_never_created_can_be_released() {
         let p = Project::new();
         p.edit_config("git fetch origin main", "git fetch origin missing");

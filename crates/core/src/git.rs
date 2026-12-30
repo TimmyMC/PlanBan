@@ -146,7 +146,8 @@ pub async fn mark(worktree: &Path, run: &str) -> Result<()> {
 /// The run that a worktree was marked with, if any.
 pub async fn marked(worktree: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(mark_file(worktree).await?) {
-        Ok(run) => Ok(Some(run)),
+        // Empty if Clabby stopped while writing it.
+        Ok(run) => Ok(Some(run).filter(|run| !run.is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }

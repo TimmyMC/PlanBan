@@ -371,7 +371,6 @@ async fn create_workspace(
     if !matches!(occupant(config, run).await?, Occupant::Workspace) {
         // Its names may have been taken since, also by an interrupted attempt of its own.
         (run.branch, run.worktree_path) = free_names(db, config, start, &run.issue_key).await?;
-        run.marked = false;
         db.update_run(run).await?;
         if let Some(refresh) = &start.refresh {
             command(config, "updating the base failed", refresh, &context(run)).await?;
@@ -379,18 +378,23 @@ async fn create_workspace(
         let path = Path::new(&run.worktree_path);
         git::add_worktree(&repo, path, Some(&run.branch), true, Some(&start.base)).await?;
     }
-    if !run.marked {
-        git::mark(Path::new(&run.worktree_path), &run.label()).await?;
-        run.marked = true;
-        db.update_run(run).await?;
-    }
+    adopt_workspace(db, run).await
+}
+
+/// Record that the run's workspace is complete, and mark it. From here on it is never created
+/// again, so if it is missing, a release was interrupted or someone else removed it.
+async fn adopt_workspace(db: &Db, run: &mut Run) -> Result<()> {
+    git::mark(Path::new(&run.worktree_path), &run.label()).await?;
     db.upsert_worktree(&crate::model::Worktree {
         path: run.worktree_path.clone(),
         issue_key: Some(run.issue_key.clone()),
         branch: Some(run.branch.clone()),
         created_at: Utc::now(),
     })
-    .await
+    .await?;
+    run.marked = true;
+    run.state = RunState::Launching;
+    db.update_run(run).await
 }
 
 /// What is in the place of a run's workspace.
@@ -624,6 +628,10 @@ impl Release<'_> {
 /// whole and the run becomes [`RunState::Leftover`]. Release it again to remove the folder.
 pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_>) -> Result<()> {
     let has_workspace = has_workspace(config, run).await?;
+    if has_workspace && run.state == RunState::Claimed {
+        // Or a start could not tell an interrupted release from a workspace never created.
+        adopt_workspace(db, run).await?;
+    }
     let gone = !has_workspace || remove_workspace(config, run, reason).await?;
     let state = if gone {
         RunState::Released
@@ -652,12 +660,9 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_
 /// Whether the run got as far as creating its workspace. If not, a folder in that place is
 /// someone else's.
 async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
-    let path = Path::new(&run.worktree_path);
     match run.state {
         RunState::Claiming => Ok(false),
-        RunState::Claimed if path.exists() => {
-            Ok(matches!(occupant(config, run).await?, Occupant::Workspace))
-        }
+        RunState::Claimed => Ok(matches!(occupant(config, run).await?, Occupant::Workspace)),
         _ => Ok(true),
     }
 }
