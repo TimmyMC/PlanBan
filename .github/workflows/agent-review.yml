@@ -444,6 +444,7 @@ jobs:
           PR: ${{ needs.pick.outputs.pr }}
           HEAD_SHA: ${{ needs.pick.outputs.head }}
           HUMAN: ${{ needs.pick.outputs.human }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$HUMAN")
@@ -461,6 +462,9 @@ jobs:
                     -f event=DISMISS -f message="Claude found no defect in its latest review."
                 done
               gh pr edit "$PR" --remove-label review:changes-requested
+              # A mention alone doesn't put the PR in the owner's review list.
+              gh api "repos/$GH_REPO/pulls/$PR/requested_reviewers" -f "reviewers[]=$OWNER" --silent ||
+                echo "::warning::Could not request a review from $OWNER."
               echo "The owner decides."; exit 0 ;;
             *) exit 1 ;;
           esac
