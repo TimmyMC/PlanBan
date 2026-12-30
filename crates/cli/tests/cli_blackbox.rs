@@ -2081,10 +2081,28 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         assert_eq!(p.releases(), 0);
 
         p.git("wt/PROJ-1", &["switch", "-q", "work/PROJ-1"]);
+        // A mark that can't be read is not the same as none.
+        std::fs::create_dir(p.mark()).unwrap();
+        p.refuse("PROJ-1 was not released");
+        std::fs::remove_dir(p.mark()).unwrap();
         p.run(&["start", "PROJ-1"]).success();
         p.rex(json!({"blocks": []}));
         p.run(&["release", "PROJ-1"]).success();
         p.assert_released();
+    }
+
+    #[test]
+    fn a_leftover_without_a_mark_on_another_branch_is_kept() {
+        let p = finished();
+        p.unmark(|run| run.state = clabby_core::model::RunState::Leftover);
+        p.git("wt/PROJ-1", &["switch", "-q", "-c", "other"]);
+        let kept = p.run(&["release"]).success();
+        // There is no open run to release by name.
+        kept.stdout(contains("if it is yours, move it away\n"));
+        assert!(p.worktree_exists());
+        p.git("wt/PROJ-1", &["switch", "-q", "work/PROJ-1"]);
+        p.run(&["release"]).success().stdout("");
+        assert!(!p.worktree_exists());
     }
 
     #[test]

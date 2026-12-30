@@ -409,6 +409,12 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     if !path.exists() {
         return Ok(Occupant::Nothing);
     }
+    // The next sync finishes a leftover by itself.
+    let then_release = if run.state == RunState::Leftover {
+        String::new()
+    } else {
+        format!(", then run `clabby release {}`", run.issue_key)
+    };
     let known = git::list_worktrees(&config.repo_dir()).await?;
     let place = path.canonicalize()?;
     let listed = known
@@ -417,9 +423,8 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     // Git still lists a worktree after another folder took its place.
     let Some((_, branch)) = listed.filter(|_| path.join(".git").exists()) else {
         return Ok(Occupant::Unknown(format!(
-            "{} is not a worktree of this repository; move it away, then run `clabby release {}`",
-            path.display(),
-            run.issue_key
+            "{} is not a worktree of this repository; move it away{then_release}",
+            path.display()
         )));
     };
     if let Some(mark) = git::marked(path).await? {
@@ -436,16 +441,11 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     if branch.as_ref() == Some(&run.branch) {
         return Ok(Occupant::Workspace);
     }
-    // No agent ran yet that could have switched the branch.
-    if run.state == RunState::Claimed {
-        return Ok(Occupant::Other);
-    }
     Ok(Occupant::Unknown(format!(
         "{} is not on branch {}, so it may not be Clabby's; switch it to that branch, or if it is \
-         yours, move it away and run `clabby release {}`",
+         yours, move it away{then_release}",
         path.display(),
-        run.branch,
-        run.issue_key
+        run.branch
     )))
 }
 
