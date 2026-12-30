@@ -97,6 +97,11 @@ the binary and run this with its filename (no login needed).
 gh attestation verify clabby-linux-x64 --bundle provenance.jsonl --repo TimmyMC/PlanBan --signer-workflow TimmyMC/PlanBan/.github/workflows/build-release.yml --source-ref refs/heads/trunk --deny-self-hosted-runners
 ```
 
+An open board of an installed Clabby looks for a newer release once an hour. It installs only
+builds whose GitHub attestation is valid, needs no login for that, and restarts itself once
+nobody has touched it for a minute. Agents keep running. A new major version waits for you to run
+the command above and reopen the board.
+
 See [how releases are versioned](docs/releases.md).
 
 ## Quickstart (offline demo, no credentials)

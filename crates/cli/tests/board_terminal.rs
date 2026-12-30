@@ -4,6 +4,7 @@
 //! Requires `tmux` 3.4 or newer, which also captures links, and `node`.
 #![cfg(target_os = "linux")]
 
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,10 @@ struct Board(TempDir);
 
 impl Board {
     fn open(size: Size) -> Self {
+        Self::of(Path::new(env!("CARGO_BIN_EXE_clabby")), size)
+    }
+
+    fn of(program: &Path, size: Size) -> Self {
         let tmp = TempDir::new().unwrap();
         tmp.copy_from("../../docs/examples", &["tracker.mjs", "jira/*"])
             .unwrap();
@@ -44,7 +49,7 @@ impl Board {
             "-c",
             project.path().to_str().unwrap(),
             // Keeps the message on the screen if the board ends.
-            &format!("'{}' board; cat", env!("CARGO_BIN_EXE_clabby")),
+            &format!("'{}' board; echo closed; cat", program.display()),
         ]);
         board
     }
@@ -56,7 +61,9 @@ impl Board {
             .args(args)
             .env_remove("TMUX")
             // The board must not find the Rex pane that runs the tests.
-            .env_remove("REX_BLOCK");
+            .env_remove("REX_BLOCK")
+            // An installed board must not find real releases.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9");
         tmux
     }
 
@@ -89,6 +96,10 @@ impl Board {
 
     /// The board draws links after the text, so a screen only counts once it stays the same.
     fn wait(&self, expected: &str, done: impl Fn(&str) -> bool) -> String {
+        self.wait_for(20, expected, done)
+    }
+
+    fn wait_for(&self, seconds: u64, expected: &str, done: impl Fn(&str) -> bool) -> String {
         let start = Instant::now();
         let mut last = String::new();
         loop {
@@ -98,7 +109,7 @@ impl Board {
             }
             let waited = start.elapsed();
             assert!(
-                waited < Duration::from_secs(20),
+                waited < Duration::from_secs(seconds),
                 "expected {expected}, but the screen shows:\n{screen}"
             );
             std::thread::sleep(Duration::from_millis(50));
@@ -147,4 +158,104 @@ fn board_survives_every_resize_and_leaves_nothing_behind() {
         board.tmux(&["send-keys", "Up"]);
         board.wait(&format!("after a key:\n{before}\n"), |s| s == before);
     }
+}
+
+/// Boards of an installed program, 0.1.0, that gets this new version while they are open.
+/// Returns them once they show `news`, with their screens from before.
+fn update(next: &[u8], news: &str) -> (TempDir, [(Board, String); 2]) {
+    let install = TempDir::new().unwrap();
+    let program = install.child("clabby");
+    put(program.path(), &release("0.1.0 (first1)"));
+    let boards = [DESKTOP, PHONE].map(|size| Board::of(program.path(), size));
+    let boards = boards.map(|board| {
+        let before = board.ready();
+        board.tmux(&["send-keys", "Down"]);
+        let selected = board.wait("another selected issue", |screen| screen != before);
+        (board, selected)
+    });
+    // Like another board of the same install does it.
+    put(program.path(), next);
+    for (board, _) in &boards {
+        board.wait_for(100, news, |screen| screen.contains(news));
+    }
+    (install, boards)
+}
+
+/// This program as if it was that release. Both texts have the same length.
+fn release(version: &str) -> Vec<u8> {
+    let mut program = std::fs::read(env!("CARGO_BIN_EXE_clabby")).unwrap();
+    let source = clabby::VERSION.as_bytes();
+    assert_eq!(source.len(), version.len());
+    let mut at = 0;
+    while let Some(next) = program[at..]
+        .windows(source.len())
+        .position(|bytes| bytes == source)
+    {
+        at += next;
+        program[at..at + source.len()].copy_from_slice(version.as_bytes());
+    }
+    assert_ne!(at, 0);
+    program
+}
+
+fn put(program: &Path, content: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let new = program.with_extension("put");
+    std::fs::write(&new, content).unwrap();
+    std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(new, program).unwrap();
+}
+
+/// The processes that run the installed program.
+fn processes(install: &TempDir) -> usize {
+    let running = std::fs::read_dir("/proc").unwrap().flatten();
+    let programs = running.filter_map(|p| std::fs::read_link(p.path().join("exe")).ok());
+    programs.filter(|p| p.starts_with(install.path())).count()
+}
+
+fn files(install: &TempDir) -> Vec<String> {
+    let files = std::fs::read_dir(install.path()).unwrap().flatten();
+    let mut files: Vec<_> = files
+        .map(|f| f.file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn untouched_boards_restart_into_an_update_as_they_were() {
+    let (install, boards) = update(&release("0.2.0 (second)"), "Updated to 0.2.0");
+    // Where tmux resets a color doesn't show.
+    let shown = |screen: &str| screen.replace("\x1b[0m", "");
+    for (board, before) in &boards {
+        board.wait(&format!("the same as before:\n{before}\n"), |s| {
+            shown(s) == shown(before)
+        });
+    }
+    assert_eq!(files(&install), ["clabby", "clabby.update"]);
+    assert_eq!(
+        processes(&install),
+        4,
+        "a board and the process that waits for it"
+    );
+    for (board, _) in &boards {
+        board.tmux(&["send-keys", "q"]);
+        board.wait("a normal terminal", |screen| screen.contains("closed"));
+        board.tmux(&["send-keys", "echoed", "Enter"]);
+        // Once by the terminal, which a board turns off, and once by `cat`.
+        board.wait("typed text", |s| s.matches("echoed").count() == 2);
+    }
+    assert_eq!(processes(&install), 0);
+}
+
+#[test]
+fn a_version_that_does_not_start_gives_way_to_the_previous_one() {
+    let broken = b"#!/bin/sh\n[ \"$1\" = --version ] && echo 'clabby 0.2.0 (second)'\nexit 1\n";
+    let news = "Update failed, so 0.1.0 is back";
+    let (install, _boards) = update(broken, news);
+    let program = install.child("clabby");
+    let version = Command::new(program.path()).arg("--version").output();
+    assert_eq!(version.unwrap().stdout, b"clabby 0.1.0 (first1)\n");
+    assert_eq!(files(&install), ["clabby", "clabby.update"]);
+    assert_eq!(processes(&install), 4);
 }

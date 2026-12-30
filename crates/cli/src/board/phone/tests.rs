@@ -580,7 +580,7 @@ async fn the_event_loop_links_the_issue_and_handles_the_mouse() {
         CAPTURED.fetch_add(1, Ordering::Relaxed);
         Ok(())
     };
-    event_loop(&mut terminal, rx, &config, &db, &mut out, capture)
+    event_loop(&mut terminal, rx, &config, &db, &mut out, capture, None)
         .await
         .unwrap();
     assert_eq!(CAPTURED.load(Ordering::Relaxed), 1);

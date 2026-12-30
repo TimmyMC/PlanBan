@@ -22,6 +22,14 @@ Before 1.0, major means minor. Raise the workspace version floor to 1.0.0
 once automatic updates fully work for at least non-major releases. From then
 on, breaking automatic updates requires a new major.
 
+Open boards update themselves from these releases, so an old board has to understand a new
+release and start it. This part of [`update.rs`](../crates/cli/src/update.rs) is therefore
+public: the release files, the signing workflow's path, and what the waiting process and the
+board tell each other. A board that can't start is undone. The previous version returns, and
+that build is never tried again on that install. The new version has migrated the database by
+then, and other boards may still run the previous one, so a migration must leave the database
+usable by the previous release.
+
 The release environment must allow deployments only from the branch `trunk`.
 Keep release immutability enabled. Each release includes the version, commit
 and SHA-256 digests in `release.json`, a shared provenance bundle and a

@@ -175,6 +175,34 @@ test("a stand-in can wait, end and be closed", async () => {
   assert.ok((await use("look", { pane })).failed);
 });
 
+test("an untouched board updates itself", async () => {
+  await use("open", { columns: 57, rows: 30 });
+  await use("tap", { text: "+ Idea" });
+  const open = await until("a tap opens a pane", (panes) => panes.includes("Refine a new idea"));
+  const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
+  await use("press", { key: "ctrl+u", pane });
+  await use("type", { text: "update", pane });
+  await use("press", { key: "enter", pane });
+  let shown = "";
+  for (let i = 0; i < 90 && !shown.includes("Updated to"); i++) {
+    await new Promise((next) => setTimeout(next, 1000));
+    shown = (await use("look")).text;
+  }
+  assert.match(shown, /Updated to 0\.9\.0/);
+
+  await use("type", { text: "bad update", pane });
+  await use("press", { key: "enter", pane });
+  // The first board that nobody touches tries it, puts the working one back and notes the bad one.
+  let noted = "";
+  for (let i = 0; i < 90 && !noted; i++) {
+    await new Promise((next) => setTimeout(next, 1000));
+    noted = inBox("cat", "/trial/clabby-program.update");
+  }
+  assert.match(noted, /^[0-9a-f]{64}$/);
+  assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
+  await use("close_pane", { pane });
+});
+
 test("the request is the closing issue, the operator's words or another issue", () => {
   const of = (body, ...closes) => request({ body, closingIssuesReferences: closes.map((number) => ({ number })) });
   assert.deepEqual(of("Closes #357", 357).closes, [357]);

@@ -480,7 +480,7 @@ fn a_failed_command_is_logged_with_everything_that_explains_it() {
     chrono::DateTime::parse_from_rfc3339(time).unwrap();
     assert_eq!(entry["severity"], "error");
     assert_eq!(entry["message"], "command failed");
-    assert_eq!(entry["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(entry["version"], clabby::VERSION);
     assert_eq!(entry["command"][1], "sync");
     for dir in ["cwd", "project"] {
         let dir = Path::new(entry[dir].as_str().unwrap());

@@ -18,6 +18,7 @@ mod board;
 mod log;
 mod render;
 mod rex;
+mod update;
 mod workspace;
 
 use std::path::Path;
@@ -32,13 +33,26 @@ use clabby_core::db::Db;
 use clabby_core::engine::{self, TransitionOutcome};
 use clabby_core::events::{Event, EventBus};
 use clabby_core::{git, overview, session, sync};
+use update::{Opened, Updates};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
+    let opened = Opened::take();
+    // Asked for before an update can replace the file.
+    let _ = update::program();
     if matches!(cli.command, Command::Board) {
         board::require_terminal()?;
+        if opened.is_none() && update::release().is_some() {
+            std::process::exit(update::supervise()?);
+        }
     }
+    let config = cli.config.clone();
+    let reopens = move || load_config(config.as_deref()).map(drop);
+    start(cli, Updates::new(opened, reopens))
+}
+
+#[tokio::main]
+async fn start(cli: Cli, updates: Option<Updates>) -> Result<()> {
     if let Command::Done { undo } = cli.command {
         return cmd_done(undo).await; // its pane may be outside the project's folder
     }
@@ -56,14 +70,20 @@ async fn main() -> Result<()> {
     log::outcome("command", key, given.as_deref(), &db);
     let db = db?;
     let Some(key) = key else {
-        return workspace::logged(&db, "command", None, run(cli.command, &config, &db)).await;
+        return workspace::logged(
+            &db,
+            "command",
+            None,
+            run(cli.command, &config, &db, updates),
+        )
+        .await;
     };
     let known = async || match &given {
         Some(path) => Some(path.clone()),
         None => db.worktree_path(key).await,
     };
     log.about(key, known().await);
-    let result = run(cli.command, &config, &db).await;
+    let result = run(cli.command, &config, &db, updates).await;
     // Asked again, because the command may have created it.
     log::outcome("command", Some(key), known().await.as_deref(), &result);
     result
@@ -97,11 +117,11 @@ fn issue_key(command: &Command) -> Option<&str> {
     }
 }
 
-async fn run(command: Command, config: &Config, db: &Db) -> Result<()> {
+async fn run(command: Command, config: &Config, db: &Db, updates: Option<Updates>) -> Result<()> {
     match command {
         Command::Sync => cmd_sync(config, db).await,
         Command::Status { watch } => cmd_status(config, db, watch).await,
-        Command::Board => board::run(config, db).await,
+        Command::Board => board::run(config, db, updates).await,
         Command::Start { key, agent } => {
             let message = workspace::start(config, db, &key, agent.as_deref()).await?;
             println!("{message}");

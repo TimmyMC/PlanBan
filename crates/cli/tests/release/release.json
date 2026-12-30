@@ -1,0 +1,9 @@
+{
+  "version": "0.3.0",
+  "commit": "5e877b00cfcaa3082087bba09a76ee2a259b198f",
+  "sha256": {
+    "clabby-windows-x64.exe": "aabbe2212a372757aa914191cead252e19aee500ffac40c0a938e25f84599a61",
+    "clabby-linux-x64": "79046e3c7311f682dfe082e81fd12e1dcbde8bae1fd9c051abd080892545809f",
+    "clabby-macos-arm64": "4ec344c19280485fcc1430df63e259a42e0a20989b240a07d5a55782d77ef90c"
+  }
+}

@@ -3,6 +3,7 @@ name = "clabby"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "clabby"
@@ -32,6 +33,7 @@ serde = { workspace = true }
 fontdue = "0.9"
 png = "0.18.1"
 base64 = "0.23.1"
+sigstore-verify = { version = "0.18.0", features = ["tuf"] }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
