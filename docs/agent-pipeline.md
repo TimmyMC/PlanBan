@@ -473,10 +473,12 @@ concurrency group so **at most one model session runs at a time** — the main l
 bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
 finished run requests a review for the oldest green PR without one (`agent-next.yml`). After
 `ATTEMPT_CAP` (3) failed reviews of the same commit it stops requesting that one and asks the owner
-once on the PR. A new commit starts the count again.
+once on the PR. A new commit starts the count again. A failure that used no tokens, as at the usage
+limit, doesn't count.
 
-If a run can't finish (usage limit or transient), the implement workflow **releases the claim** (`status:in-progress` → `status:deferred`), comments, and exits
-green. The **reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
+If a run can't finish (usage limit or transient), the implement workflow **releases the claim**
+(`status:in-progress` → `status:deferred`), comments, and exits green. The
+**reconciler** (`reconciler.yml`, every 6h) re-queues `status:deferred`, reclaims stale
 `status:in-progress`, and nudges the oldest unrefined issue, or else the oldest un-reviewed PR.
 
 The reconciler stops after `ATTEMPT_CAP` (3) failures: it moves the issue to `status:needs-decision`

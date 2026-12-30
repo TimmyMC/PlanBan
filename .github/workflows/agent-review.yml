@@ -254,6 +254,7 @@ jobs:
           fi
 
       - name: Review with Claude
+        id: claude
         env:
           # Marks the trusted CI reviewer context so the repo's deny-pr-write.sh
           # PreToolUse hook permits THIS session to `gh pr review` (its job).
@@ -472,6 +473,13 @@ jobs:
             *) exit 1 ;;
           esac
           gh pr edit "$PR" --add-label "$add" --remove-label "$remove"
+
+      # ci_policy.py doesn't count a failed review when this step passes. It fails when it can't tell.
+      - name: Used no tokens
+        if: failure()
+        env:
+          RESULT: ${{ steps.claude.outputs.execution_file }}
+        run: jq -e 'any(.[]; .type == "result" and .total_cost_usd == 0)' "$RESULT"
 
   next:
     name: Next review

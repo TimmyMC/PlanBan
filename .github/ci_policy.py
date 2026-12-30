@@ -62,15 +62,17 @@ def next_unreviewed(prs, tried=()):
 
 def request_next(tried):
     """The PR and commit to request a review for, if any. A commit whose reviews failed ATTEMPT_CAP times
-    goes to the owner instead. agent-review.yml ends the name of each run with the commit."""
+    goes to the owner instead. agent-review.yml ends the name of each run with the commit.
+    A fork could run its own copy of that workflow, but not for these events."""
     fields = ("number,state,isDraft,baseRefName,headRefOid,reviewDecision,labels,author,isCrossRepository,"
               "reviews,statusCheckRollup")
     prs = {pr["number"]: pr for pr in gh("pr", "list", "--state", "open", "--limit", "100", "--json", fields)}
-    # ponytail: only the newest 100 failures, add pages if other PRs ever fail that often in between.
-    failed = gh("api", "repos/{owner}/{repo}/actions/workflows/agent-review.yml/runs?status=failure&per_page=100")
+    failed = gh("run", "list", "--workflow", "agent-review.yml", "--status", "failure", "--limit", "300",
+                "--json", "databaseId,displayTitle,event,url")
     while number := next_unreviewed(prs.values(), tried):
         head = prs[number]["headRefOid"]
-        runs = [run["html_url"] for run in failed["workflow_runs"] if run["display_title"].endswith(head)]
+        runs = [run["url"] for run in failed if run["displayTitle"].endswith(head)
+                and run["event"] in ("workflow_run", "workflow_dispatch") and not free(run["databaseId"])]
         if len(runs) < ATTEMPT_CAP:
             return number, head
         stop_reviews(str(number), head, runs)
@@ -78,11 +80,22 @@ def request_next(tried):
     return None
 
 
+def free(run):
+    """Whether a failed review proved that it used no tokens, as at the usage limit. Trying again costs nothing."""
+    jobs = gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100")["jobs"]
+    return any(step["name"] == "Used no tokens" and step["conclusion"] == "success" for job in jobs for step in job["steps"])
+
+
+def pages(number, path):
+    """Everything in a list that belongs to an issue or PR."""
+    found = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + path + "?per_page=100")
+    return [item for page in found for item in page]
+
+
 def stop_reviews(number, head, runs):
     """Ask the owner once for each commit."""
     marker = f"<!-- review-stopped {head} -->"
-    pages = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + "/comments?per_page=100")
-    if any(c["user"]["login"] == "github-actions[bot]" and c["body"].startswith(marker) for page in pages for c in page):
+    if any(c["user"]["login"] == "github-actions[bot]" and c["body"].startswith(marker) for c in pages(number, "/comments")):
         return
     # Its output would be taken for the PR to request.
     subprocess.run(["gh", "pr", "comment", number, "--body",
@@ -199,12 +212,8 @@ def failed_attempts(events, reactions):
 def requeue(number, old):
     """Put a failed issue back to status:ready, or hand it to the operator at the limit.
     If its history can't be read this raises before changing anything, so the next run tries again."""
-    def pages(path):
-        found = gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + number + path + "?per_page=100")
-        return [item for page in found for item in page]
-
     # A stale claim is only taken back below, so it isn't in the history yet.
-    failures = failed_attempts(pages("/events"), pages("/reactions")) + (old == "status:in-progress")
+    failures = failed_attempts(pages(number, "/events"), pages(number, "/reactions")) + (old == "status:in-progress")
     new = "status:needs-decision" if failures >= ATTEMPT_CAP else "status:ready"
     print(f"#{number}: {failures} failed attempts since its approval, moving it to {new}")
     subprocess.run(["gh", "issue", "edit", number, "--remove-label", old, "--add-label", new], check=True)

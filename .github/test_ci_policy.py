@@ -103,13 +103,22 @@ class Reviewer(unittest.TestCase):
         self.assertEqual(next_unreviewed([*prs, dict(self.PR, number=1, headRefOid="new")], tried), 1)
 
     def test_a_commit_whose_reviews_keep_failing_goes_to_the_owner_once(self):
-        def run(failures, comments=(), head="abc"):
-            runs = [dict(display_title=f"Agent · review {sha}", html_url=f"run{n}") for n, sha in enumerate(failures)]
+        def run(failures, comments=(), head="abc", event="workflow_run", free="failure"):
+            runs = [dict(databaseId=n, displayTitle=f"Agent · review {sha}", url=f"run{n}", event=event)
+                    for n, sha in enumerate(failures)]
             prs = [dict(self.PR, headRefOid=head), dict(self.PR, number=9, headRefOid="other")]
-            answers = [prs, {"workflow_runs": runs}, [[], list(comments)]]
-            with patch("ci_policy.gh", side_effect=answers), patch("ci_policy.subprocess.run") as post:
+            def gh(*args):
+                if args[0] != "api":
+                    return dict(pr=prs, run=runs)[args[0]]
+                if "/jobs" in args[-1]:
+                    return {"jobs": [{"steps": []}, {"steps": [dict(name="Used no tokens", conclusion=free)]}]}
+                return [[], list(comments)]
+            with patch("ci_policy.gh", side_effect=gh), patch("ci_policy.subprocess.run") as post:
                 return request_next([]), [call.args[0] for call in post.call_args_list]
         self.assertEqual(run(["abc", "other", "abc", "5"]), ((5, "abc"), []))
+        # At the usage limit, or in a fork's own copy of the workflow.
+        self.assertEqual(run(["abc"] * 9, free="success"), ((5, "abc"), []))
+        self.assertEqual(run(["abc"] * 9, event="pull_request"), ((5, "abc"), []))
         found, [comment] = run(["abc"] * 3)
         self.assertEqual(found, (9, "other"))
         self.assertEqual(comment[:4], ["gh", "pr", "comment", "5"])
@@ -128,6 +137,7 @@ class Reviewer(unittest.TestCase):
                              for name in ("review", "next"))
         self.assertIn("\nrun-name: Agent · review ${{ inputs.head || github.event.workflow_run.head_sha || inputs.pr }}\n", review)
         self.assertIn('-f head="$head"', following)
+        self.assertIn("- name: Used no tokens\n        if: failure()\n", review)
 
     def test_a_pr_that_is_not_green_does_not_hold_up_the_next(self):
         newer = dict(self.PR, number=9)
