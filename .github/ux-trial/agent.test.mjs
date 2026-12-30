@@ -7,6 +7,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+test("the trial clears waits as each blocker finishes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-waits-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "docs/examples/jira");
+  mkdirSync(cwd, { recursive: true });
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  const check = (overlap, dependency) => {
+    const rows = [[12, overlap], [31, dependency], [61, "To Do"], [67, "To Do"]];
+    writeFileSync(join(cwd, "issues.json"), JSON.stringify(rows.map(([n, name]) =>
+      ({ key: `PROJ-${n}`, fields: { status: { name } } }))));
+    return Object.keys(JSON.parse(execFileSync(process.execPath, [agent, "next"])).waiting);
+  };
+  assert.deepEqual(check("In Progress", "In Review"), ["PROJ-61", "PROJ-67"]);
+  assert.deepEqual(check("In Progress", "Done"), ["PROJ-61"]);
+  assert.deepEqual(check("Done", "Done"), []);
+});
+
 test("the merged agent keeps working until permission and completion", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "trial-agent-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

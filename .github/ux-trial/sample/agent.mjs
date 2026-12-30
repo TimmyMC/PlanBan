@@ -21,13 +21,15 @@ const issues = new URL("docs/examples/jira/issues.json", import.meta.url);
 if (name === "next") {
   const running = process.argv.slice(3);
   const waiting = {};
-  for (const issue of JSON.parse(readFileSync(issues))) {
+  const rows = JSON.parse(readFileSync(issues));
+  const open = (key) => rows.some((row) => row.key === key && row.fields.status.name !== "Done");
+  for (const issue of rows) {
     if (issue.fields.status.name !== "To Do") continue;
     if (running.length) {
       waiting[issue.key] = { summary: "Waiting · full capacity", detail: `Running: ${running.join(", ")}` };
-    } else if (issue.key === "PROJ-61") {
+    } else if (issue.key === "PROJ-61" && open("PROJ-12")) {
       waiting[issue.key] = { summary: "Waiting for PROJ-12 · overlapping files", detail: "src/sync.rs" };
-    } else if (issue.key === "PROJ-67") {
+    } else if (issue.key === "PROJ-67" && open("PROJ-31")) {
       waiting[issue.key] = { summary: "Waiting for dependencies", detail: "PROJ-31 (open)" };
     }
   }
