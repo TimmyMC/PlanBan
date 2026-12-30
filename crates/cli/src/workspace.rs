@@ -455,8 +455,7 @@ async fn try_release(
     let folder = if run.state == RunState::Leftover {
         ". A program still uses its folder, so a later sync removes it".to_owned()
     } else if Path::new(&run.worktree_path).exists() {
-        let path = &run.worktree_path;
-        format!(". {path} is not Clabby's, so it is left as it was")
+        ". Its folder is not Clabby's and was left alone".to_owned()
     } else {
         String::new()
     };

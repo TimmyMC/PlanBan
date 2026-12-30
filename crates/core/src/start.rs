@@ -278,16 +278,14 @@ fn moved(status: &str) -> Error {
 
 /// An agent must never run in a folder that is not the run's workspace.
 async fn check_workspace(config: &Config, run: &Run) -> Result<()> {
-    let path = Path::new(&run.worktree_path);
     let problem = match occupant(config, run).await? {
         Occupant::Workspace => return Ok(()),
-        Occupant::Nothing => "is missing",
-        Occupant::Other => "was replaced by another worktree",
+        Occupant::Nothing => "its folder is missing",
+        Occupant::Other => "another worktree is in its folder",
         Occupant::Unknown(why) => return Err(Error::other(why)),
     };
     Err(Error::other(format!(
-        "the workspace {} {problem}; `clabby release {}` discards this start",
-        path.display(),
+        "{problem}; `clabby release {}` discards this start",
         run.issue_key
     )))
 }
@@ -417,7 +415,11 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     let then_release = if run.state == RunState::Leftover {
         String::new()
     } else {
-        format!(", then run `clabby release {}`", run.issue_key)
+        format!(
+            ", then run `clabby release {}`. It is at {}",
+            run.issue_key,
+            path.display()
+        )
     };
     let known = git::list_worktrees(&config.repo_dir()).await?;
     let place = path.canonicalize()?;
@@ -427,8 +429,7 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     // Git still lists a worktree after another folder took its place.
     let Some((_, branch)) = listed.filter(|_| path.join(".git").exists()) else {
         return Ok(Occupant::Unknown(format!(
-            "{} is not a worktree of this repository; move it away{then_release}",
-            path.display()
+            "its folder is not a worktree of this repository; move it away{then_release}"
         )));
     };
     if let Some(mark) = git::marked(path).await? {
@@ -446,9 +447,8 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
         return Ok(Occupant::Workspace);
     }
     Ok(Occupant::Unknown(format!(
-        "{} is not on branch {}, so it may not be Clabby's; switch it to that branch, or if it is \
-         yours, move it away{then_release}",
-        path.display(),
+        "its folder is not on branch {}, so it may not be Clabby's; switch it to that \
+         branch, or if it is yours, move it away{then_release}",
         run.branch
     )))
 }

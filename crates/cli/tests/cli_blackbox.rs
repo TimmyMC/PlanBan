@@ -1260,9 +1260,9 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         p.write("issues.json", &issues);
 
         std::fs::rename(p.path("wt/PROJ-1"), p.path("moved")).unwrap();
-        refused("PROJ-1 is missing");
+        refused("its folder is missing");
         p.write("wt/PROJ-1/file", "not a worktree");
-        refused("PROJ-1 is not a worktree of this repository");
+        refused("its folder is not a worktree of this repository");
         std::fs::remove_dir_all(p.path("wt/PROJ-1")).unwrap();
         std::fs::rename(p.path("moved"), p.path("wt/PROJ-1")).unwrap();
         p.run(&["start", "PROJ-1"]).success();
@@ -2028,13 +2028,13 @@ launch.two = ["agent-two", "Refine {{ key }}"]
                         p.write("wt/PROJ-1/mine.txt", "mine");
 
                         p.run(&["start", "PROJ-1"]).failure().stderr(
-                            contains("replaced by another worktree")
+                            contains("another worktree is in its folder")
                                 .and(contains("`clabby release PROJ-1`")),
                         );
                         assert!(p.panes().is_empty());
                         let released = p.run(args).success();
                         released
-                            .stdout(contains("Released PROJ-1").and(contains("left as it was")));
+                            .stdout(contains("Released PROJ-1").and(contains("was left alone")));
                         assert_eq!(p.releases(), 1);
                         assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), branch);
                         let changes = p.git("wt/PROJ-1", &["status", "--porcelain"]);
@@ -2077,7 +2077,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
             .env("CLABBY_REX", "node ../add.mjs")
             .assert()
             .success()
-            .stdout(contains("Released PROJ-1").and(contains("left as it was")));
+            .stdout(contains("Released PROJ-1").and(contains("was left alone")));
         assert!(p.panes().is_empty());
         assert!(p.path("wt/PROJ-1/mine.txt").exists());
         assert_eq!(p.git("wt/PROJ-1", &["branch", "--show-current"]), "own");
