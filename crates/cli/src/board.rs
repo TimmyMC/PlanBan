@@ -3157,6 +3157,7 @@ idea = { one = ["one"] }
 
         async fn opened(&self) {
             self.screen.shows(20, &["! PROJ-31", "refining"]).await;
+            self.screen.gone("syncing").await; // its messages would replace others
         }
 
         async fn select_agent(&self) {
