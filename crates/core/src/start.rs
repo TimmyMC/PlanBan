@@ -278,17 +278,17 @@ fn moved(status: &str) -> Error {
 
 /// An agent must never run in a folder that is not the run's workspace.
 async fn check_workspace(config: &Config, run: &Run) -> Result<()> {
-    let path = Path::new(&run.worktree_path);
-    let problem = if !path.exists() {
-        "is missing"
-    } else if !is_our_worktree(&config.repo_dir(), path, None).await? {
-        "is not a worktree of this repository"
-    } else {
-        return Ok(());
+    let (problem, effect) = match occupant(config, run).await? {
+        Occupant::Workspace => return Ok(()),
+        Occupant::Nothing => ("its folder is missing", "discards this start"),
+        Occupant::Other => (
+            "another worktree is in its folder",
+            "ends this start and leaves that folder alone",
+        ),
+        Occupant::Unknown(why) => return Err(Error::other(why)),
     };
     Err(Error::other(format!(
-        "the workspace {} {problem}; `clabby release {}` discards this start",
-        path.display(),
+        "{problem}; `clabby release {}` {effect}",
         run.issue_key
     )))
 }
@@ -369,7 +369,7 @@ async fn create_workspace(
     run: &mut Run,
 ) -> Result<()> {
     let repo = config.repo_dir();
-    if !is_our_worktree(&repo, Path::new(&run.worktree_path), Some(&run.branch)).await? {
+    if !matches!(occupant(config, run).await?, Occupant::Workspace) {
         // Its names may have been taken since, also by an interrupted attempt of its own.
         (run.branch, run.worktree_path) = free_names(db, config, start, &run.issue_key).await?;
         db.update_run(run).await?;
@@ -379,28 +379,81 @@ async fn create_workspace(
         let path = Path::new(&run.worktree_path);
         git::add_worktree(&repo, path, Some(&run.branch), true, Some(&start.base)).await?;
     }
+    adopt_workspace(db, run).await
+}
+
+/// Record that the run's workspace is complete, and mark it. From here on it is never created
+/// again, so if it is missing, a release was interrupted or someone else removed it.
+async fn adopt_workspace(db: &Db, run: &mut Run) -> Result<()> {
+    git::mark(Path::new(&run.worktree_path), &run.label()).await?;
     db.upsert_worktree(&crate::model::Worktree {
         path: run.worktree_path.clone(),
         issue_key: Some(run.issue_key.clone()),
         branch: Some(run.branch.clone()),
         created_at: Utc::now(),
     })
-    .await
+    .await?;
+    run.marked = true;
+    run.state = RunState::Launching;
+    db.update_run(run).await
 }
 
-async fn is_our_worktree(repo: &Path, path: &Path, branch: Option<&str>) -> Result<bool> {
-    // Git still lists a worktree after another folder took its place.
-    if !path.join(".git").exists() {
-        return Ok(false);
+/// What is in the place of a run's workspace.
+enum Occupant {
+    Nothing,
+    Workspace,
+    /// Someone else's worktree.
+    Other,
+    /// Possibly the workspace. Holds why that is uncertain.
+    Unknown(String),
+}
+
+/// Look for the run's workspace in its place, also if its agent switched branches.
+async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
+    let path = Path::new(&run.worktree_path);
+    if !path.exists() {
+        return Ok(Occupant::Nothing);
     }
-    let Ok(path) = path.canonicalize() else {
-        return Ok(false);
+    // The next sync finishes a leftover by itself.
+    let then_release = if run.state == RunState::Leftover {
+        String::new()
+    } else {
+        format!(
+            ", then run `clabby release {}`. It is at {}",
+            run.issue_key,
+            path.display()
+        )
     };
-    let known = git::list_worktrees(repo).await?;
-    Ok(known.iter().any(|(p, b)| {
-        PathBuf::from(p).canonicalize().is_ok_and(|p| p == path)
-            && branch.is_none_or(|branch| b.as_deref() == Some(branch))
-    }))
+    let known = git::list_worktrees(&config.repo_dir()).await?;
+    let place = path.canonicalize()?;
+    let listed = known
+        .into_iter()
+        .find(|(p, _)| Path::new(p).canonicalize().is_ok_and(|p| p == place));
+    // Git still lists a worktree after another folder took its place.
+    let Some((_, branch)) = listed.filter(|_| path.join(".git").exists()) else {
+        return Ok(Occupant::Unknown(format!(
+            "its folder is not a worktree of this repository; move it away{then_release}"
+        )));
+    };
+    if let Some(mark) = git::marked(path).await? {
+        return Ok(if mark == run.label() {
+            Occupant::Workspace
+        } else {
+            Occupant::Other
+        });
+    }
+    if run.marked {
+        return Ok(Occupant::Other);
+    }
+    // From an older version, or its start was interrupted before the mark.
+    if branch.as_ref() == Some(&run.branch) {
+        return Ok(Occupant::Workspace);
+    }
+    Ok(Occupant::Unknown(format!(
+        "its folder is not on branch {}, so it may not be Clabby's; switch it to that \
+         branch, or if it is yours, move it away{then_release}",
+        run.branch
+    )))
 }
 
 /// Record that the driver is about to open a terminal described by `terminal`.
@@ -509,7 +562,7 @@ fn read(review: Value) -> Result<Review> {
 pub enum Cleanup {
     /// Its work is not known to be delivered.
     NotYet,
-    /// The delivered commit, or None to finish an interrupted release.
+    /// The delivered commit, or None if the workspace is already gone or on its way out.
     Due(Option<String>),
     /// Its folder is gone, but not because Clabby removed it.
     Missing,
@@ -518,6 +571,9 @@ pub enum Cleanup {
 /// `delivered` holds the commits known to be delivered.
 pub async fn cleanup(config: &Config, run: &Run, delivered: &HashSet<String>) -> Result<Cleanup> {
     let path = Path::new(&run.worktree_path);
+    if matches!(occupant(config, run).await?, Occupant::Other) {
+        return Ok(Cleanup::Due(None));
+    }
     if path.exists() {
         let head = git::head(path).await?;
         return Ok(if delivered.contains(&head) {
@@ -571,19 +627,14 @@ impl Release<'_> {
 /// delete nothing and say why. A repeated call finishes an interrupted one. The local
 /// branch is kept. Call with [`lock`] held, after confirming the agent's terminal is gone.
 ///
-/// A folder that a program uses stays whole and the run becomes [`RunState::Leftover`].
-/// Release it again to remove the folder.
+/// Someone else's worktree in its place is left alone. A folder that a program uses stays
+/// whole and the run becomes [`RunState::Leftover`]. Release it again to remove the folder.
 pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_>) -> Result<()> {
-    let path = Path::new(&run.worktree_path);
-    if run.state == RunState::Leftover
-        && path.exists()
-        && !is_our_worktree(&config.repo_dir(), path, Some(&run.branch)).await?
-    {
-        // Someone may have made their own workspace there since.
-        let branch = &run.branch;
-        return Err(Error::other(format!("it is no longer on branch {branch}")));
-    }
     let has_workspace = has_workspace(config, run).await?;
+    if has_workspace && run.state == RunState::Claimed {
+        // Or a start could not tell an interrupted release from a workspace never created.
+        adopt_workspace(db, run).await?;
+    }
     let gone = !has_workspace || remove_workspace(config, run, reason).await?;
     let state = if gone {
         RunState::Released
@@ -612,12 +663,9 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_
 /// Whether the run got as far as creating its workspace. If not, a folder in that place is
 /// someone else's.
 async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
-    let path = Path::new(&run.worktree_path);
     match run.state {
         RunState::Claiming => Ok(false),
-        RunState::Claimed if path.exists() => {
-            is_our_worktree(&config.repo_dir(), path, Some(&run.branch)).await
-        }
+        RunState::Claimed => Ok(matches!(occupant(config, run).await?, Occupant::Workspace)),
         _ => Ok(true),
     }
 }
@@ -625,10 +673,10 @@ async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
 /// Fail with the reason if removing the run's workspace could lose work. Changes nothing.
 pub async fn check_removable(config: &Config, run: &Run, reason: Release<'_>) -> Result<()> {
     let start = settings(config)?;
-    let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
     let aside = set_aside(path);
-    if path.exists() {
+    let occupant = occupant(config, run).await?;
+    if !matches!(occupant, Occupant::Nothing | Occupant::Other) {
         if aside.exists() {
             return Err(Error::other(format!(
                 "both {} and {} exist; check them and remove one",
@@ -636,11 +684,8 @@ pub async fn check_removable(config: &Config, run: &Run, reason: Release<'_>) ->
                 aside.display()
             )));
         }
-        if !is_our_worktree(&repo, path, None).await? {
-            return Err(Error::other(format!(
-                "{} is not a worktree of this repository",
-                path.display()
-            )));
+        if let Occupant::Unknown(why) = occupant {
+            return Err(Error::other(why));
         }
         if matches!(reason, Release::Manual | Release::Leftover(_))
             && !git::is_on_remote(path).await?
@@ -675,7 +720,7 @@ async fn remove_workspace(config: &Config, run: &Run, reason: Release<'_>) -> Re
     let repo = config.repo_dir();
     let path = Path::new(&run.worktree_path);
     let aside = set_aside(path);
-    if path.exists() {
+    if matches!(occupant(config, run).await?, Occupant::Workspace) {
         // All or nothing, unlike deleting: this fails while a program uses the folder.
         if let Err(e) = git::move_worktree(&repo, path, &aside).await {
             if e.to_string().contains("failed to move") {
@@ -687,7 +732,7 @@ async fn remove_workspace(config: &Config, run: &Run, reason: Release<'_>) -> Re
     if aside.exists() {
         // An interrupted move leaves git listing the old path. Clear that first: without
         // the folder, it would look as if someone else had deleted the workspace.
-        if git::is_listed(&repo, path).await? {
+        if !path.exists() && git::is_listed(&repo, path).await? {
             git::forget_worktree(&repo, path).await?;
         }
         // Unlike git, this never follows a link out of the folder.

@@ -452,13 +452,15 @@ async fn try_release(
     }
     start::release(db, config, &mut run, reason).await?;
     let key = &run.issue_key;
-    let in_use = if run.state == RunState::Leftover {
-        ". A program still uses its folder, so a later sync removes it"
+    let folder = if run.state == RunState::Leftover {
+        ". A program still uses its folder, so a later sync removes it".to_owned()
+    } else if Path::new(&run.worktree_path).exists() {
+        ". Its folder is not Clabby's and was left alone".to_owned()
     } else {
-        ""
+        String::new()
     };
     Ok(format!(
-        "Released {key}. Branch {} is kept{in_use}",
+        "Released {key}. Branch {} is kept{folder}",
         run.branch
     ))
 }

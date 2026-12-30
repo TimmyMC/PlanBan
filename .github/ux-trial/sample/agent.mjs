@@ -144,13 +144,24 @@ async function build(line) {
   say(`Pushed and merged ${key}. ${checking}`);
 }
 
+// What an operator could do after closing the agent: use the workspace's folder for their own worktree.
+function replace() {
+  // Otherwise an open board may close this pane before the new worktree exists.
+  report("working");
+  const folder = process.cwd();
+  process.chdir(git("worktree", "list", "--porcelain").split("\n")[0].slice("worktree ".length));
+  git("worktree", "remove", "--force", folder);
+  git("worktree", "add", "-q", "-b", `own-${key}`, folder, "origin/trunk");
+  process.exit();
+}
+
 console.log(`Stand-in agent ${name}: ${mode} ${key ?? ""}
 It pretends to work on whatever you type. It also knows:
   ask         waits for an answer
   permission  waits for a permission
   report STEP reports a step, such as fixing-checks, waiting-checks or needs-approval
   offline     makes the issue tracker fail until you type online
-  exit        ends${mode === "start" ? "\n  finish      commits, pushes and merges the work" : ""}
+  exit        ends${mode === "start" ? "\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
 input.on("SIGINT", () => process.exit());
@@ -165,6 +176,7 @@ if (mode === "idea") input.write("/refine-issue New idea: ");
 for await (const line of input) {
   const text = line.trim();
   if (text === "exit") process.exit();
+  if (text === "replace" && mode === "start") replace();
   if (text) step();
   if (text === "offline" || text === "online") {
     if (text === "offline") writeFileSync(offline, "");

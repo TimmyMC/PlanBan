@@ -274,6 +274,7 @@ struct RunRow {
     session_id: Option<i64>,
     created_at: String,
     updated_at: String,
+    marked: bool,
 }
 
 #[derive(Insertable)]
@@ -635,6 +636,7 @@ impl Db {
                 runs::worktree_path.eq(run.worktree_path.clone()),
                 runs::terminal.eq(run.terminal.clone()),
                 runs::session_id.eq(run.session_id),
+                runs::marked.eq(run.marked),
                 runs::updated_at.eq(Utc::now().to_rfc3339()),
             ))
             .execute(&mut conn)
@@ -920,6 +922,7 @@ fn row_to_run(row: RunRow) -> Result<Run> {
         session_id: row.session_id,
         created_at: parse_ts(&row.created_at),
         updated_at: parse_ts(&row.updated_at),
+        marked: row.marked,
     })
 }
 

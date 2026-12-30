@@ -3738,7 +3738,10 @@ launch = { one = ["one"] }
             screen.gone("syncing").await;
             send('s');
             screen
-                .shows(20, &["PROJ-12 was not reopened: the workspace"])
+                .shows(
+                    20,
+                    &["PROJ-12 was not reopened: its folder is missing; `clabby release PROJ-12`"],
+                )
                 .await;
             send('q');
         };

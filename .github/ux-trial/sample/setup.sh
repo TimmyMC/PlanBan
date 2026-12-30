@@ -19,12 +19,13 @@ cd /trial/docs/examples/jira
 cat /trial/.github/ux-trial/sample/start.toml >> clabby.toml
 # The tracker also reports issues without a place on the board.
 sed -i 's|^fetch = .*|fetch = "node /trial/agent.mjs fetch"|; s|^items .*|items = "issues"\nothers = "others"|' clabby.toml
-# The sample has a single issue to do.
+# issues.json has a single issue to do, and a trial starts several. Two of these wait for others.
 node -e '
   const fs = require("fs");
   const issues = JSON.parse(fs.readFileSync("issues.json"));
   const todo = issues.find((i) => i.fields.status.name === "To Do");
-  for (const [n, summary] of [[61, "Show the last sync time"], [67, "Explain a failed login"]])
+  for (const [n, summary] of [[61, "Show the last sync time"], [67, "Explain a failed login"],
+      [68, "Remember the last search"], [69, "Round prices to whole cents"]])
     issues.push({ ...todo, key: `PROJ-${n}`, self: todo.self.replace(/\d+$/, 10000 + n), fields: { ...todo.fields, summary } });
   const label = (name, color) => ({ name, color });
   const others = [

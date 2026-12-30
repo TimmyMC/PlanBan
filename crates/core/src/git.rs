@@ -132,6 +132,27 @@ async fn git_ok(dir: &Path, args: &str) -> Result<String> {
     Ok(out.stdout.trim().to_owned())
 }
 
+/// The file in a worktree's own Git data that says which run it was made for. Git keeps it
+/// when the worktree moves and deletes it with the worktree.
+async fn mark_file(worktree: &Path) -> Result<PathBuf> {
+    let file = git_ok(worktree, "rev-parse --git-path clabby-run").await?;
+    Ok(worktree.join(file))
+}
+
+pub async fn mark(worktree: &Path, run: &str) -> Result<()> {
+    Ok(std::fs::write(mark_file(worktree).await?, run)?)
+}
+
+/// The run that a worktree was marked with, if any.
+pub async fn marked(worktree: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(mark_file(worktree).await?) {
+        // Empty if Clabby stopped while writing it.
+        Ok(run) => Ok(Some(run).filter(|run| !run.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The commit checked out in a worktree.
 pub async fn head(worktree: &Path) -> Result<String> {
     git_ok(worktree, "rev-parse --verify HEAD").await
