@@ -15,10 +15,16 @@ mod step;
 
 pub use step::{Report, Step};
 
+/// The version and commit of a release. Anything else was built from source.
+pub const VERSION: &str = match option_env!("CLABBY_RELEASE") {
+    Some(release) => release,
+    None => concat!(env!("CARGO_PKG_VERSION"), " (source)"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "clabby",
-    version = option_env!("CLABBY_RELEASE").unwrap_or(concat!(env!("CARGO_PKG_VERSION"), " (source)")),
+    version = VERSION,
     about = "Local command center for agent work, synced to your issue tracker"
 )]
 pub struct Cli {

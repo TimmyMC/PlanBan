@@ -401,6 +401,7 @@ impl Board {
         } else {
             lines.push(Line::from(self.sync_state()).dim());
         }
+        lines.extend(self.news().map(|news| Line::from(news.to_owned()).dim()));
         let lines = Paragraph::new(lines).wrap(Wrap { trim: true });
         let header = lines.line_count(beside.max(1)).min(8) as u16;
         let tall = area.height >= TALL;

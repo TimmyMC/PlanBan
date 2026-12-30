@@ -435,6 +435,14 @@ fn snapshot_of_the_other_issues() {
 }
 
 #[test]
+fn snapshot_of_a_newer_major_version() {
+    let mut board = board();
+    board.release = Some(crate::update::newer_major("2.0.0"));
+    check("release-light", &paint(&board, KEYBOARD, &LIGHT));
+    check("release-dark", &paint(&board, KEYBOARD, &DARK));
+}
+
+#[test]
 fn snapshot_of_the_wide_board_in_both_themes() {
     let board = wide_board();
     check("wide-light", &paint(&board, WIDE, &LIGHT));

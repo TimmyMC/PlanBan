@@ -4,6 +4,20 @@ set -eu
 cp /trial/.github/ux-trial/sample/agent.mjs /trial/agent.mjs
 # Screenshots of the box lack pictures. Without the size of a cell, Clabby shows labels as text.
 mv /trial/clabby /trial/clabby-program
+# The program as an installed release, which updates itself, and a newer one that a stand-in can
+# publish. Every text keeps its length, so the program still works.
+node -e '
+  const fs = require("fs");
+  const program = "/trial/clabby-program";
+  const said = require("child_process").execFileSync(program, ["--version"], { encoding: "utf8" });
+  const source = said.trim().replace("clabby ", "");
+  const bytes = fs.readFileSync(program, "latin1");
+  const release = (path, version) =>
+    fs.writeFileSync(path, bytes.replaceAll(source, version), { encoding: "latin1", mode: 0o755 });
+  const installed = source.replace("(source)", "(trial1)");
+  release("/trial/clabby-next", installed.replace(/^(\d+)\.\d/, "$1.9"));
+  fs.rmSync(program);
+  release(program, installed);'
 cat > /trial/clabby <<'END'
 #!/bin/sh
 CLABBY_REX="sh /trial/rex.sh $CLABBY_REX" exec /trial/clabby-program "$@"

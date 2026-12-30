@@ -125,7 +125,7 @@ impl Log {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         let mut context = Entry::new();
-        context.insert("version".into(), env!("CARGO_PKG_VERSION").into());
+        context.insert("version".into(), clabby::VERSION.into());
         context.insert("command".into(), command.into());
         let cwd = std::env::current_dir().ok();
         context.insert(

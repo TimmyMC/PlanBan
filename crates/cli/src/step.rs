@@ -1,9 +1,10 @@
 //! What an agent reports about its own work, in predefined words.
 
 use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
 
 /// The step an agent is at, or why it waits. The board shows exactly this and adds no guess.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 pub enum Step {
     /// Reading the request and the code
     Reading,
@@ -91,7 +92,7 @@ impl Step {
 
 /// A step as an agent reported it. The same step reported again is a different report, so that
 /// it can't be mistaken for one from before the agent went on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub step: Step,
     /// Flips with every repeat.

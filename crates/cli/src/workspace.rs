@@ -11,9 +11,11 @@ use clabby_core::db::Db;
 use clabby_core::events::EventBus;
 use clabby_core::model::{Run, RunState};
 use clabby_core::start::{self, Cleanup, Prepared, Release, Review};
+use serde::{Deserialize, Serialize};
 
 use crate::log::{self, Expected};
 use crate::rex::{self, Activity, Pane};
+use crate::update;
 
 /// Labels the pane of a refining session, before the issue key. The open pane is the only
 /// record of it: once closed, nothing is left to resume or clean up.
@@ -159,8 +161,7 @@ pub async fn refine(
 
 /// The environment variable for the agent's pane.
 fn program() -> Result<String> {
-    let program = std::env::current_exe().context("finding the path of Clabby")?;
-    Ok(format!("{PROGRAM}={}", program.display()))
+    Ok(format!("{PROGRAM}={}", update::program()?.display()))
 }
 
 /// Whether the agent in the pane has had no prompt yet. One that just opened reports nothing.
@@ -173,7 +174,9 @@ async fn awaits_idea(pane: &Pane) -> Result<bool> {
 /// The idea pane a board opened last, until its agent has the idea. An agent may take a turn just
 /// to ask for it, and that turn looks the same in Rex as any later one. Codex does, and reports no
 /// state before it. Claude waits for the idea at once, and reports idle as soon as it opens.
-// ponytail: forgotten when the board closes, after which `n` can open one pane too many.
+// ponytail: forgotten when the operator closes the board, after which `n` can open one pane too
+// many.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asking {
     pub pane: Pane,
     /// Whether the agent has stopped to wait for the idea.

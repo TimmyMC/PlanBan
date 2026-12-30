@@ -25,7 +25,7 @@ pub(super) struct Others {
     pub(super) rows: Option<Vec<OverviewRow>>,
     pub(super) open: bool,
     /// The selected issue, and where it was. Once it is gone, the one in its place is selected.
-    selected: Option<(String, usize)>,
+    pub(super) selected: Option<(String, usize)>,
 }
 
 impl Board {
@@ -171,6 +171,9 @@ impl Board {
         if self.skipped > 0 {
             let skipped = format!("{} could not be read, so some may be missing", self.skipped);
             return Line::from(skipped).fg(Color::Yellow);
+        }
+        if let Some(news) = self.news() {
+            return Line::from(news.to_owned()).dim();
         }
         Line::from("Open, but not on the board").dim()
     }

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Local, Utc};
 use clabby::{Report, Step};
 use clabby_core::config::Config;
@@ -34,6 +34,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
@@ -41,6 +42,7 @@ use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use crate::log::{self, Expected};
 use crate::render::{git_cell, session_cell};
 use crate::rex::{self, Activity, Pane};
+use crate::update::{self, Found, How, Updates};
 use crate::workspace::{self, Asking, Refining, Released, Reviews};
 
 mod others;
@@ -69,6 +71,13 @@ const LOOK: Duration = Duration::from_secs(5 * 60);
 /// How long the board counts as in use after the last sign of the operator.
 const IN_USE: Duration = Duration::from_secs(2 * 60);
 
+/// How often to look for a new release.
+const RELEASE: Duration = Duration::from_secs(60 * 60);
+/// How long the board has to be left alone before it restarts by itself.
+const UNTOUCHED: Duration = Duration::from_secs(60);
+/// How long the board says that it was updated.
+const BRIEFLY: Duration = Duration::from_secs(10);
+
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -77,7 +86,7 @@ pub fn require_terminal() -> Result<()> {
     bail!("`clabby board` needs an interactive terminal; use `clabby status` instead")
 }
 
-pub async fn run(config: &Config, db: &Db) -> Result<()> {
+pub async fn run(config: &Config, db: &Db, updates: Option<Updates>) -> Result<()> {
     let mut terminal = ratatui::try_init()?;
     // Ratatui restores its part of the terminal in a crash, but not what the phone layout adds.
     let restore = std::panic::take_hook();
@@ -106,14 +115,18 @@ pub async fn run(config: &Config, db: &Db) -> Result<()> {
         db,
         io::stdout(),
         capture_mouse,
+        updates,
     )
     .await;
     reset_terminal();
     ratatui::restore();
-    result
+    if let End::Restart = result? {
+        std::process::exit(update::RESTART);
+    }
+    Ok(())
 }
 
-fn reset_terminal() {
+pub fn reset_terminal() {
     let _ = execute!(io::stdout(), DisableFocusChange);
     // Fails if it was never on, which is fine.
     let _ = capture_mouse(false);
@@ -132,6 +145,13 @@ fn capture_mouse(on: bool) -> io::Result<()> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum End {
+    Quit,
+    /// To continue with the program that is installed by now.
+    Restart,
+}
+
 async fn event_loop<B>(
     terminal: &mut Terminal<B>,
     mut input: mpsc::UnboundedReceiver<Event>,
@@ -139,15 +159,22 @@ async fn event_loop<B>(
     db: &Db,
     mut out: impl Write,
     capture_mouse: fn(bool) -> io::Result<()>,
-) -> Result<()>
+    mut updates: Option<Updates>,
+) -> Result<End>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
 {
     let file = saved_file(config);
+    let file_of = |u: &Updates| file.with_extension(format!("{}.json", u.opened().waiting));
+    let kept_file = updates.as_ref().map(file_of);
+    // Its file stays until this version has started, for the one that returns if it doesn't.
+    let kept = updates.as_ref().filter(|u| u.opened().how != How::Normally);
+    let kept = kept.and_then(|u| load_saved::<Option<Kept>>(&file_of(u)));
+    let known = kept.as_ref().map(|kept| kept.saved.clone());
     let mut saved = Saved {
         pane: None,
-        ..load_saved(&file)
+        ..known.unwrap_or_else(|| load_saved(&file))
     };
     let mut stored = None;
     let states = config.states.iter().map(|s| s.name.clone()).collect();
@@ -166,13 +193,18 @@ where
         board.ideas = !refine.idea.is_empty();
     }
     board.others.configured = config.tracker.map.others.is_some();
-    board.set_rows(overview::build(db).await?);
+    let asking: RefCell<Option<Asking>> = RefCell::default();
+    if let Some(mut kept) = kept {
+        asking.replace(kept.asking.take());
+        board.restore(kept, overview::build(db).await?);
+    } else {
+        board.set_rows(overview::build(db).await?);
+    }
 
     let mut job: Option<Job> = None;
     board.syncing = true;
     // Rex may be slow or unreachable, so every call to it runs beside the input.
     let mut here: Option<Task<Result<Option<Pane>>>> = Some(Box::pin(rex::here()));
-    let asking: RefCell<Option<Asking>> = RefCell::default();
     // Ends with what to tell the operator, if anything.
     let mut focusing: Option<Task<Result<Option<String>>>> = None;
     let mut polling: Option<Task<Polled>> = None;
@@ -183,6 +215,20 @@ where
     let starts_alone = config.start.as_ref().is_some_and(|s| s.next.is_some());
     // Opening the board is a sign of the operator too.
     let mut used = Instant::now();
+    let since = used;
+    let mut checks = Timer::new();
+    let mut started = false;
+    let mut tried = used;
+    match updates.as_ref().map(|u| (u.opened().how, u)) {
+        Some((How::Updated, updates)) => board.updated = Some(updates.updated()),
+        Some((How::Failed, updates)) => {
+            let failed: Result<()> = Err(anyhow!(updates.went_back()));
+            log::outcome("updating Clabby", None, None, &failed);
+            board.release = Some(updates.went_back());
+        }
+        _ => {}
+    }
+    let mut checking: Option<Task<Result<Found>>> = None;
     // The issue that is being started, and the agent to use while it still waits for a job.
     let mut starting: Option<String> = None;
     let mut waiting: Option<Option<String>> = None;
@@ -223,6 +269,38 @@ where
         }
 
         let now = Instant::now();
+        if now >= since + BRIEFLY {
+            board.updated = None;
+        }
+        if let Some(updates) = &mut updates {
+            if !started && now >= since + update::STARTED {
+                started = true;
+                log::outcome("reporting the start", None, None, &updates.started());
+                forget(&kept_file);
+            }
+            let busy = job.is_some() || starting.is_some() || focusing.is_some();
+            if now >= used.max(tried) + UNTOUCHED && !busy && input.is_empty() {
+                let installed = updates.install();
+                log::outcome("installing an update", None, None, &installed);
+                match installed {
+                    Ok(true) => {
+                        let kept = board.keep(saved, asking.take());
+                        let result = kept_file.map_or(Ok(()), |file| save(&file, &kept));
+                        log::outcome("saving the selection", None, None, &result);
+                        return Ok(End::Restart);
+                    }
+                    Ok(false) => {}
+                    Err(_) => tried = now,
+                }
+            }
+            // By then, the waiting process has noted a version that did not start.
+            let ready = now >= since + BRIEFLY;
+            if ready && checking.is_none() && updates.build.is_none() && checks.due(RELEASE) <= now
+            {
+                checks.begin();
+                checking = Some(Box::pin(updates.check()));
+            }
+        }
         let in_use = now < used + IN_USE;
         let working = board.agents.values().any(|a| *a == Activity::Working);
         let sync_every = if in_use { FAST } else { SYNC };
@@ -295,7 +373,7 @@ where
         }
         tokio::select! {
             event = input.recv() => {
-                let Some(event) = event else { return Ok(()) };
+                let Some(event) = event else { return Ok(End::Quit) };
                 let focused = event == Event::FocusGained;
                 if focused || is_input(&event) {
                     let returned = used.elapsed() >= IN_USE;
@@ -314,7 +392,10 @@ where
                     _ => continue, // a resize just redraws
                 };
                 match board.for_idea(action) {
-                    Action::Quit => return Ok(()),
+                    Action::Quit => {
+                        forget(&kept_file);
+                        return Ok(End::Quit);
+                    }
                     Action::Refresh => {
                         board.refresh(starting.is_some());
                         syncs.now();
@@ -459,6 +540,20 @@ where
                     asking.borrow_mut().take_if(|a| !a.still(&refining.ideas));
                 }
                 board.set_refining(refining);
+            }
+            found = finished(&mut checking) => {
+                checking = None;
+                checks.end(found.is_ok());
+                log::outcome("looking for a new release", None, None, &found);
+                // Without an answer, what was known still holds.
+                if let (Ok(found), Some(updates)) = (found, &mut updates) {
+                    log::outcome("checking a new release", None, None, &found.build);
+                    board.release = match &found.build {
+                        Err(e) => Some(e.to_string()),
+                        Ok(_) => found.major.map(update::newer_major),
+                    };
+                    updates.build = found.build.ok().flatten();
+                }
             }
             found = finished(&mut reviewing) => {
                 reviewing = None;
@@ -662,8 +757,9 @@ fn missing_from_sync(row: &OverviewRow, synced_from: Option<DateTime<Utc>>) -> b
     synced_from.is_some_and(|start| row.issue.last_synced.is_none_or(|seen| seen < start))
 }
 
-/// What survives closing the board.
+/// What survives closing the board. Another version may have written it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Saved {
     selected: Option<String>,
     pane: Option<Pane>,
@@ -671,22 +767,43 @@ struct Saved {
     agent: Option<String>,
 }
 
+/// What the operator would miss after a restart that they did not ask for. It has a file for each
+/// waiting process, because another board of the project may restart at the same time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    saved: Saved,
+    asking: Option<Asking>,
+    idea_panes: BTreeMap<String, Pane>,
+    details: Option<u16>,
+    others_open: bool,
+    other: Option<(String, usize)>,
+    notice: Option<String>,
+    reported: Vec<String>,
+    rested: Rested,
+    refining_rested: Rested,
+}
+
 fn saved_file(config: &Config) -> PathBuf {
     config.db_file().with_extension("board.json")
 }
 
-fn load_saved(path: &Path) -> Saved {
+fn load_saved<T: Default + DeserializeOwned>(path: &Path) -> T {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-fn save(path: &Path, saved: &Saved) -> Result<()> {
+fn save(path: &Path, saved: &impl Serialize) -> Result<()> {
     Ok(std::fs::write(path, serde_json::to_string(saved)?)?)
+}
+
+fn forget(kept: &Option<PathBuf>) {
+    let _ = kept.as_ref().map(std::fs::remove_file);
 }
 
 /// Focus the pane the board was last opened in.
 pub async fn focus(config: &Config) -> Result<()> {
-    let pane = load_saved(&saved_file(config)).pane;
+    let pane = load_saved::<Saved>(&saved_file(config)).pane;
     let pane = pane.with_context(|| Expected("the board has not been opened in Rex".to_owned()))?;
     rex::focus(&pane).await.context("cannot focus the board")
 }
@@ -765,6 +882,10 @@ struct Board {
     notice: Option<String>,
     /// What the last sync had to say.
     reported: Vec<String>,
+    /// That Clabby was just updated.
+    updated: Option<String>,
+    /// Why Clabby was not updated, or what the operator can install.
+    release: Option<String>,
 }
 
 impl Board {
@@ -805,7 +926,41 @@ impl Board {
             error: None,
             notice: None,
             reported: Vec::new(),
+            updated: None,
+            release: None,
         }
+    }
+
+    fn keep(&self, saved: Saved, asking: Option<Asking>) -> Kept {
+        Kept {
+            saved,
+            asking,
+            idea_panes: self.idea_panes.clone(),
+            details: self.details,
+            others_open: self.others.open,
+            other: self.others.selected.clone(),
+            notice: self.notice.clone(),
+            reported: self.reported.clone(),
+            rested: self.rested.clone(),
+            refining_rested: self.refining_rested.clone(),
+        }
+    }
+
+    fn restore(&mut self, kept: Kept, rows: Vec<OverviewRow>) {
+        self.idea_panes = kept.idea_panes;
+        self.details = kept.details;
+        self.others.open = kept.others_open;
+        self.others.selected = kept.other;
+        self.notice = kept.notice;
+        self.reported = kept.reported;
+        self.rested = kept.rested;
+        self.refining_rested = kept.refining_rested;
+        self.set_rows(rows);
+    }
+
+    /// About Clabby itself. It never takes the place of anything about the work.
+    fn news(&self) -> Option<&str> {
+        self.updated.as_deref().or(self.release.as_deref())
     }
 
     fn set_narrow(&mut self, narrow: bool) {
@@ -1243,15 +1398,16 @@ impl Board {
             "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
+        let top = self.header();
         let [header, body, others, footer] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(top.len() as u16),
             Constraint::Min(0),
             Constraint::Length(self.others.configured.into()),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
 
-        frame.render_widget(Paragraph::new(self.header()), header);
+        frame.render_widget(Paragraph::new(top), header);
         if self.ideas {
             // Only the phone layout reads the mouse, so show the key instead of a button.
             let top = Rect {
@@ -1336,10 +1492,12 @@ impl Board {
             (None, Some(n)) => message(n, Color::Yellow),
             (None, None) => Line::from(format!("{} issue(s), {attention}", self.issues())),
         };
-        vec![
+        let mut lines = vec![
             Line::from(format!("{state} | {}", self.project)).bold(),
             second,
-        ]
+        ];
+        lines.extend(self.news().map(|news| Line::from(news.to_owned()).dim()));
+        lines
     }
 
     fn draw_columns(&self, frame: &mut Frame, area: Rect) {
@@ -2503,10 +2661,10 @@ mod tests {
     fn unusable_selection_files_are_ignored() {
         let tmp = assert_fs::TempDir::new().unwrap();
         let file = tmp.child("board.json");
-        assert_eq!(load_saved(file.path()), Saved::default());
+        assert_eq!(load_saved::<Saved>(file.path()), Saved::default());
         for bad in ["", "not json", "[]", r#"{"selected":3}"#] {
             file.write_str(bad).unwrap();
-            assert_eq!(load_saved(file.path()), Saved::default());
+            assert_eq!(load_saved::<Saved>(file.path()), Saved::default());
         }
     }
 
@@ -2530,7 +2688,7 @@ mod tests {
         };
         let quit = KeyCode::Char('q');
         open(&[KeyCode::Right, KeyCode::Char('r'), quit]).await;
-        let chosen = load_saved(&saved_file(&config)).selected.unwrap();
+        let chosen = load_saved::<Saved>(&saved_file(&config)).selected.unwrap();
         let reopened = open(&[quit]).await;
         assert!(reopened.contains(&format!("> {chosen}")), "{reopened}");
         assert_ne!(chosen, "PROJ-12", "the test must move off the first card");
@@ -2611,9 +2769,30 @@ mod tests {
             db: &Db,
             script: impl Future<Output = ()>,
         ) {
+            let end = self.play_installed(input, config, db, None, script).await;
+            assert_eq!(end, End::Quit);
+        }
+
+        /// The same for a board that updates itself. The script ends by quitting or restarting it.
+        async fn play_installed(
+            &self,
+            input: mpsc::UnboundedReceiver<Event>,
+            config: &Config,
+            db: &Db,
+            updates: Option<Updates>,
+            script: impl Future<Output = ()>,
+        ) -> End {
             let _shown = ShownOnFailure(self);
             let mut terminal = Terminal::new(self.clone()).unwrap();
-            let run = event_loop(&mut terminal, input, config, db, io::sink(), |_| Ok(()));
+            let run = event_loop(
+                &mut terminal,
+                input,
+                config,
+                db,
+                io::sink(),
+                |_| Ok(()),
+                updates,
+            );
             tokio::pin!(run);
             tokio::select! {
                 biased;
@@ -2621,7 +2800,7 @@ mod tests {
                 ended = &mut run => panic!("the board closed too early: {ended:?}"),
             }
             let closed = tokio::time::timeout(LIMIT, run).await;
-            closed.expect("the board should close").unwrap();
+            closed.expect("the board should close").unwrap()
         }
     }
 
@@ -3177,6 +3356,143 @@ idea = { one = ["one"] }
         };
         b.play(input, script).await;
         assert_eq!(b.calls("-C"), sent);
+    }
+
+    #[tokio::test]
+    async fn an_update_restarts_an_untouched_board_and_changes_nothing_else() {
+        let (b, mut input) = Jumps::new().await;
+        let install = assert_fs::TempDir::new().unwrap();
+        let mut updates = update::tests::offline(install.path(), How::Normally);
+        updates.build = Some(b"new".to_vec());
+        let script = async {
+            b.opened().await;
+            b.send('n');
+            b.focused(&["block:102"]).await;
+            b.screen.gone("opening").await;
+            b.select_agent().await;
+            b.keys
+                .send(Event::Key(KeyEvent::from(KeyCode::Enter)))
+                .unwrap();
+            b.screen.shows(5, &["Esc back"]).await;
+            skip(UNTOUCHED - Duration::from_secs(10)).await;
+            b.screen.shows(20, &["Esc back"]).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            skip(Duration::from_secs(10)).await;
+        };
+        let (config, db) = (&b.config, &b.db);
+        let play = b
+            .screen
+            .play_installed(input, config, db, Some(updates), script);
+        assert_eq!(play.await, End::Restart);
+
+        // The new version, and then the old one because the new one did not start.
+        // Another board of the project shows something else by now.
+        let kept = saved_file(&b.config).with_extension("1.json");
+        std::fs::write(saved_file(&b.config), r#"{"selected":"PROJ-12"}"#).unwrap();
+        for (how, news) in [
+            (How::Updated, "Updated to 0.1.0"),
+            (How::Failed, "0.1.0 is back"),
+        ] {
+            assert!(kept.exists());
+            b.screen.0.lock().unwrap().clear().unwrap();
+            let (keys, reopened) = mpsc::unbounded_channel();
+            input = reopened;
+            let updates = update::tests::offline(install.path(), how);
+            let script = async {
+                b.screen.shows(20, &["PROJ-31", "Esc back", news]).await;
+                let keys = keys;
+                if how == How::Updated {
+                    return; // ends before it counts as started
+                }
+                keys.send(Event::Key(KeyEvent::from(KeyCode::Char('n'))))
+                    .unwrap();
+                until(LIMIT, "a jump", || b.calls("-C").len(), |n| *n == 1).await;
+                assert_eq!(b.calls("run").len(), 1, "no other pane opens");
+                keys.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                    .unwrap();
+            };
+            let play = b
+                .screen
+                .play_installed(input, config, db, Some(updates), script);
+            assert_eq!(play.await, End::Quit);
+        }
+        assert!(!kept.exists());
+    }
+
+    #[tokio::test]
+    async fn an_update_is_shown_only_briefly_and_the_next_waits_for_a_sync() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let file = tmp.path().join("clabby.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("node tracker.mjs issues.json fetch", "node wait.cjs");
+        std::fs::write(&file, text).unwrap();
+        let wait = r#"
+const fs = require("fs");
+const answer = () => fs.existsSync("go") ? console.log(fs.readFileSync("issues.json", "utf8")) : setTimeout(answer, 20);
+answer();
+"#;
+        std::fs::write(tmp.path().join("wait.cjs"), wait).unwrap();
+        let config = Config::load(&file).unwrap();
+        let _log = log::tests::capture(&config);
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let screen = SharedScreen::new(140, 20);
+        let (keys, input) = mpsc::unbounded_channel();
+        let install = assert_fs::TempDir::new().unwrap();
+        let updates = update::tests::offline(install.path(), How::Updated);
+        let program = updates.program.clone();
+        let logged = || {
+            let logged = log::tests::entries(&config);
+            logged
+                .iter()
+                .any(|e| e["check"] == "looking for a new release")
+        };
+        let script = async {
+            screen.shows(20, &["Updated to 0.1.0", "syncing"]).await;
+            skip(BRIEFLY).await;
+            screen.gone("Updated").await;
+            // Offline, which only the log mentions.
+            until(LIMIT, "an entry in the log", logged, |found| *found).await;
+            let started = program.with_extension("1.started");
+            until(LIMIT, "a report", || started.exists(), |found| *found).await;
+            keys.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
+                .unwrap();
+        };
+        let end = screen.play_installed(input, &config, &db, Some(updates), script);
+        assert_eq!(end.await, End::Quit);
+
+        let mut updates = update::tests::offline(install.path(), How::Normally);
+        updates.build = Some(b"new".to_vec());
+        let content = || std::fs::read(&program).unwrap();
+        screen.0.lock().unwrap().clear().unwrap();
+        let (_keys, input) = mpsc::unbounded_channel();
+        let script = async {
+            screen.shows(20, &["syncing"]).await;
+            skip(UNTOUCHED).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert_eq!(content(), b"old", "nothing changes during a sync");
+            std::fs::write(tmp.path().join("go"), "").unwrap();
+        };
+        let end = screen.play_installed(input, &config, &db, Some(updates), script);
+        assert_eq!(end.await, End::Restart);
+        assert_eq!(content(), b"new");
+    }
+
+    #[test]
+    fn news_about_clabby_covers_nothing() {
+        let mut b = board();
+        b.release = Some("Clabby 2.0.0 is out".to_owned());
+        for (width, height) in [(140, 20), (57, 30)] {
+            b.set_narrow(width < phone::BELOW_WIDTH);
+            for error in [None, Some("sync failed: no answer".to_owned())] {
+                b.error.clone_from(&error);
+                let screen = screen(&b, width, height);
+                let state = error.as_deref().unwrap_or("cached, synced");
+                for text in ["Clabby 2.0.0 is out", "A-4", state] {
+                    assert!(screen.contains(text), "{text} at {width}: {screen}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -4228,7 +4544,7 @@ launch = { one = ["one"] }
         let screen = SharedScreen::new(140, 20);
         // The first selection is saved once the sync delivers rows; then quit.
         let quit_after_sync = async {
-            let selected = || load_saved(&file).selected;
+            let selected = || load_saved::<Saved>(&file).selected;
             until(LIMIT, "a saved selection", selected, Option::is_some).await;
             tx.send(Event::Key(KeyEvent::from(KeyCode::Char('q'))))
                 .unwrap();

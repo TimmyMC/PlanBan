@@ -1,6 +1,6 @@
 // A stand-in for a coding agent. It reports its state to Rex like a real one, and can finish.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const [name, mode, key] = process.argv.slice(2);
@@ -155,12 +155,24 @@ function replace() {
   process.exit();
 }
 
+// Put a new version in place, like another board of the same install does.
+function update(works) {
+  const next = "/trial/clabby-new";
+  const broken = `#!/bin/sh\n[ "$1" = --version ] && echo "clabby 0.8.0 (trial1)"\nexit 1\n`;
+  if (works) copyFileSync("/trial/clabby-next", next);
+  else writeFileSync(next, broken, { mode: 0o755 });
+  renameSync(next, "/trial/clabby-program");
+  stop("Installed. The board uses it once nobody has touched it for a minute.");
+}
+
 console.log(`Stand-in agent ${name}: ${mode} ${key ?? ""}
 It pretends to work on whatever you type. It also knows:
   ask         waits for an answer
   permission  waits for a permission
   report STEP reports a step, such as fixing-checks, waiting-checks or needs-approval
   offline     makes the issue tracker fail until you type online
+  update      installs a newer version of Clabby
+  bad update  installs one that does not start
   exit        ends${mode === "start" ? "\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
@@ -182,6 +194,8 @@ for await (const line of input) {
     if (text === "offline") writeFileSync(offline, "");
     else rmSync(offline, { force: true });
     stop(`The issue tracker is ${text}.`);
+  } else if (text === "update" || text === "bad update") {
+    update(text === "update");
   } else if (text === "ask" || text === "permission") {
     if (merged && text === "permission") say("May I run the final checks? Type finish to allow and finish.");
     else say(text === "ask" ? "Which color do you prefer?" : "May I delete the folder build/? (yes/no)");
