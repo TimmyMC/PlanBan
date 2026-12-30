@@ -23,7 +23,7 @@ jobs:
       contents: read
       actions: write # to dispatch agent-review.yml
       checks: read
-      pull-requests: read
+      pull-requests: write # to tell the owner when a review keeps failing
       statuses: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -45,4 +45,4 @@ jobs:
           if [ -z "$next" ]; then echo "No green PR is missing a review."; exit 0; fi
           read -r pr head <<< "$next"
           echo "Requesting a review of #$pr at $head"
-          gh workflow run agent-review.yml --ref trunk -f pr="$pr" -f tried="$TRIED $head"
+          gh workflow run agent-review.yml --ref trunk -f pr="$pr" -f head="$head" -f tried="$TRIED $head"

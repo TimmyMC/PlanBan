@@ -1,4 +1,6 @@
 name: Agent · review
+# ci_policy.py counts the failed runs of a commit by this name.
+run-name: Agent · review ${{ inputs.head || github.event.workflow_run.head_sha || inputs.pr }}
 
 # Only trusted trunk code runs with reviewer credentials. GitHub CodeQL
 # default setup emits a dynamic run for the same PR head as CI complete.
@@ -11,6 +13,10 @@ on:
       pr:
         description: "PR number to review"
         required: true
+        type: string
+      head:
+        description: "Leave empty. Set by agent-next.yml"
+        required: false
         type: string
       tried:
         description: "Leave empty. Set by agent-next.yml"
@@ -248,6 +254,7 @@ jobs:
           fi
 
       - name: Review with Claude
+        id: claude
         env:
           # Marks the trusted CI reviewer context so the repo's deny-pr-write.sh
           # PreToolUse hook permits THIS session to `gh pr review` (its job).
@@ -260,7 +267,8 @@ jobs:
           # bot-initiated runs by default ("Workflow initiated by non-human actor:
           # dependabot"). The triggering actor for these reviews is dependabot[bot] (the
           # PR author), so allow it explicitly. Safe: the reviewer only reads the diff.
-          allowed_bots: "dependabot"
+          # When agent-next.yml requests a missing review, the actor is github-actions[bot].
+          allowed_bots: "dependabot,github-actions"
           # No github_token on purpose: with it omitted, the action authenticates as
           # the installed Claude GitHub App (the reviewer identity) — distinct from the
           # local implementer (Zlyzart), so its APPROVE is a real second-party review
@@ -470,6 +478,13 @@ jobs:
           esac
           gh pr edit "$PR" --add-label "$add" --remove-label "$remove"
 
+      # ci_policy.py doesn't count a failed review when this step passes. It fails when it can't tell.
+      - name: Used no tokens
+        if: failure()
+        env:
+          RESULT: ${{ steps.claude.outputs.execution_file }}
+        run: jq -e 'any(.[]; .type == "result" and .total_cost_usd == 0)' "$RESULT"
+
   next:
     name: Next review
     needs: [pick, review]
@@ -478,7 +493,7 @@ jobs:
       contents: read
       actions: write
       checks: read
-      pull-requests: read
+      pull-requests: write
       statuses: read
     uses: ./.github/workflows/agent-next.yml
     with:
