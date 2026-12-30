@@ -1402,7 +1402,7 @@ impl Board {
         };
         let mut lines = pack(&wait.summary, " ", width);
         if self.selected.as_ref() == Some(&row.issue.key) {
-            for line in pack(&wait.detail, " ", width) {
+            for line in wait.detail.lines().flat_map(|text| pack(text, " ", width)) {
                 // Paths and URLs can be wider than a whole column.
                 let mut part = String::new();
                 let mut used = 0;
@@ -1528,10 +1528,12 @@ impl Board {
             Line::from(format!("Git:      {}", git_cell(&row.git))),
         ];
         if let Some(wait) = self.start_wait(row) {
-            lines.extend([
-                Line::from(format!("Reason:   {}", wait.summary)),
-                Line::from(format!("          {}", wait.detail)),
-            ]);
+            lines.push(Line::from(format!("Reason:   {}", wait.summary)));
+            lines.extend(
+                wait.detail
+                    .lines()
+                    .map(|text| Line::from(format!("          {text}"))),
+            );
         }
         for warning in self.warnings(row) {
             lines.push(Line::from(format!("Warning:  {warning}")).fg(Color::Yellow));
@@ -3557,6 +3559,41 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
             workspace::next(&config, &db, &none).await.unwrap().key,
             None
         );
+    }
+
+    #[test]
+    fn capacity_has_its_own_line_below_the_blocker() {
+        for width in [57, 116, 160] {
+            let mut b = board();
+            b.set_narrow(width == 57);
+            b.waiting.insert(
+                "A-1".into(),
+                Wait {
+                    summary: "Waiting for dependencies".into(),
+                    detail: "PROJ-31 (In Review)\nFull capacity · PROJ-58".into(),
+                },
+            );
+            let check = |view: String| {
+                let mut lines = view
+                    .lines()
+                    .skip_while(|line| !line.contains("PROJ-31 (In Review)"));
+                assert!(
+                    lines.next().is_some_and(|line| !line.contains("Full")),
+                    "{view}"
+                );
+                assert!(
+                    lines
+                        .next()
+                        .is_some_and(|line| line.contains("Full capacity · PROJ-58")),
+                    "{view}"
+                );
+            };
+            check(screen(&b, width, 30));
+            if width >= 80 {
+                press(&mut b, KeyCode::Enter);
+                check(screen(&b, width, 30));
+            }
+        }
     }
 
     #[test]

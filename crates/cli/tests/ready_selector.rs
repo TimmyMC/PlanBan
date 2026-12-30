@@ -448,11 +448,22 @@ fn board_reports_rocket_waits_without_changing_the_pick() {
         );
         assert_eq!(
             full["waiting"][key]["detail"],
-            format!("{detail} · full capacity · Running: #390")
+            format!("{detail}\nFull capacity · #390")
         );
     }
     assert_eq!(full["waiting"]["GH-398"]["detail"], "Running: #390");
     assert!(full["waiting"]["GH-397"].is_null());
+    let disabled = select(&issues, &["--auto", "--full"]).success();
+    let disabled: Value = serde_json::from_slice(&disabled.get_output().stdout).unwrap();
+    assert!(disabled["key"].is_null());
+    assert_eq!(
+        disabled["waiting"]["GH-396"]["detail"],
+        "#390 (open)\nAutomatic starts disabled"
+    );
+    assert_eq!(
+        disabled["waiting"]["GH-398"]["summary"],
+        "Automatic starts disabled"
+    );
 }
 
 #[test]

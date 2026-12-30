@@ -216,17 +216,23 @@ try {
     : source.ready().sort((a, b) => priority(a) - priority(b) || a.createdAt.localeCompare(b.createdAt));
   let active; // read only once an issue could start
   const result = { key: null, waiting: {} };
-  const capacity = report === "--full" && (running.length
-    ? `Running: ${running.map(({ key }) => short(key)).join(", ")}`
-    : "Automatic starts disabled");
+  const keys = running.map(({ key }) => short(key)).join(", ");
+  const capacity = keys ? `Full capacity · ${keys}` : "Automatic starts disabled";
   for (const issue of candidates) {
     if (!issue) throw new Error(`cannot read #${target}`);
     let reason =
       rejection(source, trusted, admins, issue) ??
       conflict(issue, (active ??= running.map((run) => occupied(source, run))));
     // A free slot won't clear a dependency or a conflict.
-    if (capacity && !reason) reason = { summary: "Waiting · full capacity", detail: capacity };
-    else if (capacity && typeof reason === "object") reason.detail += ` · full capacity · ${capacity}`;
+    if (report === "--full") {
+      if (!reason) {
+        reason = keys
+          ? { summary: "Waiting · full capacity", detail: `Running: ${keys}` }
+          : { summary: capacity, detail: "No slots configured" };
+      } else if (typeof reason === "object") {
+        reason.detail += `\n${capacity}`;
+      }
+    }
     if (!reason) {
       result.key = `GH-${issue.number}`;
       if (!report) console.log(auto ? result.key : issue.number);

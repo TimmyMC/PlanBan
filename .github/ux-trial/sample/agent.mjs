@@ -31,9 +31,9 @@ if (name === "next") {
       waiting[issue.key] = { summary: "Waiting for dependencies", detail: `PROJ-31 (${status("PROJ-31")})` };
     }
     if (running.length) {
-      const detail = `Running: ${running.join(", ")}`;
-      if (waiting[issue.key]) waiting[issue.key].detail += ` · full capacity · ${detail}`;
-      else waiting[issue.key] = { summary: "Waiting · full capacity", detail };
+      const keys = running.join(", ");
+      if (waiting[issue.key]) waiting[issue.key].detail += `\nFull capacity · ${keys}`;
+      else waiting[issue.key] = { summary: "Waiting · full capacity", detail: `Running: ${keys}` };
     }
   }
   console.log(JSON.stringify({ waiting }));

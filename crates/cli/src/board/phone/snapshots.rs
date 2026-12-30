@@ -323,7 +323,7 @@ fn snapshot_of_a_waiting_start() {
         "GH-21".into(),
         clabby_core::start::Wait {
             summary: "Waiting for #15 · overlapping files".into(),
-            detail: "crates/core/src/start.rs".into(),
+            detail: "crates/core/src/start.rs\nFull capacity · #12, #15".into(),
         },
     );
     check("waiting", &paint(&b, KEYBOARD, &DARK));
