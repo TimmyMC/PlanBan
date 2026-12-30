@@ -84,8 +84,10 @@ test("a worktree of the operator's own in a workspace's place gets no agent and 
   await run("release PROJ-58", "Released PROJ-58");
   const git = (...args) => inBox("git", "-C", "/trial/docs/examples/jira", ...args);
   assert.match(git("worktree", "list"), /\[own-PROJ-58\]/);
-  // The tests below expect the issue to be ready.
+  // The tests below expect the sample as new, also what Clabby remembers of it.
   git("checkout", "-q", "issues.json");
+  inBox("rm", "-r", "/trial/docs/examples/jira/.clabby");
+  git("worktree", "remove", "../worktrees/PROJ-58");
 });
 
 test("the box sees no secret, Docker or file of this computer", async () => {
