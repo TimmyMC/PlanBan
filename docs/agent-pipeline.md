@@ -63,7 +63,9 @@ and the owner approves protected changes.
    riskier changes, also have a fresh agent sketch a solution from the issue and
    code without seeing your plan. Each of you should consider deletion and reuse.
    Pick the simplest approach that meets the criteria. Say in a few lines what you
-   chose, what you ruled out and why.
+   chose, what you ruled out and why. For something people see or type, first look at how
+   the program already does the same, and reuse it. Only differ when that helps the operator,
+   and say so in the PR.
 
    **Build and test.** Make the smallest change that meets the criteria. Use
    `mattpocock-skills:tdd` where it fits. Test the issue's example, automatically
@@ -86,9 +88,13 @@ and the owner approves protected changes.
    Repeat enough to distinguish a gain from noise. Drop the change unless the
    measured gain justifies the extra complexity.
 
+   **Use it yourself.** Before the checks, use the result or look at its pictures at every size,
+   next to an existing screen. Fix what the operator would notice first.
+
    **Check before publishing.** Run `just ci`, the affected checks in
    [testing.md](testing.md) and `bash scripts/gate-guard.sh origin/trunk`.
-   Give reviewers fresh contexts without your plan or session.
+   Give reviewers fresh contexts without your plan or session. Tell them what the change is for, give
+   them [the operator's taste](taste.md), and ask for their own judgment beyond the checks.
 
    - New behavior, engine changes, data loss risk, security impact or any doubt:
      use separate subagents for `mattpocock-skills:code-review` against `origin/trunk`
@@ -121,7 +127,8 @@ and the owner approves protected changes.
    [#274](https://github.com/TimmyMC/PlanBan/issues/274) once the PR exists.
    Describe the idea, when the operator would use it and the source PR, then continue.
 5. **Follow through.** Act only on feedback from write collaborators, `claude[bot]`
-   and CI. Watch `gh pr checks N --watch` and check the current
+   and CI. A comment names what one person noticed, so find its cause and fix the same problem
+   everywhere in the change before you push. Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
    the head after every push. If the PR was [tried](#trial), fix each finding of kind `fix` about the
@@ -253,15 +260,19 @@ end in one GitHub review. The exact rules are the prompt in
 [`agent-review.yml`](../.github/workflows/agent-review.yml).
 
 - **Correctness:** defects and regressions.
-- **Intent:** whether this solves the right problem and meets every criterion, with evidence in the
-  diff or tests. It reads the issue and notes the approach it expects before it opens the diff.
+- **Intent:** whether this solves the right problem, meets every criterion with evidence in the
+  diff or tests, and works like the rest of the program. It reads the issue and notes the approach it
+  expects before it opens the diff.
 - **Bloat:** whether each addition was asked for, whether simpler code would do, and whether a
   performance change is measured and worth it.
 - **Gates:** whether any test, CI job or gate gets [looser](#gates).
 
+Then the reviewer judges the whole change itself, including its pictures. What the operator would
+notice and want changed blocks, even if no rule names it.
+
 An addition nobody asked for blocks the merge, unless a criterion, safety or data protection can't
-be met without it and the PR explains why. A missing issue or quoted request also blocks. Style
-points never do.
+be met without it and the PR explains why. A missing issue or quoted request also blocks. Small
+points about code style never do.
 
 ### Gates
 

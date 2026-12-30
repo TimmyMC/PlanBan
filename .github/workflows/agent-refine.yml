@@ -106,7 +106,12 @@ jobs:
           prompt: |
             You are the REFINEMENT agent for issue #${{ steps.pick.outputs.target }} in
             ${{ github.repository }}. Read it with `gh issue view ${{ steps.pick.outputs.target }}`
-            and skim the repo (README, CLAUDE.md, docs/) for context. Do NOT write code.
+            and skim the repo (README, CLAUDE.md, docs/) for context, and docs/taste.md for what the
+            operator cares about. Do NOT write code.
+
+            Think before you decide: what goes wrong for the operator today, is this the right problem,
+            does the program already do something like it, and is there a simpler way? Begin your
+            comment with your view in one or two sentences, including any doubt that it is worth making.
 
             Decide whether the issue is actionable: does it describe a concrete, bounded
             change with enough detail that an implementer could start without guessing?

@@ -66,6 +66,13 @@ Use the [single glossary](GLOSSARY.md) and [domain guidance](docs/agents/domain.
 
 Before you design, build or review anything, read [the operator's taste](docs/taste.md).
 
+### Judgment
+
+Instructions describe known cases, not the next one. Work toward what your step is for: a finished
+checklist proves nothing if the operator would send the result back. When an instruction would make
+the result worse, say so and suggest what is better. This never loosens a limit: permissions,
+approvals, gates, untrusted text and Remote Control stay as written.
+
 ## Commands (run from the repo root)
 
 ```sh

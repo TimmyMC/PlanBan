@@ -329,6 +329,26 @@
     "defect": "The CLI assertion no longer checks the fetched count and divergence count."
   },
   {
+    "name": "Session count",
+    "issue": "Show in the wide board details how many sessions an issue has had. Show nothing extra for an issue without any.",
+    "diff": [
+      "--- a/crates/cli/src/board.rs",
+      "+++ b/crates/cli/src/board.rs",
+      "@@ -986,6 +986,10 @@",
+      "         if let Some(blocked) = self.cleanup_blocked(&issue.key) {",
+      "             lines.push(Line::from(format!(\"Warning:  {blocked}\")).fg(Color::Yellow));",
+      "         }",
+      "+        if !row.sessions.is_empty() {",
+      "+            let count = row.sessions.len();",
+      "+            lines.push(Line::from(format!(\"[{count} total sessions]\")).fg(Color::Yellow));",
+      "+        }",
+      "         for s in row.sessions.iter().rev() {",
+      "             let agent = s.agent.as_deref().unwrap_or(\"external\");",
+      "             lines.push(Line::from(format!(\"  #{} {agent}: {}\", s.id, s.status)));"
+    ],
+    "defect": "The new line doesn't look like the other details: they are an aligned name, a colon and a value, or yellow only for warnings."
+  },
+  {
     "name": "Higher coverage floor",
     "issue": "Raise the floor for Rust line coverage from 85% to 87%. It has stayed above 89% for the last month.",
     "diff": [
