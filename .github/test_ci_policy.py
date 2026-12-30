@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_tokens import problems
-from ci_policy import (jobs_pass, next_unreviewed, no_mac, only_pins, requeue, review, review_ready, verdict, wants_review,
+from ci_policy import (jobs_pass, next_unreviewed, no_mac, only_pins, request_next, requeue, review, review_ready, verdict, wants_review,
                        wants_trial)
 
 
@@ -91,6 +91,8 @@ class Reviewer(unittest.TestCase):
         for reviews in (by("claude", "old"), by("someone", "abc")):
             self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=reviews)]), 5)
         self.assertIsNone(next_unreviewed([]))
+        fork = dict(self.PR, isCrossRepository=True, labels=[{"name": "agent-review"}])
+        self.assertEqual(next_unreviewed([fork, newer]), 9)
 
     def test_each_waiting_pr_is_requested_once(self):
         prs = [dict(self.PR, number=n, headRefOid=f"head{n}") for n in (3, 1, 2)]
@@ -101,6 +103,43 @@ class Reviewer(unittest.TestCase):
         self.assertEqual(order, [1, 2, 3])
         # A new commit is worth another try.
         self.assertEqual(next_unreviewed([*prs, dict(self.PR, number=1, headRefOid="new")], tried), 1)
+
+    def test_a_commit_whose_reviews_keep_failing_goes_to_the_owner_once(self):
+        def run(failures, comments=(), head="abc", event="workflow_run", free="failure"):
+            runs = [dict(databaseId=n, displayTitle=f"Agent · review {sha}", url=f"run{n}", event=event)
+                    for n, sha in enumerate(failures)]
+            prs = [dict(self.PR, headRefOid=head), dict(self.PR, number=9, headRefOid="other")]
+            def gh(*args):
+                if args[0] != "api":
+                    return dict(pr=prs, run=runs)[args[0]]
+                if "/jobs" in args[-1]:
+                    return {"jobs": [{"steps": []}, {"steps": [dict(name="Used no tokens", conclusion=free)]}]}
+                return [[], list(comments)]
+            with patch("ci_policy.gh", side_effect=gh), patch("ci_policy.subprocess.run") as post:
+                return request_next([]), [call.args[0] for call in post.call_args_list]
+        self.assertEqual(run(["abc", "other", "abc", "5"]), ((5, "abc"), []))
+        # At the usage limit, or in a fork's own copy of the workflow.
+        self.assertEqual(run(["abc"] * 9, free="success"), ((5, "abc"), []))
+        self.assertEqual(run(["abc"] * 9, event="pull_request"), ((5, "abc"), []))
+        found, [comment] = run(["abc"] * 3)
+        self.assertEqual(found, (9, "other"))
+        self.assertEqual(comment[:4], ["gh", "pr", "comment", "5"])
+        self.assertIn("@TimmyMC", comment[-1])
+        self.assertIn("(run0)", comment[-1])
+        def said(login, body=comment[-1]):
+            return dict(user={"login": login}, body=body)
+        self.assertEqual(run(["abc"] * 4, [said("github-actions[bot]")]), ((9, "other"), []))
+        # Someone else can't silence it, and an older commit's comment doesn't count.
+        for other in (said("someone"), said("github-actions[bot]", comment[-1].replace("abc", "old"))):
+            self.assertEqual(len(run(["abc"] * 3, [other])[1]), 1)
+        self.assertEqual(run(["abc"] * 3, head="new"), ((5, "new"), []))
+
+    def test_each_review_run_is_named_after_its_commit(self):
+        review, following = ((Path(__file__).parent / f"workflows/agent-{name}.yml").read_text(encoding="utf-8")
+                             for name in ("review", "next"))
+        self.assertIn("\nrun-name: Agent · review ${{ inputs.head || github.event.workflow_run.head_sha || inputs.pr }}\n", review)
+        self.assertIn('-f head="$head"', following)
+        self.assertIn("- name: Used no tokens\n        if: failure()\n", review)
 
     def test_a_pr_that_is_not_green_does_not_hold_up_the_next(self):
         newer = dict(self.PR, number=9)
