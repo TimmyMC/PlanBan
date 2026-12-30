@@ -77,8 +77,11 @@ jobs:
           while read -r n ts; do
             [ -z "$n" ] && continue
             # If an open PR closes this issue, the claim is legitimately active — leave it.
-            linked=$(gh pr list --state open --json number,body \
-                       --jq "[.[] | select(.body | test(\"[Cc]loses #${n}\\\\b\"))] | length" 2>/dev/null || echo 0)
+            if ! linked=$(gh pr list --state open --limit 1000 --json number,body \
+                            --jq "[.[] | select(.body | test(\"[Cc]loses #${n}\\\\b\"))] | length"); then
+              echo "::warning::could not look up the open PRs for #$n, so it stays claimed until the next run."
+              continue
+            fi
             [ "${linked:-0}" -gt 0 ] && { echo "#$n has an open PR — leaving claimed."; continue; }
             age=$(( (now - $(date -u -d "$ts" +%s)) / 3600 ))
             if [ "$age" -ge "$STALE_HOURS" ]; then
