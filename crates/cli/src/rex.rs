@@ -213,7 +213,7 @@ fn accepted(out: &Output) -> Result<()> {
 
 /// What an agent is doing, as its harness reports it to Rex. None of these say
 /// whether the work succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Activity {
     // Ordered so that the greatest of several records is the one to show.
     /// Not known, not even whether its pane is open.

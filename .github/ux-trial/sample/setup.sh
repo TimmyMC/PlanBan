@@ -15,7 +15,7 @@ node -e '
   const release = (path, version) =>
     fs.writeFileSync(path, bytes.replaceAll(source, version), { encoding: "latin1", mode: 0o755 });
   const installed = source.replace("(source)", "(trial1)");
-  release("/trial/clabby-next", installed.replace(/^(\d+)\.\d/, "$1.9"));
+  release("/trial/clabby-next", installed.replace(/^\d\.\d\.\d/, "0.9.0"));
   fs.rmSync(program);
   release(program, installed);'
 cat > /trial/clabby <<'END'

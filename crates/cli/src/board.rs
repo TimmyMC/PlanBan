@@ -780,6 +780,11 @@ struct Kept {
     other: Option<(String, usize)>,
     notice: Option<String>,
     reported: Vec<String>,
+    // Shown until Rex answers again.
+    agents: Activities,
+    refining: Activities,
+    steps: Steps,
+    refining_steps: Steps,
     rested: Rested,
     refining_rested: Rested,
 }
@@ -941,6 +946,10 @@ impl Board {
             other: self.others.selected.clone(),
             notice: self.notice.clone(),
             reported: self.reported.clone(),
+            agents: self.agents.clone(),
+            refining: self.refining.clone(),
+            steps: self.steps.clone(),
+            refining_steps: self.refining_steps.clone(),
             rested: self.rested.clone(),
             refining_rested: self.refining_rested.clone(),
         }
@@ -953,6 +962,10 @@ impl Board {
         self.others.selected = kept.other;
         self.notice = kept.notice;
         self.reported = kept.reported;
+        self.agents = kept.agents;
+        self.refining = kept.refining;
+        self.steps = kept.steps;
+        self.refining_steps = kept.refining_steps;
         self.rested = kept.rested;
         self.refining_rested = kept.refining_rested;
         self.set_rows(rows);
@@ -1398,16 +1411,15 @@ impl Board {
             "←↑↓→ move  Enter open  a attention  f refine  s start  t agent  g go to  r refresh  q quit"
         };
         let help = pack(help, "  ", usize::from(frame.area().width));
-        let top = self.header();
         let [header, body, others, footer] = Layout::vertical([
-            Constraint::Length(top.len() as u16),
+            Constraint::Length(2),
             Constraint::Min(0),
             Constraint::Length(self.others.configured.into()),
             Constraint::Length(help.len() as u16),
         ])
         .areas(frame.area());
 
-        frame.render_widget(Paragraph::new(top), header);
+        frame.render_widget(Paragraph::new(self.header()), header);
         if self.ideas {
             // Only the phone layout reads the mouse, so show the key instead of a button.
             let top = Rect {
@@ -1487,17 +1499,18 @@ impl Board {
             let first = text.lines().next().unwrap_or_default();
             Line::from(format!("{attention} | {first}")).fg(color)
         };
-        let second = match (&self.error, &self.notice) {
+        let mut second = match (&self.error, &self.notice) {
             (Some(e), _) => message(e, Color::Red),
             (None, Some(n)) => message(n, Color::Yellow),
             (None, None) => Line::from(format!("{} issue(s), {attention}", self.issues())),
         };
-        let mut lines = vec![
+        if let Some(news) = self.news() {
+            second.push_span(format!(" | {news}").dim());
+        }
+        vec![
             Line::from(format!("{state} | {}", self.project)).bold(),
             second,
-        ];
-        lines.extend(self.news().map(|news| Line::from(news.to_owned()).dim()));
-        lines
+        ]
     }
 
     fn draw_columns(&self, frame: &mut Frame, area: Rect) {
@@ -3479,6 +3492,36 @@ answer();
     }
 
     #[test]
+    fn a_restored_board_looks_the_same_before_rex_answers() {
+        let mut before = board();
+        before.refinable = vec!["To do".to_owned()];
+        before.set_agents(Ok([("A-1".to_owned(), Activity::Working)].into()));
+        let pane: Pane = serde_json::from_value(json!({"session": "s", "block": "b"})).unwrap();
+        before.set_refining(Ok(Refining {
+            ideas: vec![(
+                pane,
+                Activity::Working,
+                Some(Report::new(Step::Drafting, None)),
+            )],
+            ..Default::default()
+        }));
+        let kept = serde_json::to_string(&before.keep(Saved::default(), None)).unwrap();
+        let mut after = board();
+        after.refinable.clone_from(&before.refinable);
+        let rows = std::mem::take(&mut after.rows);
+        after.restore(serde_json::from_str(&kept).unwrap(), rows);
+        for (width, height) in [(140, 20), (57, 30)] {
+            let look = |board: &mut Board| {
+                board.set_narrow(width < phone::BELOW_WIDTH);
+                screen(board, width, height)
+            };
+            let expected = look(&mut before);
+            assert!(expected.contains("Writing the issue"), "{expected}");
+            assert_eq!(look(&mut after), expected);
+        }
+    }
+
+    #[test]
     fn news_about_clabby_covers_nothing() {
         let mut b = board();
         b.release = Some("Clabby 2.0.0 is out".to_owned());
@@ -3491,6 +3534,14 @@ answer();
                 for text in ["Clabby 2.0.0 is out", "A-4", state] {
                     assert!(screen.contains(text), "{text} at {width}: {screen}");
                 }
+                b.others.open = true;
+                b.syncing = true;
+                let others = self::tests::screen(&b, width, height);
+                for text in ["Clabby 2.0.0 is out", error.as_deref().unwrap_or("Syncing")] {
+                    assert!(others.contains(text), "{text} at {width}: {others}");
+                }
+                b.others.open = false;
+                b.syncing = false;
             }
         }
     }

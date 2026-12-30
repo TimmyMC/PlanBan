@@ -1,6 +1,6 @@
 // A stand-in for a coding agent. It reports its state to Rex like a real one, and can finish.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const [name, mode, key] = process.argv.slice(2);
@@ -157,11 +157,14 @@ function replace() {
 
 // Put a new version in place, like another board of the same install does.
 function update(works) {
-  const next = "/trial/clabby-new";
-  const broken = `#!/bin/sh\n[ "$1" = --version ] && echo "clabby 0.8.0 (trial1)"\nexit 1\n`;
-  if (works) copyFileSync("/trial/clabby-next", next);
-  else writeFileSync(next, broken, { mode: 0o755 });
-  renameSync(next, "/trial/clabby-program");
+  const [program, next] = ["/trial/clabby-program", "/trial/clabby-new"];
+  // Newer than the installed one, but as long, so that the patched program still works.
+  const [, minor, patch] = /\.(\d)\.(\d)/.exec(execFileSync(program, ["--version"], { encoding: "utf8" }));
+  const version = `0.9.${minor === "9" ? Number(patch) + 1 : 0} (trial1)`;
+  const broken = `#!/bin/sh\n[ "$1" = --version ] && echo "clabby ${version}"\nexit 1\n`;
+  const working = () => readFileSync("/trial/clabby-next", "latin1").replaceAll("0.9.0 (trial1)", version);
+  writeFileSync(next, works ? working() : broken, { encoding: "latin1", mode: 0o755 });
+  renameSync(next, program);
   stop("Installed. The board uses it once nobody has touched it for a minute.");
 }
 

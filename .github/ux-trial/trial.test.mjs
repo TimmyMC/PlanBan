@@ -188,7 +188,18 @@ test("an untouched board updates itself", async () => {
     await new Promise((next) => setTimeout(next, 1000));
     shown = (await use("look")).text;
   }
-  assert.match(shown, /Updated to \d+\.9/);
+  assert.match(shown, /Updated to 0\.9\.0/);
+
+  await use("type", { text: "bad update", pane });
+  await use("press", { key: "enter", pane });
+  // The first board that nobody touches tries it, puts the working one back and notes the bad one.
+  let noted = "";
+  for (let i = 0; i < 90 && !noted; i++) {
+    await new Promise((next) => setTimeout(next, 1000));
+    noted = inBox("cat", "/trial/clabby-program.update");
+  }
+  assert.match(noted, /^[0-9a-f]{64}$/);
+  assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
   await use("close_pane", { pane });
 });
 

@@ -270,7 +270,11 @@ impl Updates {
             return Ok(false); // look at the new one next time
         }
         let build = self.build.take();
+        let changed = self.seen != now;
         self.seen = now;
+        if changed && installed.is_none() {
+            return Ok(false); // it may be newer than the build
+        }
         if installed.is_some_and(|there| there > self.version) {
             // Not a major version that the operator installed. It may need them first.
             let follows = installed.is_some_and(|there| there.follows(self.version));
@@ -732,6 +736,10 @@ pub(crate) mod tests {
         assert!(updates.install().is_err(), "it would not start either");
         assert_eq!(fs::read(&updates.program).unwrap(), b"old");
         updates.reopens = Box::new(|| Ok(()));
+        let build = updates.build.clone();
+        fs::write(&updates.program, "changed").unwrap();
+        assert!(!updates.install().unwrap(), "that one may be newer");
+        updates.build = build;
         assert!(updates.install().unwrap());
         assert_eq!(fs::read(&updates.program).unwrap(), b"new");
         sweep(&updates.program);

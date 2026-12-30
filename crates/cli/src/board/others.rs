@@ -157,25 +157,37 @@ impl Board {
         label.into()
     }
 
-    /// What to say about the list as a whole, with an error first.
+    /// What to say above the list, with news about Clabby last.
     fn others_message(&self) -> Line<'static> {
+        let news = self.news().map(|news| news.to_owned().dim());
+        match (self.others_state(), news) {
+            (Some(state), Some(news)) => {
+                let mut line = state;
+                line.extend([" | ".dim(), news]);
+                line
+            }
+            (Some(state), None) => state,
+            (None, Some(news)) => news.into(),
+            (None, None) => Line::from("Open, but not on the board").dim(),
+        }
+    }
+
+    /// What there is to say about the list as a whole, with an error first.
+    fn others_state(&self) -> Option<Line<'static>> {
         if let Some(error) = &self.error {
-            return Line::from(error.replace('\n', " ")).fg(Color::Red);
+            return Some(Line::from(error.replace('\n', " ")).fg(Color::Red));
         }
         if let Some(notice) = &self.notice {
-            return Line::from(notice.replace('\n', " ")).bold();
+            return Some(Line::from(notice.replace('\n', " ")).bold());
         }
         if self.syncing {
-            return Line::from("Syncing…").dim();
+            return Some(Line::from("Syncing…").dim());
         }
         if self.skipped > 0 {
             let skipped = format!("{} could not be read, so some may be missing", self.skipped);
-            return Line::from(skipped).fg(Color::Yellow);
+            return Some(Line::from(skipped).fg(Color::Yellow));
         }
-        if let Some(news) = self.news() {
-            return Line::from(news.to_owned()).dim();
-        }
-        Line::from("Open, but not on the board").dim()
+        None
     }
 
     fn no_others(&self) -> &'static str {
