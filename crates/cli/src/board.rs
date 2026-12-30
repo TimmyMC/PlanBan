@@ -284,6 +284,9 @@ where
                 log::outcome("installing an update", None, None, &installed);
                 match installed {
                     Ok(true) => {
+                        board
+                            .notice
+                            .take_if(|notice| *notice == updates.went_back());
                         let kept = board.keep(saved, asking.take());
                         let result = kept_file.map_or(Ok(()), |file| save(&file, &kept));
                         log::outcome("saving the selection", None, None, &result);
@@ -3509,13 +3512,13 @@ answer();
         let end = screen.play_installed(input, &config, &db, Some(updates), script);
         assert_eq!(end.await, End::Quit);
 
-        let mut updates = update::tests::offline(install.path(), How::Normally);
+        let mut updates = update::tests::offline(install.path(), How::Failed);
         updates.build = Some(b"new".to_vec());
         let content = || std::fs::read(&program).unwrap();
         screen.0.lock().unwrap().clear().unwrap();
         let (_keys, input) = mpsc::unbounded_channel();
         let script = async {
-            screen.shows(20, &["syncing"]).await;
+            screen.shows(20, &["syncing", "Update failed"]).await;
             skip(UNTOUCHED).await;
             tokio::time::sleep(Duration::from_secs(3)).await;
             assert_eq!(content(), b"old", "nothing changes during a sync");
@@ -3524,6 +3527,8 @@ answer();
         let end = screen.play_installed(input, &config, &db, Some(updates), script);
         assert_eq!(end.await, End::Restart);
         assert_eq!(content(), b"new");
+        let kept: Kept = load_saved(&saved_file(&config).with_extension("1.json"));
+        assert_eq!(kept.notice, None, "that failure is over");
     }
 
     #[test]

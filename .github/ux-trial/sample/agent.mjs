@@ -165,7 +165,7 @@ function update(works) {
   const working = () => readFileSync("/trial/clabby-next", "latin1").replaceAll("0.9.0 (trial1)", version);
   writeFileSync(next, works ? working() : broken, { encoding: "latin1", mode: 0o755 });
   renameSync(next, program);
-  stop("Installed. The board uses it once nobody has touched it for a minute.");
+  stop("Installed now. The board uses it once nobody has touched it for a minute.\nA real update is installed only then, right before the board restarts.");
 }
 
 console.log(`Stand-in agent ${name}: ${mode} ${key ?? ""}
