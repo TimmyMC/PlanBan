@@ -1,7 +1,9 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
+import textwrap
 import unittest
 from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
@@ -247,6 +249,54 @@ class Requeue(unittest.TestCase):
         self.assertNotIn("--add-label status:ready", workflow)
         for old in ("status:deferred", "status:in-progress"):
             self.assertIn(f'ci_policy.py requeue "$n" {old} ||', workflow)
+
+
+class StaleClaims(unittest.TestCase):
+    """Runs the reconciler's real step on two old claims, #5 and #6, with a stand-in for gh."""
+    FAKES = """
+        python3() { echo "CHANGED $*"; }
+        gh() {
+          case "$1 $2" in
+            "issue list") printf '%s 2026-01-01T00:00:00Z\\n' 5 6 ;;
+            "issue view") echo Zlyzart ;;
+            "issue edit") echo "CHANGED $*" ;;
+            "pr list") echo "LOOKUP $*" >&2
+                       case "$*" in *"#5"*) eval "$LOOKUP_5" ;; *) echo 0 ;; esac ;;
+            "api "*) echo "$WRITE" ;;
+          esac
+        }
+    """
+
+    def reclaim(self, lookup, write="true"):
+        """What the step changed, and all it printed."""
+        workflow = (Path(__file__).parent / "workflows/reconciler.yml").read_text(encoding="utf-8")
+        step = re.search(r"- name: Reclaim stale in-progress claims\n +run: \|\n(.*?)\n\n", workflow, re.S)[1]
+        env = dict(os.environ, GH_REPO="o/r", STALE_HOURS="6", LOOKUP_5=lookup, WRITE=write)
+        # On Windows, plain "bash" could start WSL.
+        ran = subprocess.run([shutil.which("bash"), "-c", textwrap.dedent(self.FAKES) + textwrap.dedent(step)], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        return re.findall("^CHANGED (.*)", ran.stdout, re.M), ran.stdout
+
+    def test_a_failed_pr_lookup_keeps_only_that_claim(self):
+        for write in ("true", "false"):
+            with self.subTest(write=write):
+                changed, output = self.reclaim("echo HTTP 502 >&2; return 1", write)
+                self.assertEqual(len(changed), 1, output)
+                self.assertRegex(changed[0], r"\b6\b")
+                self.assertRegex(output, "(?m)^::warning::.*#5")
+
+    def test_a_claim_without_an_open_pr_is_taken_back(self):
+        requeued = [f".github/ci_policy.py requeue {n} status:in-progress" for n in (5, 6)]
+        self.assertEqual(self.reclaim("echo 0")[0], requeued)
+        routed = [f"issue edit {n} --remove-label status:in-progress --add-label status:needs-decision" for n in (5, 6)]
+        self.assertEqual(self.reclaim("echo 0", write="false")[0], routed)
+
+    def test_a_claim_with_an_open_pr_is_kept(self):
+        changed, output = self.reclaim("echo 1")
+        self.assertEqual(changed, [".github/ci_policy.py requeue 6 status:in-progress"])
+        # gh returns only 30 PRs unless told otherwise.
+        self.assertIn(" --limit 1000 ", output)
 
 
 class Tokens(unittest.TestCase):
