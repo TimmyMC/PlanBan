@@ -353,6 +353,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// A pending claim with a previous session already owns a workspace.
+    /// Older boards also treat Claiming as an unconfirmed claim.
+    pub fn is_requeued(&self) -> bool {
+        self.state == RunState::Claiming && self.session_id.is_some()
+    }
+
     /// Name for the agent's terminal and mark of its workspace, unique within a project database.
     pub fn label(&self) -> String {
         format!("{} #{}", self.issue_key, self.id)

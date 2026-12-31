@@ -148,7 +148,7 @@ async fn run(command: Command, config: &Config, db: &Db, updates: Option<Updates
             Ok(())
         }
         Command::Release { key: None } => {
-            let outcome = workspace::release_delivered(config, db).await?;
+            let outcome = workspace::release_delivered(config, db, None).await?;
             for message in outcome.messages {
                 println!("{message}");
             }

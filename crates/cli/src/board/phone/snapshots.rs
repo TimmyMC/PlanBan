@@ -315,6 +315,23 @@ fn board() -> Board {
 }
 
 #[test]
+fn snapshot_of_a_requeued_run() {
+    let mut b = board();
+    let key = "GH-21".to_owned();
+    let mut rows = std::mem::take(&mut b.rows);
+    let ready = rows.iter_mut().find(|r| r.issue.key == key).unwrap();
+    *ready = with_session(ready.clone(), SessionStatus::Exited);
+    ready.issue.diverged = true;
+    ready.issue.labels = vec!["status:ready".into()];
+    ready.issue.label_colors = [("status:ready".into(), "0e8a16".into())].into();
+    b.agents.insert(key.clone(), Activity::Disconnected);
+    b.requeued.insert(key.clone(), 7);
+    b.set_rows(rows);
+    b.selected = Some(key);
+    check("requeued", &paint(&b, KEYBOARD, &LIGHT));
+}
+
+#[test]
 fn snapshot_of_a_waiting_start() {
     let mut b = board();
     b.set_steps([("GH-15".to_owned(), Report::new(Step::Building, None))].into());

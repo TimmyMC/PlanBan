@@ -144,7 +144,9 @@ impl Board {
             }
         };
         match (self.agents.get(key), &self.starter) {
-            (Some(Activity::Disconnected), Some(_)) if self.first.first() == status => {
+            (Some(Activity::Disconnected), Some(_))
+                if self.can_reopen(key, &row.issue.local_status) =>
+            {
                 buttons.push((or_confirm(format!("Reopen {started}")), Button::Start));
             }
             (Some(Activity::Disconnected), _) => {}
@@ -207,6 +209,11 @@ impl Board {
         }
     }
 
+    fn can_reopen(&self, key: &str, status: &str) -> bool {
+        self.first.first().is_some_and(|s| s == status)
+            || (self.first.get(1).is_some_and(|s| s == status) && self.requeued.contains_key(key))
+    }
+
     /// Whether the agent is gone and its issue has moved on. Says so, because asking to press
     /// again would only lead to a refusal.
     fn cannot_reopen(&mut self, key: &str) -> bool {
@@ -215,8 +222,12 @@ impl Board {
         };
         let status = &row.issue.local_status;
         let gone = self.agents.get(key) == Some(&Activity::Disconnected);
-        if !gone || status == claimed {
+        if !gone || self.can_reopen(key, status) {
             return false;
+        }
+        if self.first.get(1) == Some(status) {
+            self.notice = Some(format!("Sync to check whether {key} can be reclaimed"));
+            return true;
         }
         self.notice = Some(format!(
             "{key} is '{status}'; only '{claimed}' issues can be reopened"

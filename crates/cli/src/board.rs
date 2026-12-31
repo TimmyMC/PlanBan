@@ -328,7 +328,12 @@ where
                 job = Some(Box::pin(sync_job(config, db)));
             } else if look {
                 looks.begin();
-                job = Some(Box::pin(next_job(config, db, board.blocked.clone())));
+                job = Some(Box::pin(next_job(
+                    config,
+                    db,
+                    board.blocked.clone(),
+                    board.requeued.clone(),
+                )));
             }
         }
         if reviewing.is_none() && reviews.due(review_every) <= now {
@@ -686,7 +691,9 @@ impl Synced {
             ..r.issue.clone()
         });
         let blocked = &self.released.blocked;
-        let open = self.open.iter().filter(|key| !blocked.contains_key(*key));
+        let open = self.open.iter().filter(|key| {
+            !blocked.contains_key(*key) && !self.released.requeued.contains_key(*key)
+        });
         (issues.collect(), open.cloned().collect())
     }
 }
@@ -695,8 +702,13 @@ async fn sync_job(config: &Config, db: &Db) -> Done {
     Done::Sync(workspace::logged(db, "sync", None, refresh(config, db)).await)
 }
 
-async fn next_job(config: &Config, db: &Db, blocked: BTreeMap<String, String>) -> Done {
-    let next = workspace::next(config, db, &blocked);
+async fn next_job(
+    config: &Config,
+    db: &Db,
+    blocked: BTreeMap<String, String>,
+    requeued: HashMap<String, i64>,
+) -> Done {
+    let next = workspace::next(config, db, &blocked, &requeued);
     Done::Next(workspace::logged(db, "looking for an issue to start", None, next).await)
 }
 
@@ -717,9 +729,9 @@ async fn start_job(
 async fn refresh(config: &Config, db: &Db) -> Result<Synced> {
     let started = Utc::now();
     let outcome = sync::sync(db, config, &EventBus::new()).await?;
-    let released = workspace::release_delivered(config, db).await?;
     // A skipped record could be any cached issue, so absence proves nothing.
     let synced_from = (outcome.skipped == 0).then_some(started);
+    let released = workspace::release_delivered(config, db, synced_from).await?;
     let rows = current_rows(db, synced_from).await?;
     let open = db.open_runs().await?;
     Ok(Synced {
@@ -865,6 +877,7 @@ struct Board {
     waiting: HashMap<String, Wait>,
     /// Why the last sync could not clean up a workspace, by issue key; never saved.
     blocked: BTreeMap<String, String>,
+    requeued: HashMap<String, i64>,
     /// Agents that can be started, and the one `s` uses.
     starters: Vec<String>,
     starter: Option<String>,
@@ -921,6 +934,7 @@ impl Board {
             reviews: HashMap::new(),
             waiting: HashMap::new(),
             blocked: BTreeMap::new(),
+            requeued: HashMap::new(),
             starters: Vec::new(),
             starter: None,
             agent_menu: None,
@@ -1257,6 +1271,7 @@ impl Board {
         self.fresh = result.is_ok();
         if !self.fresh {
             self.waiting.clear();
+            self.requeued.clear();
         }
         for key in std::mem::take(&mut self.in_sync) {
             if let Some(waits) = self.finishing.get_mut(&key) {
@@ -1272,6 +1287,7 @@ impl Board {
                 self.others.rows = Some(synced.others.into_iter().map(only_issue).collect());
                 self.pin_other();
                 self.blocked = synced.released.blocked;
+                self.requeued = synced.released.requeued;
                 // A problem that lasts must not cover newer messages again and again.
                 let messages = synced.released.messages;
                 if !messages.is_empty() && messages != self.reported {
@@ -2915,6 +2931,105 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_requeued_run_frees_capacity_only_after_its_pane_is_confirmed_gone() {
+        let _rex = REX.lock().await;
+        let tmp = assert_fs::TempDir::new().unwrap();
+        tmp.copy_from("tests/fixtures", &["*"]).unwrap();
+        let fake = tmp.path().join("fake-rex.mjs");
+        std::env::set_var("CLABBY_REX", format!("node {}", fake.display()));
+        let file = tmp.path().join("clabby.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            text + r#"
+[start]
+from = "To Do"
+claim = "In Progress"
+check = "exit 1"
+next = "echo PROJ-31"
+base = "HEAD"
+branch = "{{ key }}"
+agent = "one"
+launch = { one = ["one"] }
+"#,
+        )
+        .unwrap();
+        let config = Config::load(&file).unwrap();
+        let db = Db::connect(config.db_file()).await.unwrap();
+        let git = "git init -q && git -c user.name=t -c user.email=t commit -q --allow-empty -m t";
+        assert!(clabby_core::runner::run_capture(git, Some(tmp.path()))
+            .await
+            .unwrap()
+            .success());
+        let key = "PROJ-12";
+        let mut run = db
+            .insert_run(key, "one", "b", &tmp.path().to_string_lossy())
+            .await
+            .unwrap();
+        let pane = json!({"session":"session:1","block":"block:1"});
+        start::launched(&db, &mut run, pane.to_string())
+            .await
+            .unwrap();
+        set_rex(&tmp, &json!({"blocks":[]}));
+        let busy = async || refresh(&config, &db).await.unwrap().work().1.contains(key);
+        assert!(busy().await, "still claimed");
+        let issues = tmp.path().join("issues.json");
+        let original = std::fs::read_to_string(&issues).unwrap();
+        std::fs::write(&issues, original.replacen("In Progress", "To Do", 1)).unwrap();
+        set_rex(&tmp, &json!({"blocks":[{"block_id":"block:1"}]}));
+        assert!(busy().await, "still open");
+        set_rex(&tmp, &json!({"blocks":[], "fail":"all"}));
+        assert!(busy().await, "unknown");
+        set_rex(&tmp, &json!({"blocks":[]}));
+        let lock = start::lock(&config).unwrap();
+        assert!(
+            busy().await,
+            "a busy lock defers recovery without failing sync"
+        );
+        drop(lock);
+        let sync = refresh(&config, &db).await.unwrap();
+        assert!(!sync.work().1.contains(key), "ready and disconnected");
+        let pending = db.open_run(key).await.unwrap().unwrap();
+        assert_eq!(
+            pending.state.as_str(),
+            "claiming",
+            "older boards can still read this run"
+        );
+        assert_eq!(pending.session_id, run.session_id);
+        assert!(!busy().await, "another sync keeps the slot free");
+        let next = workspace::next(
+            &config,
+            &db,
+            &sync.released.blocked,
+            &sync.released.requeued,
+        )
+        .await
+        .unwrap();
+        assert_eq!(next.key.as_deref(), Some("PROJ-31"));
+        std::fs::write(&issues, original).unwrap();
+        let result = start::prepare(&db, &config, &EventBus::new(), key, None).await;
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("never confirmed"));
+        std::fs::write(&issues, "[]").unwrap();
+        assert!(busy().await, "cached ready is insufficient");
+        start::launched(&db, &mut run, pane.to_string())
+            .await
+            .unwrap();
+        let next = workspace::next(
+            &config,
+            &db,
+            &sync.released.blocked,
+            &sync.released.requeued,
+        )
+        .await
+        .unwrap();
+        assert_eq!(next.key, None, "a newer session takes the slot back");
+    }
+
     /// The real loop: the cleanup must not wait for the next regular sync.
     #[tokio::test]
     async fn closing_the_pane_finishes_a_blocked_cleanup() {
@@ -3918,33 +4033,50 @@ launch = { one = ["one"] }
         std::fs::write(&file, &text).unwrap();
         let config = Config::load(&file).unwrap();
         let none = BTreeMap::new();
+        let requeued = HashMap::new();
         next("");
         assert_eq!(
-            workspace::next(&config, &db, &none).await.unwrap().key,
+            workspace::next(&config, &db, &none, &requeued)
+                .await
+                .unwrap()
+                .key,
             None
         );
         next("console.log('../evil')");
-        assert!(workspace::next(&config, &db, &none).await.is_err());
+        assert!(workspace::next(&config, &db, &none, &requeued)
+            .await
+            .is_err());
         next("console.log('PROJ-12')");
         let found = Some("PROJ-12".to_owned());
         assert_eq!(
-            workspace::next(&config, &db, &none).await.unwrap().key,
+            workspace::next(&config, &db, &none, &requeued)
+                .await
+                .unwrap()
+                .key,
             found
         );
         db.insert_run("PROJ-31", "one", "b", "w").await.unwrap();
         next(
             r#"console.log(JSON.stringify({key:"PROJ-12",waiting:{"PROJ-44":{summary:"Full",detail:"PROJ-31"}}}))"#,
         );
-        let full = workspace::next(&reporting, &db, &none).await.unwrap();
+        let full = workspace::next(&reporting, &db, &none, &requeued)
+            .await
+            .unwrap();
         assert_eq!(full.key, None);
         assert_eq!(full.waiting["PROJ-44"].detail, "PROJ-31");
         next("console.log('PROJ-12')");
         assert_eq!(
-            workspace::next(&config, &db, &none).await.unwrap().key,
+            workspace::next(&config, &db, &none, &requeued)
+                .await
+                .unwrap()
+                .key,
             None
         );
         let delivered = [("PROJ-31".to_owned(), "pane is open".to_owned())].into();
-        let after = workspace::next(&config, &db, &delivered).await.unwrap().key;
+        let after = workspace::next(&config, &db, &delivered, &requeued)
+            .await
+            .unwrap()
+            .key;
         assert_eq!(after, found);
 
         // With a higher limit the command decides, knowing the work under way.
@@ -3957,13 +4089,19 @@ next = "node next.mjs{% for r in running %} {{ r.key }} {{ r.branch }} {{ r.work
         let config = Config::load(&file).unwrap();
         next("if (process.argv.slice(2).join() === 'PROJ-31,b,w') console.log('PROJ-12')");
         assert_eq!(
-            workspace::next(&config, &db, &none).await.unwrap().key,
+            workspace::next(&config, &db, &none, &requeued)
+                .await
+                .unwrap()
+                .key,
             found
         );
         db.insert_run("PROJ-44", "one", "b2", "w2").await.unwrap();
         next("console.log('PROJ-12')");
         assert_eq!(
-            workspace::next(&config, &db, &none).await.unwrap().key,
+            workspace::next(&config, &db, &none, &requeued)
+                .await
+                .unwrap()
+                .key,
             None
         );
     }

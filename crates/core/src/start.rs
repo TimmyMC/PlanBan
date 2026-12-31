@@ -215,6 +215,7 @@ pub async fn prepare(
                  Clabby's. Check the tracker, then run `clabby release {key}` to discard it"
             )));
         }
+        Some(run) if run.is_requeued() => return Ok(Prepared::Running(run)),
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
             return Err(moved(status));
         }
@@ -229,8 +230,7 @@ pub async fn prepare(
                         start.from
                     )));
                 }
-                let what = "it is not eligible";
-                command(config, what, &start.check, &json!({ "key": key })).await?;
+                check_eligible(config, start, key).await?;
             }
             match existing {
                 Some(run) => run,
@@ -255,17 +255,45 @@ pub async fn prepare(
     Ok(Prepared::Launch { run, argv })
 }
 
+async fn check_eligible(config: &Config, start: &StartConfig, key: &str) -> Result<()> {
+    command(
+        config,
+        "it is not eligible",
+        &start.check,
+        &json!({ "key": key }),
+    )
+    .await
+}
+
+/// Record loss of the previous claim before any attempt to acquire another.
+/// The caller holds the start lock and has confirmed the pane is gone.
+pub async fn requeue(db: &Db, run: &mut Run) -> Result<()> {
+    if run.state == RunState::Active {
+        run.state = RunState::Claiming;
+        db.update_run(run).await?;
+    }
+    Ok(())
+}
+
 /// Check that a run whose terminal is gone can continue where it stopped, and return
 /// the command to launch in its workspace. Call after [`prepare`], with [`lock`] held.
-pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> {
+pub async fn reopen(db: &Db, config: &Config, run: &mut Run) -> Result<Vec<String>> {
     let start = settings(config)?;
     let issue = db.get_issue(&run.issue_key).await?;
     let status = issue.map(|i| i.tracker_status).unwrap_or_default();
-    if status != start.claim {
+    if status != start.from && (status != start.claim || run.is_requeued()) {
         return Err(moved(&status));
     }
     check_workspace(config, run).await?;
     let argv = start_argv(start, run)?;
+    if status != start.claim {
+        requeue(db, run).await?;
+        let key = &run.issue_key;
+        check_eligible(config, start, key).await?;
+        sync::push_status(db, config, key, &start.claim).await?;
+        run.state = RunState::Active;
+        db.update_run(run).await?;
+    }
     disconnected(db, run).await?;
     Ok(argv)
 }
@@ -664,7 +692,7 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_
 /// someone else's.
 async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
     match run.state {
-        RunState::Claiming => Ok(false),
+        RunState::Claiming => Ok(run.is_requeued()),
         RunState::Claimed => Ok(matches!(occupant(config, run).await?, Occupant::Workspace)),
         _ => Ok(true),
     }
