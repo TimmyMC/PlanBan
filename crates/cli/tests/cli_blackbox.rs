@@ -1281,6 +1281,14 @@ launch.two = ["agent-two", "Refine {{ key }}"]
         assert!(p.worktree_exists() && p.panes().is_empty());
         p.set_status(0, "Ready");
         p.edit_config(&format!("{push} && exit 1"), push);
+        // Even after a failed claim we must find the original workspace before retrying.
+        std::fs::rename(p.path("wt/PROJ-1"), p.path("moved")).unwrap();
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains("its folder is missing"));
+        assert_eq!(p.status(0), "Ready");
+        assert!(p.panes().is_empty());
+        std::fs::rename(p.path("moved"), p.path("wt/PROJ-1")).unwrap();
         p.run(&["start", "PROJ-1"]).success();
         assert_eq!(p.panes().len(), 1);
         assert_eq!(p.status(0), "In Progress");
