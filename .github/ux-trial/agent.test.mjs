@@ -7,6 +7,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+test("requeue returns the issue to To Do and ends the stand-in", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-requeue-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "docs/examples/jira");
+  mkdirSync(cwd, { recursive: true });
+  const issues = join(cwd, "issues.json");
+  writeFileSync(issues, JSON.stringify([{ key: "PROJ-58", fields: { status: { name: "In Progress" } } }]));
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  const child = spawn(process.execPath, [agent, "helper", "start", "PROJ-58"], {
+    cwd, timeout: 15_000, env: { ...process.env, CLABBY: "" },
+  });
+  const closed = once(child, "close");
+  for await (const chunk of child.stdout) {
+    if (chunk.toString().endsWith("> ")) child.stdin.write("requeue\n");
+  }
+  assert.equal((await closed)[0], 0);
+  assert.equal(JSON.parse(readFileSync(issues))[0].fields.status.name, "To Do");
+});
+
 test("the trial clears waits as each blocker finishes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "trial-waits-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

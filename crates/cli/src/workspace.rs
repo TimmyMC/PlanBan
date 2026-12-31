@@ -84,11 +84,11 @@ async fn try_start(
     let _lock = start::lock(config)?;
     let (mut run, argv) = match start::prepare(db, config, &EventBus::new(), key, agent).await? {
         Prepared::Launch { run, argv } => (run, argv),
-        Prepared::Running(run) => {
+        Prepared::Running(mut run) => {
             if open_pane(&run).await?.is_some() {
                 return Ok(format!("{key} is already running {}", run.agent));
             }
-            let argv = start::reopen(db, config, &run).await?;
+            let argv = start::reopen(db, config, &mut run).await?;
             (run, argv)
         }
     };
@@ -295,15 +295,21 @@ pub async fn refining(config: &Config, here: Option<Pane>) -> Result<Refining> {
     Ok(refining)
 }
 
-/// The issue to start without asking, if any. Runs in `blocked` don't count as under way:
-/// they only wait for their workspace to be removed.
+/// Only ongoing work counts towards capacity and file conflicts.
 pub async fn next(
     config: &Config,
     db: &Db,
     blocked: &BTreeMap<String, String>,
+    requeued: &HashMap<String, i64>,
 ) -> Result<start::Selection> {
     let mut running = db.open_runs().await?;
-    running.retain(|r| !blocked.contains_key(&r.issue_key));
+    // A reopen between sync and selection gives the run a new session.
+    running.retain(|r| {
+        !blocked.contains_key(&r.issue_key)
+            && !(r.state == RunState::Requeued
+                && r.session_id
+                    .is_some_and(|id| requeued.get(&r.issue_key) == Some(&id)))
+    });
     Ok(start::next(config, &running).await?)
 }
 
@@ -503,6 +509,8 @@ async fn finish(
 /// The outcome of [`release_delivered`].
 #[derive(Default)]
 pub struct Released {
+    /// Sessions confirmed gone whose issues the tracker just returned to ready.
+    pub requeued: HashMap<String, i64>,
     /// Workspaces that were released, and runs that could not be checked.
     pub messages: Vec<String>,
     /// Why a workspace that should be gone is still there, by issue key.
@@ -537,13 +545,17 @@ async fn remove_leftovers(
 /// Release every run whose work was delivered, finish interrupted releases, and note
 /// agents that have gone. Closes the panes of finished agents. One unsafe workspace does
 /// not stop the others.
-pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
+pub async fn release_delivered(
+    config: &Config,
+    db: &Db,
+    synced_from: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Released> {
     let mut outcome = Released::default();
     if config.start.is_none() {
         return Ok(outcome); // a read-only profile may share this database
     }
     let mut runs = db.open_runs().await?;
-    runs.retain(|run| run.state == RunState::Active);
+    runs.retain(|run| matches!(run.state, RunState::Active | RunState::Requeued));
     // Asked about together, so that leftovers cost no request of their own.
     let mut asked = db.leftover_runs().await?;
     asked.extend(runs.iter().cloned());
@@ -561,9 +573,11 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
         let log = |check: &str, result: &Result<()>| {
             log::outcome(check, Some(key), Some(&run.worktree_path), result);
         };
+        let mut gone = None;
         let noted = async {
             if open_pane(&run).await?.is_none() {
                 start::disconnected(db, &run).await?;
+                gone = run.session_id.filter(|_| run.terminal.is_some());
             }
             anyhow::Ok(())
         };
@@ -572,6 +586,11 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
         let blocked = match start::cleanup(config, &run, &delivered).await {
             Ok(Cleanup::NotYet) => {
                 log("cleanup", &Ok(()));
+                if let (Some(since), Some(id)) = (synced_from, gone) {
+                    if requeued(config, db, &run, since).await? {
+                        outcome.requeued.insert(key.clone(), id);
+                    }
+                }
                 let failed = noted.err().map(|e| format!("{key}: {e:#}"));
                 outcome.messages.extend(failed);
                 continue;
@@ -605,6 +624,37 @@ pub async fn release_delivered(config: &Config, db: &Db) -> Result<Released> {
         outcome.blocked.insert(key.clone(), blocked);
     }
     Ok(outcome)
+}
+
+/// A new start can replace the session between the pane check and this sync.
+async fn requeued(
+    config: &Config,
+    db: &Db,
+    original: &Run,
+    since: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    let Some(start) = &config.start else {
+        return Ok(false);
+    };
+    let key = &original.issue_key;
+    let Some(issue) = db.get_issue(key).await? else {
+        return Ok(false);
+    };
+    if issue.last_synced < Some(since)
+        || issue.tracker_status != start.from
+        || start.from == start.claim
+    {
+        return Ok(false);
+    }
+    if original.state == RunState::Requeued {
+        return Ok(true);
+    }
+    let _lock = start::lock(config)?;
+    let Some(mut run) = db.open_run(key).await?.filter(|r| r == original) else {
+        return Ok(false);
+    };
+    start::requeue(db, &mut run).await?;
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -1222,6 +1222,56 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     }
 
     #[test]
+    fn a_requeued_run_must_pass_the_start_checks_before_reopening_in_place() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.set_status(0, "Ready");
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(p.status(0), "Ready", "an open pane must not reclaim");
+        p.rex(json!({"blocks": []}));
+        p.write("wt/PROJ-1/notes.txt", "unfinished");
+        p.write("check.mjs", "process.exit(1)");
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains("not eligible"));
+        assert!(p.panes().is_empty());
+        assert_eq!(p.status(0), "Ready");
+        p.write("check.mjs", "process.exit(0)");
+        p.run(&["start", "PROJ-1"])
+            .success()
+            .stdout(contains("Reopened"));
+        assert_eq!(p.status(0), "In Progress");
+        assert_eq!(p.panes().len(), 1);
+        assert_eq!(
+            p.git("wt/PROJ-1", &["branch", "--show-current"]),
+            "work/PROJ-1"
+        );
+        assert!(p.path("wt/PROJ-1/notes.txt").exists());
+        p.assert_no_device_command();
+    }
+
+    #[test]
+    fn an_unconfirmed_reclaim_never_launches_an_agent() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        p.set_status(0, "Ready");
+        let push = "{{ key }} \\\"{{ status }}\\\"";
+        p.edit_config(push, &format!("{push} && exit 1"));
+        p.run(&["start", "PROJ-1"]).failure();
+        assert_eq!(p.status(0), "In Progress");
+        p.run(&["start", "PROJ-1"])
+            .failure()
+            .stderr(contains("never confirmed"));
+        assert!(p.worktree_exists() && p.panes().is_empty());
+        p.set_status(0, "Ready");
+        p.edit_config(&format!("{push} && exit 1"), push);
+        p.run(&["start", "PROJ-1"]).success();
+        assert_eq!(p.panes().len(), 1);
+        assert_eq!(p.status(0), "In Progress");
+    }
+
+    #[test]
     fn an_interrupted_reopen_is_continued_with_one_agent() {
         for (fail, opened) in [("before-run", 0), ("after-run", 1)] {
             let p = Project::new();

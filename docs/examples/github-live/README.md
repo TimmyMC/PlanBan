@@ -98,7 +98,10 @@ replacing that status with `status:in-progress`. Answer the agent's permission
 prompts in its pane.
 
 A reopened agent starts a new conversation and first checks what is already done. Nothing
-reopens by itself.
+reopens by itself while the issue is still claimed. If GitHub returns the issue to
+`ready` and Rex confirms the pane is gone, the next full board sync frees the slot.
+**Reopen** checks eligibility and claims the issue again before continuing in the
+same workspace. Automatic starts still require 🚀.
 
 While the board is open, it reads every two seconds what each agent's harness
 reports to Rex. This changes nothing in the tracker.
@@ -110,7 +113,7 @@ reports to Rex. This changes nothing in the tracker.
 | `needs attention` | The agent is blocked for another or an unstated reason, or stopped on an error |
 | `turn finished` | The agent stopped after a turn. It may be done or asking you something |
 | `idle` | The agent is waiting for input |
-| `disconnected` | No pane is open: it was closed, or the agent could not be opened. Press `s` to reopen the agent |
+| `disconnected` | The pane closed or could not open. Press `s` to reopen. If the issue returned to ready, wait for a full sync first. |
 | `unknown` | The harness reports nothing, or Rex cannot be read |
 
 `turn finished`, `disconnected` and the two `needs` states, like some [pull requests](#pull-requests), mark the card with `!` and count toward the total in the

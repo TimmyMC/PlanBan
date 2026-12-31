@@ -176,7 +176,7 @@ It pretends to work on whatever you type. It also knows:
   offline     makes the issue tracker fail until you type online
   update      installs a newer version of Clabby
   bad update  installs one that does not start
-  exit        ends${mode === "start" ? "\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
+  exit        ends${mode === "start" ? "\n  requeue     returns the issue to To Do and ends, keeping work\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
 input.on("SIGINT", () => process.exit());
@@ -191,6 +191,12 @@ if (mode === "idea") input.write("/refine-issue New idea: ");
 for await (const line of input) {
   const text = line.trim();
   if (text === "exit") process.exit();
+  if (text === "requeue" && mode === "start" && !merged) {
+    const all = JSON.parse(readFileSync(issues, "utf8"));
+    all.find((issue) => issue.key === key).fields.status.name = "To Do";
+    writeFileSync(issues, JSON.stringify(all, null, 2));
+    process.exit();
+  }
   if (text === "replace" && mode === "start") replace();
   if (text) step();
   if (text === "offline" || text === "online") {

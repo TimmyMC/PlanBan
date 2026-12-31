@@ -209,12 +209,16 @@ pub async fn prepare(
 
     let mut run = match db.open_run(key).await? {
         Some(run) if run.state == RunState::Active => return Ok(Prepared::Running(run)),
-        Some(run) if run.state == RunState::Claiming && status == start.claim => {
+        Some(run)
+            if matches!(run.state, RunState::Claiming | RunState::Requeued)
+                && status == start.claim =>
+        {
             return Err(Error::other(format!(
                 "it is '{status}', but an earlier start never confirmed the claim was \
                  Clabby's. Check the tracker, then run `clabby release {key}` to discard it"
             )));
         }
+        Some(run) if run.state == RunState::Requeued => return Ok(Prepared::Running(run)),
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
             return Err(moved(status));
         }
@@ -229,8 +233,7 @@ pub async fn prepare(
                         start.from
                     )));
                 }
-                let what = "it is not eligible";
-                command(config, what, &start.check, &json!({ "key": key })).await?;
+                check_eligible(config, start, key).await?;
             }
             match existing {
                 Some(run) => run,
@@ -255,17 +258,45 @@ pub async fn prepare(
     Ok(Prepared::Launch { run, argv })
 }
 
+async fn check_eligible(config: &Config, start: &StartConfig, key: &str) -> Result<()> {
+    command(
+        config,
+        "it is not eligible",
+        &start.check,
+        &json!({ "key": key }),
+    )
+    .await
+}
+
+/// Record loss of the previous claim before any attempt to acquire another.
+/// The caller holds the start lock and has confirmed the pane is gone.
+pub async fn requeue(db: &Db, run: &mut Run) -> Result<()> {
+    if run.state == RunState::Active {
+        run.state = RunState::Requeued;
+        db.update_run(run).await?;
+    }
+    Ok(())
+}
+
 /// Check that a run whose terminal is gone can continue where it stopped, and return
 /// the command to launch in its workspace. Call after [`prepare`], with [`lock`] held.
-pub async fn reopen(db: &Db, config: &Config, run: &Run) -> Result<Vec<String>> {
+pub async fn reopen(db: &Db, config: &Config, run: &mut Run) -> Result<Vec<String>> {
     let start = settings(config)?;
     let issue = db.get_issue(&run.issue_key).await?;
     let status = issue.map(|i| i.tracker_status).unwrap_or_default();
-    if status != start.claim {
+    if status != start.from && (status != start.claim || run.state == RunState::Requeued) {
         return Err(moved(&status));
     }
     check_workspace(config, run).await?;
     let argv = start_argv(start, run)?;
+    if status != start.claim {
+        requeue(db, run).await?;
+        let key = &run.issue_key;
+        check_eligible(config, start, key).await?;
+        sync::push_status(db, config, key, &start.claim).await?;
+        run.state = RunState::Active;
+        db.update_run(run).await?;
+    }
     disconnected(db, run).await?;
     Ok(argv)
 }

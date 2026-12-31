@@ -689,7 +689,20 @@ fn a_disconnected_agent_is_reopened_with_two_presses() {
 }
 
 #[test]
-fn a_disconnected_agent_is_only_offered_while_its_issue_is_claimed() {
+fn a_confirmed_requeue_can_be_reopened_with_two_taps() {
+    let mut b = phone();
+    let mut sync = synced(&b, &[]);
+    sync.released.requeued.insert("R-1".into(), 12);
+    b.finish_sync(Ok(sync));
+    b.set_agents(Ok([("R-1".to_owned(), Activity::Disconnected)].into()));
+    select(&mut b, "R-1");
+    assert!(screen(&b, CLOSED.0, CLOSED.1).contains("Reopen"));
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::None);
+    assert_eq!(press(&mut b, KeyCode::Enter), Action::Start("R-1".into()));
+}
+
+#[test]
+fn an_unverified_requeue_does_not_offer_reopen() {
     let mut b = phone();
     let gone = ["W-1", "R-1", "L-1"].map(|key| (key.to_owned(), Activity::Disconnected));
     b.set_agents(Ok(gone.into()));
