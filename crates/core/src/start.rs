@@ -209,16 +209,13 @@ pub async fn prepare(
 
     let mut run = match db.open_run(key).await? {
         Some(run) if run.state == RunState::Active => return Ok(Prepared::Running(run)),
-        Some(run)
-            if matches!(run.state, RunState::Claiming | RunState::Requeued)
-                && status == start.claim =>
-        {
+        Some(run) if run.state == RunState::Claiming && status == start.claim => {
             return Err(Error::other(format!(
                 "it is '{status}', but an earlier start never confirmed the claim was \
                  Clabby's. Check the tracker, then run `clabby release {key}` to discard it"
             )));
         }
-        Some(run) if run.state == RunState::Requeued => return Ok(Prepared::Running(run)),
+        Some(run) if run.is_requeued() => return Ok(Prepared::Running(run)),
         Some(run) if run.state != RunState::Claiming && status != start.claim => {
             return Err(moved(status));
         }
@@ -272,7 +269,7 @@ async fn check_eligible(config: &Config, start: &StartConfig, key: &str) -> Resu
 /// The caller holds the start lock and has confirmed the pane is gone.
 pub async fn requeue(db: &Db, run: &mut Run) -> Result<()> {
     if run.state == RunState::Active {
-        run.state = RunState::Requeued;
+        run.state = RunState::Claiming;
         db.update_run(run).await?;
     }
     Ok(())
@@ -284,7 +281,7 @@ pub async fn reopen(db: &Db, config: &Config, run: &mut Run) -> Result<Vec<Strin
     let start = settings(config)?;
     let issue = db.get_issue(&run.issue_key).await?;
     let status = issue.map(|i| i.tracker_status).unwrap_or_default();
-    if status != start.from && (status != start.claim || run.state == RunState::Requeued) {
+    if status != start.from && (status != start.claim || run.is_requeued()) {
         return Err(moved(&status));
     }
     check_workspace(config, run).await?;
@@ -695,7 +692,7 @@ pub async fn release(db: &Db, config: &Config, run: &mut Run, reason: Release<'_
 /// someone else's.
 async fn has_workspace(config: &Config, run: &Run) -> Result<bool> {
     match run.state {
-        RunState::Claiming => Ok(false),
+        RunState::Claiming => Ok(run.is_requeued()),
         RunState::Claimed => Ok(matches!(occupant(config, run).await?, Occupant::Workspace)),
         _ => Ok(true),
     }

@@ -64,7 +64,7 @@ async fn open_pane(run: &Run) -> Result<Option<Pane>> {
 pub async fn start(config: &Config, db: &Db, key: &str, agent: Option<&str>) -> Result<String> {
     // Continuing a launch that failed is a reopen too: the board shows it as disconnected.
     let run = db.open_run(key).await?;
-    let reopens = run.is_some_and(|run| run.state != RunState::Claiming);
+    let reopens = run.is_some_and(|run| run.state != RunState::Claiming || run.is_requeued());
     let done = if reopens { "reopened" } else { "started" };
     try_start(config, db, key, agent, reopens)
         .await
@@ -306,7 +306,7 @@ pub async fn next(
     // A reopen between sync and selection gives the run a new session.
     running.retain(|r| {
         !blocked.contains_key(&r.issue_key)
-            && !(r.state == RunState::Requeued
+            && !(r.is_requeued()
                 && r.session_id
                     .is_some_and(|id| requeued.get(&r.issue_key) == Some(&id)))
     });
@@ -344,7 +344,7 @@ pub async fn activities(config: &Config, db: &Db) -> Result<HashMap<String, Acti
         runs = db.open_runs().await?; // a start may have ended since the first read
         if !under_way {
             // The claim failed, so there is no agent to go to or reopen.
-            runs.retain(|run| run.state != RunState::Claiming);
+            runs.retain(|run| run.state != RunState::Claiming || run.is_requeued());
         }
     }
     let mut reads = tokio::task::JoinSet::new();
@@ -555,7 +555,7 @@ pub async fn release_delivered(
         return Ok(outcome); // a read-only profile may share this database
     }
     let mut runs = db.open_runs().await?;
-    runs.retain(|run| matches!(run.state, RunState::Active | RunState::Requeued));
+    runs.retain(|run| run.state == RunState::Active || run.is_requeued());
     // Asked about together, so that leftovers cost no request of their own.
     let mut asked = db.leftover_runs().await?;
     asked.extend(runs.iter().cloned());
@@ -646,10 +646,12 @@ async fn requeued(
     {
         return Ok(false);
     }
-    if original.state == RunState::Requeued {
+    if original.is_requeued() {
         return Ok(true);
     }
-    let _lock = start::lock(config)?;
+    let Ok(_lock) = start::lock(config) else {
+        return Ok(false); // A later sync can retry without holding up other runs.
+    };
     let Some(mut run) = db.open_run(key).await?.filter(|r| r == original) else {
         return Ok(false);
     };

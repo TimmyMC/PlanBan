@@ -2982,8 +2982,22 @@ launch = { one = ["one"] }
         set_rex(&tmp, &json!({"blocks":[], "fail":"all"}));
         assert!(busy().await, "unknown");
         set_rex(&tmp, &json!({"blocks":[]}));
+        let lock = start::lock(&config).unwrap();
+        assert!(
+            busy().await,
+            "a busy lock defers recovery without failing sync"
+        );
+        drop(lock);
         let sync = refresh(&config, &db).await.unwrap();
         assert!(!sync.work().1.contains(key), "ready and disconnected");
+        let pending = db.open_run(key).await.unwrap().unwrap();
+        assert_eq!(
+            pending.state.as_str(),
+            "claiming",
+            "older boards can still read this run"
+        );
+        assert_eq!(pending.session_id, run.session_id);
+        assert!(!busy().await, "another sync keeps the slot free");
         let next = workspace::next(
             &config,
             &db,

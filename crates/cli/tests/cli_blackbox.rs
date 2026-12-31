@@ -1251,6 +1251,21 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     }
 
     #[test]
+    fn a_requeued_workspace_keeps_its_release_protections() {
+        let p = Project::new();
+        p.run(&["start", "PROJ-1"]).success();
+        p.rex(json!({"blocks": []}));
+        p.set_status(0, "Ready");
+        p.write("check.mjs", "process.exit(1)");
+        p.run(&["start", "PROJ-1"]).failure();
+        p.write("wt/PROJ-1/notes.txt", "unfinished");
+        p.run(&["release", "PROJ-1"])
+            .failure()
+            .stderr(contains("notes.txt"));
+        assert!(p.path("wt/PROJ-1/notes.txt").exists());
+    }
+
+    #[test]
     fn an_unconfirmed_reclaim_never_launches_an_agent() {
         let p = Project::new();
         p.run(&["start", "PROJ-1"]).success();
