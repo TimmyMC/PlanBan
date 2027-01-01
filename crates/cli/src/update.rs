@@ -46,7 +46,7 @@ const BOARD: &str = "CLABBY_BOARD";
 /// How long a new version has to run before it counts as started.
 pub const STARTED: Duration = Duration::from_secs(5);
 /// How long it may take to get there.
-const START_LIMIT: Duration = Duration::from_secs(60);
+pub const START_LIMIT: Duration = Duration::from_secs(60);
 /// How long an installed program may take to say its version. The board waits for it.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
@@ -783,6 +783,20 @@ pub(crate) mod tests {
         let source = source(&format!("http://{}", free.unwrap()), sigstore());
         let waiting = "1".to_owned();
         Updates::of(&program, version("0.1.0"), Opened { how, waiting }, source)
+    }
+
+    /// What the waiting process does with a new version: whether that one may stay.
+    pub(crate) fn wait_for_start(updates: &Updates) -> std::thread::JoinHandle<bool> {
+        let report = started_file(&updates.program, &updates.opened.waiting);
+        std::thread::spawn(move || {
+            let mut board = Command::new("node");
+            let board = board.args(["-e", "setTimeout(() => {}, 120000)"]);
+            let mut board = board.spawn().unwrap();
+            let works = starts(&mut board, || reported(&report), START_LIMIT);
+            board.kill().unwrap();
+            board.wait().unwrap();
+            works
+        })
     }
 
     fn source(url: &str, trust: Trust) -> Source {

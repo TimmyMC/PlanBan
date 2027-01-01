@@ -186,7 +186,8 @@ test("an untouched board updates itself", async () => {
   checkBackups();
   const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
   await use("press", { key: "ctrl+u", pane });
-  await use("type", { text: "update", pane });
+  // It can't report its start at first, which must not undo it.
+  await use("type", { text: "late update", pane });
   await use("press", { key: "enter", pane });
   let shown = "";
   for (let i = 0; i < 90 && !shown.includes("Updated to"); i++) {
@@ -194,6 +195,15 @@ test("an untouched board updates itself", async () => {
     shown = (await use("look")).text;
   }
   assert.match(shown, /Updated to 0\.9\.0/);
+  const data = "/trial/docs/examples/jira/.clabby";
+  let reported = false;
+  for (let i = 0; i < 60 && !reported; i++) {
+    await new Promise((next) => setTimeout(next, 1000));
+    const kept = /\.board\.\d+(-\d+)?\.json/.test(inBox("ls", data));
+    reported = !kept && inBox("cat", `${data}/clabby.log`).includes("reporting the start");
+  }
+  assert.ok(reported, "the report fails at first and then arrives");
+  assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
   checkBackups();
 
   await use("type", { text: "bad update", pane });

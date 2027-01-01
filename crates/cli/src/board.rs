@@ -274,9 +274,13 @@ where
         }
         if let Some(updates) = &mut updates {
             if !started && now >= since + update::STARTED {
-                started = true;
-                log::outcome("reporting the start", None, None, &updates.started());
-                forget(&kept_file);
+                let reported = updates.started();
+                log::outcome("reporting the start", None, None, &reported);
+                if reported.is_ok() {
+                    forget(&kept_file);
+                }
+                // After the limit, nobody waits for it anymore.
+                started = reported.is_ok() || now >= since + update::START_LIMIT;
             }
             let busy = job.is_some() || starting.is_some() || focusing.is_some();
             if now >= used.max(tried) + UNTOUCHED && !busy && input.is_empty() {
@@ -3644,6 +3648,56 @@ answer();
         assert_eq!(content(), b"new");
         let kept: Kept = load_saved(&saved_file(&config).with_extension("1.json"));
         assert_eq!(kept.notice, None, "that failure is over");
+    }
+
+    #[tokio::test]
+    async fn a_report_of_the_start_is_tried_again_until_the_limit() {
+        for (how, recovers) in [(How::Updated, true), (How::Failed, false)] {
+            let (b, input) = Jumps::new().await;
+            let _log = log::tests::capture(&b.config);
+            let kept = saved_file(&b.config).with_extension("1.json");
+            save(&kept, &board().keep(Saved::default(), None)).unwrap();
+            let install = assert_fs::TempDir::new().unwrap();
+            let updates = update::tests::offline(install.path(), how);
+            let waiting = recovers.then(|| update::tests::wait_for_start(&updates));
+            let report = updates.program.with_extension("1.started");
+            std::fs::create_dir(&report).unwrap(); // in the way
+            let failures = || {
+                let logged = log::tests::entries(&b.config);
+                let failed = |e: &&Value| e["check"] == "reporting the start";
+                logged.iter().filter(failed).count()
+            };
+            let script = async {
+                b.opened().await;
+                skip(update::STARTED).await;
+                until(LIMIT, "a failed report", failures, |n| *n == 1).await;
+                if !recovers {
+                    skip(update::START_LIMIT).await;
+                }
+                tokio::time::sleep(POLL * 2).await;
+                assert_eq!(failures(), 1, "the same failure is logged once");
+                assert!(kept.exists());
+                std::fs::remove_dir(&report).unwrap();
+                if recovers {
+                    until(LIMIT, "a report", || report.is_file(), |found| *found).await;
+                    until(LIMIT, "no kept state", || kept.exists(), |found| !found).await;
+                    b.screen.shows(5, &["PROJ-12"]).await;
+                    assert!(b.screen.found(&["Update failed"]).is_empty());
+                } else {
+                    tokio::time::sleep(POLL * 2).await;
+                    assert!(!report.exists(), "nobody waits for it anymore");
+                    assert!(kept.exists());
+                }
+                b.send('q');
+            };
+            let (config, db) = (&b.config, &b.db);
+            let play = b
+                .screen
+                .play_installed(input, config, db, Some(updates), script);
+            assert_eq!(play.await, End::Quit);
+            let stays = waiting.is_none_or(|waiting| waiting.join().unwrap());
+            assert!(stays, "the update would be undone");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // A stand-in for a coding agent. It reports its state to Rex like a real one, and can finish.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -155,6 +155,22 @@ function replace() {
   process.exit();
 }
 
+// Once a board runs the next version, put a folder where it reports its start, for 20 seconds.
+function blockReport() {
+  const script = `old=$(stat -Lc %i "$0")
+    while sleep 1; do
+      [ "$(stat -Lc %i "$0")" != "$old" ] || continue
+      for p in /proc/[0-9]*; do
+        [ "$p/exe" -ef "$0" ] || continue
+        id=$(tr '\\0' '\\n' < "$p/environ" | sed -n 's/^CLABBY_BOARD=updated //p')
+        [ -n "$id" ] || continue
+        mkdir "$0.$id.started"; sleep 20; rmdir "$0.$id.started"
+        exit
+      done
+    done`;
+  spawn("sh", ["-c", script, "/trial/clabby-program"], { detached: true, stdio: "ignore" }).unref();
+}
+
 // Put a new version in place, like another board of the same install does.
 function update(works) {
   const [program, next] = ["/trial/clabby-program", "/trial/clabby-new"];
@@ -176,6 +192,7 @@ It pretends to work on whatever you type. It also knows:
   offline     makes the issue tracker fail until you type online
   update      installs a newer version of Clabby
   bad update  installs one that does not start
+  late update installs one that can't report its start for 20 seconds
   backups     shows the two backups beside Clabby
   exit        ends${mode === "start" ? "\n  requeue     returns the issue to To Do and ends, keeping work\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
@@ -204,8 +221,9 @@ for await (const line of input) {
     if (text === "offline") writeFileSync(offline, "");
     else rmSync(offline, { force: true });
     stop(`The issue tracker is ${text}.`);
-  } else if (text === "update" || text === "bad update") {
-    update(text === "update");
+  } else if (["update", "bad update", "late update"].includes(text)) {
+    if (text === "late update") blockReport();
+    update(text !== "bad update");
   } else if (text === "backups") {
     stop([0, 99].map((n) => {
       const name = `clabby-program.${n}.old`;
