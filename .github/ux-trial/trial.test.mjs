@@ -200,7 +200,10 @@ test("an untouched board updates itself", async () => {
   for (let i = 0; i < 60 && !reported; i++) {
     await new Promise((next) => setTimeout(next, 1000));
     const kept = /\.board\.\d+(-\d+)?\.json/.test(inBox("ls", data));
-    reported = !kept && inBox("cat", `${data}/clabby.log`).includes("reporting the start");
+    const failed = inBox("cat", `${data}/clabby.log`).includes("reporting the start");
+    const blocked = inBox("find", "/trial", "-maxdepth", "1", "-type", "d", "-name", "*.started") !== "";
+    assert.ok(kept || !failed || !blocked, "the board's state is kept until the report arrives");
+    reported = failed && !blocked && !kept;
   }
   assert.ok(reported, "the report fails at first and then arrives");
   assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
