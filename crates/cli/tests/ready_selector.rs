@@ -310,6 +310,140 @@ fn worktree() -> assert_fs::TempDir {
 
 const LISTED: &str = "## Likely files\n\n- `docs/a.md`, `lib/`\n\n## Notes\n\n`other.rs`";
 
+#[test]
+fn a_stalled_board_rechecks_predictions_after_the_reviewer_exits() {
+    let tree = worktree();
+    let state = assert_fs::TempDir::new().unwrap();
+    let reviewer = state.child("review.mjs");
+    reviewer
+        .write_str(
+            r#"
+        import {readFileSync, appendFileSync} from "node:fs";
+        const {running, changed, candidates} = JSON.parse(readFileSync(0, "utf8"));
+        if (running.number !== 390 || !changed.includes("src/new.rs") ||
+            candidates.map(c => c.number).sort().join() !== "394,395") process.exit(1);
+        console.log(JSON.stringify({safe:[395,394]}));
+        process.on("exit", () => appendFileSync(new URL("calls", import.meta.url), "x"));
+    "#,
+        )
+        .unwrap();
+    let config = state.child("review.json");
+    config
+        .write_str(&json!(["node", reviewer.path()]).to_string())
+        .unwrap();
+    let rocket = |n| with_body(rocketed(n, "boss", "2026-01-03T00:00:00Z"), LISTED);
+    let mut urgent = rocket(395);
+    urgent["labels"]["nodes"] = json!([{"name":"status:refined"},{"name":"priority:high"}]);
+    let mut issues = vec![
+        with_body(issue(390, &["status:in-progress"]), LISTED),
+        rocket(394),
+        urgent,
+        with_body(rocket(396), "Blocked by #390\n## Likely files\n`lib/`"),
+        with_body(ready(397), LISTED),
+        with_body(rocket(398), "## Likely files\n`lib/` `src/new.rs`"),
+    ];
+    let poll = |issues: &[Value], mode: &str| {
+        let out = select(
+            issues,
+            &[
+                "--reassess",
+                config.path().to_str().unwrap(),
+                "--auto",
+                mode,
+                "--running",
+                "GH-390",
+                "work/390",
+                tree.path().to_str().unwrap(),
+            ],
+        )
+        .success();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()
+    };
+    assert!(poll(&issues, "--full")["key"].is_null());
+    state.child("calls").assert(predicate::path::missing());
+    assert!(poll(&issues, "--report")["key"].is_null());
+    state.child("calls").assert("x");
+    let next = poll(&issues, "--report");
+    assert_eq!(next["key"], "GH-395");
+    assert!(next["waiting"]["GH-395"].is_null());
+    assert_eq!(next["waiting"]["GH-396"]["detail"], "#390 (open)");
+    issues[1]["labels"]["nodes"] = json!([{"name":"status:refined"},{"name":"priority:critical"}]);
+    assert_eq!(poll(&issues, "--report")["key"], "GH-394");
+    state.child("calls").assert("x");
+    issues[2]["rockets"]["nodes"] = json!([]);
+    assert!(poll(&issues, "--report")["key"].is_null());
+}
+
+#[test]
+fn a_wait_explains_the_risk_and_only_changed_evidence_reopens_it() {
+    let tree = worktree();
+    let state = assert_fs::TempDir::new().unwrap();
+    let reviewer = state.child("review.mjs");
+    reviewer
+        .write_str(
+            r#"
+        import {readFileSync, appendFileSync} from "node:fs";
+        const {changed} = JSON.parse(readFileSync(0, "utf8"));
+        appendFileSync(new URL("calls", import.meta.url), "x");
+        if (changed.includes("fail.rs")) process.exit(1);
+        console.log(JSON.stringify(changed.includes("more.rs") ? {safe:"395"} :
+            {safe:[], reason:"Both still plan to edit the introduction."}));
+    "#,
+        )
+        .unwrap();
+    let config = state.child("review.json");
+    config
+        .write_str(&json!(["node", reviewer.path()]).to_string())
+        .unwrap();
+    let poll = || {
+        let issues = [
+            with_body(issue(390, &["status:in-progress"]), LISTED),
+            with_body(rocketed(395, "boss", "2026-01-03T00:00:00Z"), LISTED),
+        ];
+        let out = select(
+            &issues,
+            &[
+                "--reassess",
+                config.path().to_str().unwrap(),
+                "--auto",
+                "--report",
+                "--running",
+                "GH-390",
+                "work/390",
+                tree.path().to_str().unwrap(),
+            ],
+        )
+        .success();
+        let report = serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap();
+        assert!(report["key"].is_null());
+        report["waiting"]["GH-395"].clone()
+    };
+    let wait = poll();
+    assert_eq!(wait["summary"], "Wait for #390?");
+    assert!(wait["detail"].as_str().unwrap().contains("Both still plan"));
+    assert_eq!(poll(), wait);
+    state.child("calls").assert("x");
+    tree.child("more.rs").touch().unwrap();
+    assert_eq!(poll(), poll());
+    state.child("calls").assert("xx");
+    // Staging a path changes Git's output order, but the evidence is identical.
+    Command::new("git")
+        .current_dir(&tree)
+        .args(["add", "more.rs"])
+        .assert()
+        .success();
+    poll();
+    state.child("calls").assert("xx");
+    tree.child("fail.rs").touch().unwrap();
+    let failed = poll();
+    assert!(failed["detail"].as_str().unwrap().contains("failed to run"));
+    assert_eq!(poll(), failed);
+    state.child("calls").assert("xxx");
+    tree.child("docs/a.md").touch().unwrap();
+    assert_eq!(poll()["detail"], "docs/a.md");
+    state.child("calls").assert("xxx");
+}
+
 /// Offer a rocketed issue #2 with `body` while GH-1 runs, listing `running`.
 fn beside(running: &str, body: &str, open_pull: bool, path: &str) -> assert_cmd::assert::Assert {
     let at = "2026-01-03T00:00:00Z";

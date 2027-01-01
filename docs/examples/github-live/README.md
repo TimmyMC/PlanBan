@@ -195,6 +195,19 @@ the next one gets its chance:
 
 The list only decides what starts by itself. An agent may edit any file.
 
+If one issue is running, a slot is free and every 🚀 issue waits, the board checks
+whether a predicted overlap still matters. It skips dependencies, missing lists
+and paths already changed. A temporary Claude Opus process gets the eligible
+briefs, the running brief and its changed paths. It has no tools and exits
+before the next poll checks approval, dependencies and files again. The
+highest-priority safe issue can then start.
+
+If none is safe or the check fails, select “Wait for #390?” to see why.
+Leave it waiting or correct the likely files. The board remembers the attempt
+in `.clabby/conflicts/` and checks again only when the briefs, eligible candidates,
+changed paths or reviewer command change. Edit the command and prompt in
+`reassess.json` or remove `--reassess reassess.json` from `work.toml` to disable it.
+
 The board shows why a 🚀 issue waits, for example “Waiting for #390 · overlapping files”.
 Select it to see the shared path, open dependencies or issues using the available slots.
 When all slots are full, the card still shows a dependency or overlap. Select it to see both.
