@@ -34,6 +34,10 @@ fontdue = "0.9"
 png = "0.18.1"
 base64 = "0.23.1"
 sigstore-verify = { version = "0.18.0", features = ["tuf"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
