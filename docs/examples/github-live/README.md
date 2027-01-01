@@ -95,7 +95,7 @@ A start also needs a trusted author, meaning someone with write access or one of
 workflows, and no open blockers. Approve a workflow's issue with a reaction, because `status:ready`
 doesn't count there. The only change it makes on GitHub is
 replacing that status with `status:in-progress`. Answer the agent's permission
-prompts in its pane.
+prompts in its pane. Starting needs Git 2.33 or newer.
 
 A reopened agent starts a new conversation and first checks what is already done. Nothing
 reopens by itself while the issue is still claimed. If GitHub returns the issue to
@@ -261,8 +261,10 @@ without the on-screen keyboard:
 
 There is no details view at this width. Labels have the color GitHub gives them.
 
-Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
-cannot confirm as its own, the start stops and says how to discard it.
+Repeating an interrupted start continues it. If you created a worktree in its place
+meanwhile, Clabby leaves yours alone and uses the next free folder and branch. If GitHub
+shows a claim that Clabby cannot confirm as its own, the start stops and says how to
+discard it.
 
 A workspace is removed only when its pane is closed, it has no changed, untracked
 or unexpected ignored files, and its latest commit is on GitHub. `disposable`
