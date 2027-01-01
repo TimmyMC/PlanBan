@@ -261,7 +261,8 @@ without the on-screen keyboard:
 
 There is no details view at this width. Labels have the color GitHub gives them.
 
-Repeating an interrupted start continues it. If GitHub shows a claim that Clabby
+Repeating an interrupted start continues it. If you created a worktree in its place
+meanwhile, Clabby leaves yours alone and uses the next free folder and branch. If GitHub shows a claim that Clabby
 cannot confirm as its own, the start stops and says how to discard it.
 
 A workspace is removed only when its pane is closed, it has no changed, untracked

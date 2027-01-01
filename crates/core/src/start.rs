@@ -405,7 +405,9 @@ async fn create_workspace(
             command(config, "updating the base failed", refresh, &context(run)).await?;
         }
         let path = Path::new(&run.worktree_path);
-        git::add_worktree(&repo, path, Some(&run.branch), true, Some(&start.base)).await?;
+        // The lock proves whose worktree it is if this stops before the mark.
+        let (branch, base, label) = (&run.branch, &start.base, run.label());
+        git::add_worktree(&repo, path, Some(branch), true, Some(base), Some(&label)).await?;
     }
     adopt_workspace(db, run).await
 }
@@ -413,7 +415,11 @@ async fn create_workspace(
 /// Record that the run's workspace is complete, and mark it. From here on it is never created
 /// again, so if it is missing, a release was interrupted or someone else removed it.
 async fn adopt_workspace(db: &Db, run: &mut Run) -> Result<()> {
-    git::mark(Path::new(&run.worktree_path), &run.label()).await?;
+    let path = Path::new(&run.worktree_path);
+    git::mark(path, &run.label()).await?;
+    if git::lock_reason(path).await? == Some(run.label()) {
+        git::unlock(path).await?;
+    }
     db.upsert_worktree(&crate::model::Worktree {
         path: run.worktree_path.clone(),
         issue_key: Some(run.issue_key.clone()),
@@ -473,7 +479,15 @@ async fn occupant(config: &Config, run: &Run) -> Result<Occupant> {
     if run.marked {
         return Ok(Occupant::Other);
     }
-    // From an older version, or its start was interrupted before the mark.
+    // Until the run is past this state, only the lock tells its worktree from the operator's.
+    // An older version set no lock, so such a start takes other names instead.
+    if run.state == RunState::Claimed && git::lock_reason(path).await? != Some(run.label()) {
+        return Ok(Occupant::Unknown(format!(
+            "nothing shows that Clabby created its folder; if it is yours, move it \
+             away{then_release}"
+        )));
+    }
+    // Its start was interrupted before the mark, or an older version recorded it as complete.
     if branch.as_ref() == Some(&run.branch) {
         return Ok(Occupant::Workspace);
     }
@@ -776,6 +790,71 @@ async fn remove_workspace(config: &Config, run: &Run, reason: Release<'_>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is in the place of a run that has `state`, after `git worktree add` with `lock`.
+    async fn found(state: RunState, branch: &str, lock: Option<&str>) -> Occupant {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let text = "project.name = 't'\n[tracker]\nfetch = 'none'\nmap = { items = 'i', key = 'k', summary = 's', status = 't' }\n";
+        std::fs::write(root.join("clabby.toml"), text).unwrap();
+        let config = Config::load(root.join("clabby.toml")).unwrap();
+        let repo = config.repo_dir();
+        for args in [
+            "init -q",
+            "-c user.name=t -c user.email=t@example.test commit -q --allow-empty -m seed",
+        ] {
+            let out = runner::run_capture(&format!("git {args}"), Some(&repo)).await;
+            assert!(out.unwrap().success(), "{args}");
+        }
+        let path = root.join("wt");
+        git::add_worktree(&repo, &path, Some(branch), true, None, lock)
+            .await
+            .unwrap();
+        let run = Run {
+            id: 3,
+            issue_key: "PROJ-1".into(),
+            agent: "one".into(),
+            state,
+            branch: "work/PROJ-1".into(),
+            worktree_path: path.display().to_string(),
+            terminal: None,
+            session_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            marked: false,
+        };
+        occupant(&config, &run).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unmarked_worktree_is_the_workspace_only_with_proof_that_its_start_made_it() {
+        use RunState::{Active, Claimed};
+        let own = "work/PROJ-1";
+        for (state, branch, lock) in [
+            (Claimed, own, Some("PROJ-1 #3")),
+            // An older version recorded that it had created the workspace.
+            (Active, own, None),
+        ] {
+            let found = found(state, branch, lock).await;
+            assert!(matches!(found, Occupant::Workspace), "{state:?} {lock:?}");
+        }
+        for (state, branch, lock, reason) in [
+            (Claimed, own, None, "nothing shows"),
+            (Claimed, own, Some("PROJ-1 #2"), "nothing shows"),
+            (Claimed, own, Some("mine"), "nothing shows"),
+            (Claimed, "other", Some("PROJ-1 #3"), "is not on branch"),
+            (Active, "other", None, "is not on branch"),
+        ] {
+            let Occupant::Unknown(why) = found(state, branch, lock).await else {
+                panic!("{state:?} {branch} {lock:?} was identified");
+            };
+            assert!(why.contains(reason), "{why}");
+            assert!(
+                why.contains("if it is yours, move it away, then run"),
+                "{why}"
+            );
+        }
+    }
 
     #[test]
     fn only_plain_keys_are_accepted() {

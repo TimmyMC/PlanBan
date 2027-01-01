@@ -1758,6 +1758,63 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     }
 
     #[test]
+    fn a_retried_start_leaves_the_operators_worktree_on_its_branch_alone() {
+        for args in [&["start", "PROJ-1"], &["release", "PROJ-1"]] {
+            let p = Project::new();
+            p.edit_config("git fetch origin main", "git fetch origin missing");
+            p.run(&["start", "PROJ-1"]).failure();
+            p.edit_config("git fetch origin missing", "git fetch origin main");
+            // The operator makes exactly what the start would have made.
+            let own = p.path("wt/PROJ-1");
+            let own = own.to_str().unwrap();
+            p.git("repo", &["worktree", "add", "-q", "-b", "work/PROJ-1", own]);
+
+            p.run(args).success();
+            assert!(!p.mark().exists(), "{args:?}");
+            let branch = p.git("wt/PROJ-1", &["branch", "--show-current"]);
+            assert_eq!(branch, "work/PROJ-1", "{args:?}");
+            if args[0] == "start" {
+                let cwd = PathBuf::from(p.panes()[0]["cwd"].as_str().unwrap());
+                assert!(cwd.ends_with("wt/PROJ-1-2"), "{cwd:?}");
+                // Releasing the start later does not touch it either.
+                p.rex(json!({"blocks": []}));
+                p.run(&["release", "PROJ-1"]).success();
+                assert!(!p.path("wt/PROJ-1-2").exists() && p.worktree_exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_interrupted_before_the_mark_is_recovered() {
+        for args in [&["start", "PROJ-1"], &["release", "PROJ-1"]] {
+            let p = Project::new();
+            // Git runs this at the end of `worktree add`. It makes writing the mark fail.
+            let hook = "#!/bin/sh\nmkdir \"$(git rev-parse --git-path clabby-run)\"\n";
+            p.write("repo/.git/hooks/post-checkout", hook);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let hook = p.path("repo/.git/hooks/post-checkout");
+                std::fs::set_permissions(hook, PermissionsExt::from_mode(0o755)).unwrap();
+            }
+            p.run(&["start", "PROJ-1"]).failure();
+            assert!(p.worktree_exists() && p.panes().is_empty());
+            std::fs::remove_dir(p.mark()).unwrap();
+            std::fs::remove_file(p.path("repo/.git/hooks/post-checkout")).unwrap();
+
+            p.run(args).success();
+            if args[0] == "start" {
+                assert_eq!(p.panes().len(), 1);
+                assert!(p.mark().is_file() && !p.path("wt/PROJ-1-2").exists());
+                assert!(!p.worktrees().contains("locked"));
+                p.rex(json!({"blocks": []}));
+                p.run(&["release", "PROJ-1"]).success();
+            }
+            p.assert_released();
+        }
+    }
+
+    #[test]
     fn a_start_continues_when_its_names_were_taken_meanwhile() {
         let p = Project::new();
         p.edit_config("git fetch origin main", "git fetch origin missing");
@@ -2052,6 +2109,18 @@ launch.two = ["agent-two", "Refine {{ key }}"]
             std::fs::remove_file(self.mark()).unwrap();
         }
 
+        /// As if the start stopped after git created the workspace.
+        fn stop_before_mark(&self) {
+            let label = std::cell::RefCell::new(String::new());
+            self.unmark(|run| {
+                run.state = clabby_core::model::RunState::Claimed;
+                *label.borrow_mut() = run.label();
+            });
+            let (path, label) = (self.path("wt/PROJ-1"), label.into_inner());
+            let lock = ["worktree", "lock", "--reason", &label];
+            self.git("repo", &[&lock[..], &[path.to_str().unwrap()]].concat());
+        }
+
         fn mark(&self) -> PathBuf {
             let file = self.git("wt/PROJ-1", &["rev-parse", "--git-path", "clabby-run"]);
             self.path("wt/PROJ-1").join(file)
@@ -2219,7 +2288,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     #[test]
     fn a_start_that_stopped_before_the_mark_continues_in_its_workspace() {
         let p = finished();
-        p.unmark(|run| run.state = clabby_core::model::RunState::Claimed);
+        p.stop_before_mark();
         p.run(&["start", "PROJ-1"]).success();
         assert_eq!(p.panes().len(), 1);
         assert!(!p.path("wt/PROJ-1-2").exists());
@@ -2229,7 +2298,7 @@ launch.two = ["agent-two", "Refine {{ key }}"]
     #[test]
     fn a_release_interrupted_after_an_interrupted_start_is_finished() {
         let p = finished();
-        p.unmark(|run| run.state = clabby_core::model::RunState::Claimed);
+        p.stop_before_mark();
         p.write("wt/PROJ-1/notes.txt", "unsaved");
         // As if Clabby stopped while it wrote the mark.
         std::fs::write(p.mark(), "").unwrap();

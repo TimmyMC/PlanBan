@@ -150,7 +150,7 @@ async fn full_pipeline() {
     init_git_repo(root).await;
 
     let wt_path = root.join("wt").join("PROJ-1");
-    let mut wt = git::add_worktree(root, &wt_path, Some("feature/PROJ-1"), true, None)
+    let mut wt = git::add_worktree(root, &wt_path, Some("feature/PROJ-1"), true, None, None)
         .await
         .unwrap();
     wt.issue_key = Some("PROJ-1".to_string());

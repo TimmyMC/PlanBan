@@ -32,7 +32,7 @@ async fn list_worktrees_reports_added_worktree_and_branch() {
     init_repo(root).await;
 
     let wt_path = root.join("wt-PROJ-1");
-    git::add_worktree(root, &wt_path, Some("feature/PROJ-1"), true, None)
+    git::add_worktree(root, &wt_path, Some("feature/PROJ-1"), true, None, None)
         .await
         .unwrap();
 

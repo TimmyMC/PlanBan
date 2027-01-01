@@ -372,8 +372,15 @@ async fn cmd_worktree(config: &Config, db: &Db, cmd: WorktreeCmd) -> Result<()> 
             };
             let branch_name = branch.unwrap_or_else(|| key.clone());
             let repo = config.repo_dir();
-            let mut wt =
-                git::add_worktree(&repo, &path, Some(&branch_name), true, base.as_deref()).await?;
+            let mut wt = git::add_worktree(
+                &repo,
+                &path,
+                Some(&branch_name),
+                true,
+                base.as_deref(),
+                None,
+            )
+            .await?;
             wt.issue_key = Some(key.clone());
             db.upsert_worktree(&wt).await?;
             println!(

@@ -18,15 +18,20 @@ async fn git(dir: &Path, args: &str) -> Result<CommandOutput> {
     run_capture(&cmd, None).await
 }
 
-/// Create a worktree for an issue. With `create_branch`, passes `-b <branch>`.
+/// Create a worktree for an issue. With `create_branch`, passes `-b <branch>`. With `lock`,
+/// git records that reason before it creates the folder, and keeps the worktree locked.
 pub async fn add_worktree(
     repo_dir: &Path,
     worktree_path: &Path,
     branch: Option<&str>,
     create_branch: bool,
     base: Option<&str>,
+    lock: Option<&str>,
 ) -> Result<Worktree> {
     let mut args = String::from("worktree add");
+    if let Some(reason) = lock {
+        args.push_str(&format!(" --lock --reason \"{reason}\""));
+    }
     if create_branch {
         if let Some(b) = branch {
             args.push_str(&format!(" -b {b}"));
@@ -134,20 +139,37 @@ async fn git_ok(dir: &Path, args: &str) -> Result<String> {
 
 /// The file in a worktree's own Git data that says which run it was made for. Git keeps it
 /// when the worktree moves and deletes it with the worktree.
-async fn mark_file(worktree: &Path) -> Result<PathBuf> {
-    let file = git_ok(worktree, "rev-parse --git-path clabby-run").await?;
+const MARK: &str = "clabby-run";
+
+/// The path of a file in a worktree's own Git data.
+async fn own_file(worktree: &Path, name: &str) -> Result<PathBuf> {
+    let file = git_ok(worktree, &format!("rev-parse --git-path {name}")).await?;
     Ok(worktree.join(file))
 }
 
 pub async fn mark(worktree: &Path, run: &str) -> Result<()> {
-    Ok(std::fs::write(mark_file(worktree).await?, run)?)
+    Ok(std::fs::write(own_file(worktree, MARK).await?, run)?)
 }
 
 /// The run that a worktree was marked with, if any.
 pub async fn marked(worktree: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(mark_file(worktree).await?) {
-        // Empty if Clabby stopped while writing it.
-        Ok(run) => Ok(Some(run).filter(|run| !run.is_empty())),
+    read_own(worktree, MARK).await
+}
+
+/// The reason a worktree is locked with, if any.
+pub async fn lock_reason(worktree: &Path) -> Result<Option<String>> {
+    read_own(worktree, "locked").await
+}
+
+pub async fn unlock(worktree: &Path) -> Result<()> {
+    let args = format!("worktree unlock \"{}\"", worktree.display());
+    git_ok(worktree, &args).await.map(|_| ())
+}
+
+async fn read_own(worktree: &Path, name: &str) -> Result<Option<String>> {
+    match std::fs::read_to_string(own_file(worktree, name).await?) {
+        // The mark is empty if Clabby stopped while writing it.
+        Ok(text) => Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
