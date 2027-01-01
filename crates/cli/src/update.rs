@@ -242,7 +242,7 @@ impl Updates {
     /// Tell the waiting process that this version works.
     pub fn started(&self) -> Result<()> {
         if self.opened.how != How::Normally {
-            File::create(started_file(&self.program, &self.opened.waiting))?;
+            File::create_new(started_file(&self.program, &self.opened.waiting))?;
         }
         Ok(())
     }
@@ -457,7 +457,14 @@ impl Lock {
             file.read_to_string(&mut failed)?;
             Ok(Lock { file, failed })
         };
-        open().with_context(|| format!("opening {}", path.display()))
+        let lock = open().with_context(|| format!("opening {}", path.display()))?;
+        // Check before installation so rollback can always record a failed build.
+        ensure!(
+            lock.failed.is_empty() || Sha256Hash::from_hex(&lock.failed).is_ok(),
+            "unrecognized update lock at {}",
+            path.display()
+        );
+        Ok(lock)
     }
 
     fn set_failed(&mut self, failed: &str) -> Result<()> {
@@ -469,8 +476,9 @@ impl Lock {
 
 /// Replace the program in one step, so that agents can run it at any time. Needs the lock.
 fn replace(program: &Path, new: &mut impl Read) -> Result<()> {
-    let path = program.with_extension("new");
-    let mut file = File::create(&path)?;
+    let staging = tempfile::tempdir_in(program.parent().context("missing program directory")?)?;
+    let path = staging.path().join("clabby.new");
+    let mut file = File::create_new(&path)?;
     std::io::copy(new, &mut file)?;
     #[cfg(unix)]
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -478,22 +486,72 @@ fn replace(program: &Path, new: &mut impl Read) -> Result<()> {
     drop(file);
     if cfg!(windows) {
         // Windows replaces the file of a running program only if that has another name too.
-        let free = old(program).find(|old| !old.exists());
-        fs::hard_link(program, free.context("no free name")?)?;
+        link_previous(program)?;
     }
-    fs::rename(&path, program).context("replacing the program")
+    fs::rename(path, program).context("replacing the program")
 }
 
-/// Names for replaced programs. One is in use for each open board at most.
-fn old(program: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    (0..100).map(|n| program.with_extension(format!("{n}.old")))
+// Hard links keep the same file ID. A copy at a reused name has a different
+// ID, and an in-place edit changes the checksum.
+fn link_id(path: &Path) -> Result<String> {
+    let file = File::open(path)?;
+    #[cfg(windows)]
+    let id = winapi_util::file::information(&file)?.file_index();
+    #[cfg(unix)]
+    let id = std::os::unix::fs::MetadataExt::ino(&file.metadata()?);
+    Ok(format!("{id:x}-{}", sha256_reader(file)?.to_hex()))
 }
 
-/// Remove what earlier updates left. Windows keeps the files of programs that still run.
+fn link_previous(program: &Path) -> Result<()> {
+    let id = link_id(program)?;
+    for n in 0..100 {
+        let path = program.with_added_extension(format!("clabby-{id}.{n}.old"));
+        match fs::hard_link(program, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => return Ok(result?),
+        }
+    }
+    bail!("no free name")
+}
+
+/// Only Windows needs links. Legacy numbered backups have no proof of ownership.
 fn sweep(program: &Path) {
-    for path in old(program) {
-        let _ = fs::remove_file(path);
+    if cfg!(windows) {
+        let _ = sweep_links(program);
     }
+}
+
+/// Match both the updater's name and the previous program's contents. Windows
+/// keeps links to running programs locked, so the next startup retries them.
+fn sweep_links(program: &Path) -> Result<()> {
+    let prefix = program.with_added_extension("clabby-");
+    let prefix = prefix
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("invalid program name")?;
+    for entry in fs::read_dir(program.parent().context("missing program directory")?)?.flatten() {
+        let name = entry.file_name();
+        let Some((id, index)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(prefix))
+            .and_then(|s| s.strip_suffix(".old"))
+            .and_then(|s| s.split_once('.'))
+        else {
+            continue;
+        };
+        if !index
+            .parse::<u8>()
+            .is_ok_and(|n| n < 100 && n.to_string() == index)
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let _lock = Lock::take(program)?;
+        if link_id(&entry.path()).is_ok_and(|actual| actual == id) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
 }
 
 fn started_file(program: &Path, waiting: &str) -> PathBuf {
@@ -509,7 +567,17 @@ pub fn supervise() -> Result<i32> {
 }
 
 fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> {
-    let waiting = std::process::id().to_string();
+    // A previous process with this PID may have left a marker. Choose once,
+    // before the board saves its state under the same ID for restarts.
+    let pid = std::process::id();
+    let mut waiting = pid.to_string();
+    for n in 1.. {
+        match started_file(program, &waiting).symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.into()),
+            Ok(_) => waiting = format!("{pid}-{n}"),
+        }
+    }
     let started = started_file(program, &waiting);
     let mut opened = format!("opened {waiting}");
     // The version before an update. Its open file stays readable after it was replaced.
@@ -518,16 +586,16 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
     let mut failed: Option<String> = None;
     loop {
         sweep(program);
-        let _ = fs::remove_file(&started);
         let current = File::open(program).context("opening Clabby")?;
         let board = Command::new(program).args(args).env(BOARD, &opened).spawn();
         let mut board = board.context("running the board");
         let mut works = || {
             let board = board.as_mut();
-            let works = board.is_ok_and(|board| starts(board, || started.exists(), limit));
-            let _ = fs::remove_file(&started);
+            let works = board.is_ok_and(|board| starts(board, || reported(&started), limit));
+            let _ = clear_report(&started);
             works
         };
+        let restarting = previous.is_some() || failed.is_some();
         if let Some(previous) = previous.take() {
             if !works() {
                 if let Ok(mut board) = board {
@@ -537,6 +605,7 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
                 crate::board::reset_terminal();
                 ratatui::restore();
                 failed = Some(go_back(program, previous, current).context("undoing an update")?);
+                clear_report(&started)?;
                 opened = format!("failed {waiting}");
                 continue;
             }
@@ -547,6 +616,11 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
             }
         }
         let ended = board?.wait()?;
+        // A restored board can report after the timeout. Never let a late
+        // marker vouch for the next update.
+        if restarting {
+            clear_report(&started)?;
+        }
         if ended.code() != Some(RESTART) {
             return Ok(ended.code().unwrap_or(1));
         }
@@ -556,6 +630,18 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
         // so this process has to restore it at the end.
         let _ = enable_raw_mode();
     }
+}
+
+fn reported(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+fn clear_report(path: &Path) -> Result<()> {
+    if reported(path) {
+        fs::remove_file(path).with_context(|| format!("clearing {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Wait until a program has started, or has ended without a problem.
@@ -592,12 +678,86 @@ pub(crate) mod tests {
     use serde_json::json;
     use sigstore_verify::trust_root::SigstoreInstance;
 
+    #[test]
+    fn opening_the_board_preserves_unrelated_backups() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby.exe");
+        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let started = started_file(&program, &std::process::id().to_string());
+        fs::write(&started, "mine").unwrap();
+        for name in ["clabby.0.old", "clabby.99.old"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let code = keep_open(
+            &program,
+            &["--list".into(), "nonexistent_test".into()],
+            START_LIMIT,
+        );
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(fs::read_to_string(started).unwrap(), "mine");
+        for name in ["clabby.0.old", "clabby.99.old"] {
+            assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn cleanup_preserves_a_reused_name_and_retries_the_other_link() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby.exe");
+        fs::write(&program, "previous").unwrap();
+        link_previous(&program).unwrap();
+        link_previous(&program).unwrap();
+        let name = format!("clabby-{}", link_id(&program).unwrap());
+        let reused = program.with_added_extension(format!("{name}.0.old"));
+        let other = program.with_added_extension(format!("{name}.1.old"));
+        fs::remove_file(&reused).unwrap();
+        fs::copy(&program, &reused).unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&other)
+                .unwrap()
+        };
+        sweep(&program);
+        assert!(other.exists());
+        #[cfg(windows)]
+        drop(held);
+        sweep_links(&program).unwrap();
+        assert!(!other.exists());
+        assert_eq!(fs::read_to_string(reused).unwrap(), "previous");
+    }
+
     /// Release 0.3.0 as GitHub published it.
     const MANIFEST: &[u8] = include_bytes!("../tests/release/release.json");
     const PROOF: &[u8] = include_bytes!("../tests/release/provenance.jsonl");
     /// The proof of a file of the GitHub CLI, which is just as valid, and the file's checksum.
     const OTHER: &str = "5260581d82409079b77fbd6dfb16e31566f57079fc7959cd0be27e915d2f357e";
     const OTHER_PROOF: &[u8] = include_bytes!("../tests/release/other-repository.jsonl");
+
+    #[test]
+    fn installing_preserves_an_existing_staging_file() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby.exe");
+        fs::write(&program, "previous").unwrap();
+        let staging = program.with_extension("new");
+        fs::write(&staging, "mine").unwrap();
+        replace(&program, &mut "next".as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(staging).unwrap(), "mine");
+    }
+
+    #[test]
+    fn an_unrecognized_lock_stops_the_update_before_installation() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby.exe");
+        let lock = program.with_extension("update");
+        fs::write(&lock, "mine").unwrap();
+        let result = Lock::take(&program);
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(lock).unwrap(), "mine");
+    }
 
     fn version(text: &str) -> Version {
         Version::parse(text).unwrap()
@@ -858,6 +1018,30 @@ pub(crate) mod tests {
         assert!(updates.check().await.unwrap().build.unwrap().is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_late_start_after_rollback_cannot_confirm_the_next_update() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby");
+        let old = r#"#!/bin/sh
+if [ "${CLABBY_BOARD% *}" = failed ]; then
+    if [ -e "$0.retried" ]; then exit 3; fi
+    touch "$0.retried"
+    sleep 1
+    touch "$0.${CLABBY_BOARD#* }.started"
+fi
+printf '#!/bin/sh\nexit 1\n' > "$0.next"
+chmod +x "$0.next"
+mv "$0.next" "$0"
+exit 75
+"#;
+        replace(&program, &mut old.as_bytes()).unwrap();
+        let ended = keep_open(&program, &[], Duration::from_millis(250));
+        let _ = disable_raw_mode();
+        assert_eq!(ended.unwrap(), 3);
+        assert_eq!(fs::read_to_string(program).unwrap(), old);
+    }
+
     /// The process that waits, with scripts in place of the board.
     #[cfg(unix)]
     #[test]
@@ -891,10 +1075,14 @@ pub(crate) mod tests {
                 fs::write(dir.path().join("log.wrong"), "").unwrap();
             }
             let args = [log.clone().into_os_string()];
+            let stale = started_file(&program, &std::process::id().to_string());
+            fs::write(&stale, "mine").unwrap();
             let ended = keep_open(&program, &args, Duration::from_secs(1)).unwrap();
+            assert_eq!(fs::read_to_string(&stale).unwrap(), "mine");
+            fs::remove_file(stale).unwrap();
             let _ = disable_raw_mode();
             let log = fs::read_to_string(log).unwrap();
-            let id = std::process::id().to_string();
+            let id = format!("{}-1", std::process::id());
             assert_eq!(
                 (ended, log.replace(&id, "ID")),
                 (code, expected.into()),

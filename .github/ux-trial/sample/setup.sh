@@ -4,6 +4,8 @@ set -eu
 cp /trial/.github/ux-trial/sample/agent.mjs /trial/agent.mjs
 # Screenshots of the box lack pictures. Without the size of a cell, Clabby shows labels as text.
 mv /trial/clabby /trial/clabby-program
+printf 'first copy' > /trial/clabby-program.0.old
+printf 'last copy' > /trial/clabby-program.99.old
 # The program as an installed release, which updates itself, and a newer one that a stand-in can
 # publish. Every text keeps its length, so the program still works.
 node -e '

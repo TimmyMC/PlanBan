@@ -160,6 +160,22 @@ fn board_survives_every_resize_and_leaves_nothing_behind() {
     }
 }
 
+#[test]
+fn opening_an_installed_board_leaves_backups_alone() {
+    let install = TempDir::new().unwrap();
+    let program = install.child("clabby");
+    put(program.path(), &release("0.1.0 (first1)"));
+    let backups = ["clabby.0.old", "clabby.99.old"];
+    for name in backups {
+        install.child(name).write_str(name).unwrap();
+    }
+    let board = Board::of(program.path(), PHONE);
+    board.ready();
+    for name in backups {
+        install.child(name).assert(name);
+    }
+}
+
 /// Boards of an installed program, 0.1.0, that gets this new version while they are open.
 /// Returns them once they show `news`, with their screens from before.
 fn update(next: &[u8], news: &str) -> (TempDir, [(Board, String); 2]) {

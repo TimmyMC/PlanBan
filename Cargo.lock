@@ -296,11 +296,13 @@ dependencies = [
  "serde_json",
  "sigstore-verify",
  "snapbox",
+ "tempfile",
  "tokio",
  "tokio-cron-scheduler",
  "tracing",
  "tracing-subscriber",
  "trycmd",
+ "winapi-util",
 ]
 
 [[package]]

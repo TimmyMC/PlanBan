@@ -176,9 +176,14 @@ test("a stand-in can wait, end and be closed", async () => {
 });
 
 test("an untouched board updates itself", async () => {
+  const checkBackups = () => {
+    assert.equal(inBox("cat", "/trial/clabby-program.0.old"), "first copy");
+    assert.equal(inBox("cat", "/trial/clabby-program.99.old"), "last copy");
+  };
   await use("open", { columns: 57, rows: 30 });
   await use("tap", { text: "+ Idea" });
   const open = await until("a tap opens a pane", (panes) => panes.includes("Refine a new idea"));
+  checkBackups();
   const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
   await use("press", { key: "ctrl+u", pane });
   await use("type", { text: "update", pane });
@@ -189,6 +194,7 @@ test("an untouched board updates itself", async () => {
     shown = (await use("look")).text;
   }
   assert.match(shown, /Updated to 0\.9\.0/);
+  checkBackups();
 
   await use("type", { text: "bad update", pane });
   await use("press", { key: "enter", pane });
@@ -200,6 +206,7 @@ test("an untouched board updates itself", async () => {
   }
   assert.match(noted, /^[0-9a-f]{64}$/);
   assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
+  checkBackups();
   await use("close_pane", { pane });
 });
 
