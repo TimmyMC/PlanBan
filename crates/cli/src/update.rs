@@ -591,17 +591,11 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
         let mut board = board.context("running the board");
         let mut works = || {
             let board = board.as_mut();
-            let reported = || {
-                started
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == 0)
-            };
-            let works = board.is_ok_and(|board| starts(board, reported, limit));
-            if reported() {
-                let _ = fs::remove_file(&started);
-            }
+            let works = board.is_ok_and(|board| starts(board, || reported(&started), limit));
+            let _ = clear_report(&started);
             works
         };
+        let restarting = previous.is_some() || failed.is_some();
         if let Some(previous) = previous.take() {
             if !works() {
                 if let Ok(mut board) = board {
@@ -611,6 +605,7 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
                 crate::board::reset_terminal();
                 ratatui::restore();
                 failed = Some(go_back(program, previous, current).context("undoing an update")?);
+                clear_report(&started)?;
                 opened = format!("failed {waiting}");
                 continue;
             }
@@ -621,6 +616,11 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
             }
         }
         let ended = board?.wait()?;
+        // A restored board can report after the timeout. Never let a late
+        // marker vouch for the next update.
+        if restarting {
+            clear_report(&started)?;
+        }
         if ended.code() != Some(RESTART) {
             return Ok(ended.code().unwrap_or(1));
         }
@@ -630,6 +630,18 @@ fn keep_open(program: &Path, args: &[OsString], limit: Duration) -> Result<i32> 
         // so this process has to restore it at the end.
         let _ = enable_raw_mode();
     }
+}
+
+fn reported(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+fn clear_report(path: &Path) -> Result<()> {
+    if reported(path) {
+        fs::remove_file(path).with_context(|| format!("clearing {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Wait until a program has started, or has ended without a problem.
@@ -1004,6 +1016,30 @@ pub(crate) mod tests {
         Lock::take(&program).unwrap().set_failed(&failed).unwrap();
         assert!(!updates.install().unwrap());
         assert!(updates.check().await.unwrap().build.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_start_after_rollback_cannot_confirm_the_next_update() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("clabby");
+        let old = r#"#!/bin/sh
+if [ "${CLABBY_BOARD% *}" = failed ]; then
+    if [ -e "$0.retried" ]; then exit 3; fi
+    touch "$0.retried"
+    sleep 1
+    touch "$0.${CLABBY_BOARD#* }.started"
+fi
+printf '#!/bin/sh\nexit 1\n' > "$0.next"
+chmod +x "$0.next"
+mv "$0.next" "$0"
+exit 75
+"#;
+        replace(&program, &mut old.as_bytes()).unwrap();
+        let ended = keep_open(&program, &[], Duration::from_millis(250));
+        let _ = disable_raw_mode();
+        assert_eq!(ended.unwrap(), 3);
+        assert_eq!(fs::read_to_string(program).unwrap(), old);
     }
 
     /// The process that waits, with scripts in place of the board.
