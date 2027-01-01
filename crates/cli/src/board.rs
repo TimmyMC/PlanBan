@@ -3586,7 +3586,7 @@ idea = { one = ["one"] }
         let project = install.path().join("clabby.toml");
         let pinned = project.clone();
         updates.reopens = Box::new(move || {
-            anyhow::ensure!(pinned.exists(), "the project is gone");
+            anyhow::ensure!(pinned.exists(), "restore clabby.toml");
             Ok(())
         });
         // An older message must not hide it.
@@ -3599,7 +3599,7 @@ idea = { one = ["one"] }
             b.screen.shows(20, &["an older message"]).await;
             skip(UNTOUCHED).await;
             b.screen
-                .shows(20, &["could not update: the project is gone"])
+                .shows(20, &["could not update: restore clabby.toml"])
                 .await;
             std::fs::write(&project, "").unwrap();
             skip(UNTOUCHED).await;

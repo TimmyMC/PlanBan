@@ -296,9 +296,11 @@ fn a_board_whose_project_is_gone_says_so_and_opens_no_other() {
     board.add_nearer_project();
     std::fs::remove_file(board.0.child("jira/clabby.toml")).unwrap();
     put(program.path(), &release("0.2.0 (second)"));
-    let news = "could not update: the project is gone: ";
-    let screen = board.wait_for(100, news, |screen| screen.contains(news));
-    assert!(screen.contains("jira/clabby.toml"), "{screen}");
+    let news = "could not update: restore clabby.toml";
+    board.wait_for(100, news, |screen| screen.contains(news));
+    let log = board.0.child("jira/.clabby/clabby.log");
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    assert!(log.contains("jira/clabby.toml is missing"), "{log}");
     board.assert_nearer_project_is_closed();
 }
 

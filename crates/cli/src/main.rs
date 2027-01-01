@@ -23,7 +23,7 @@ mod workspace;
 
 use std::path::Path;
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::Parser;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -53,8 +53,11 @@ fn main() -> Result<()> {
     }
     let config = cli.config.clone();
     let reopens = move || {
-        if let Some(path) = &config {
-            ensure!(path.exists(), "the project is gone: {}", path.display());
+        if let Some(path) = config.as_deref().filter(|path| !path.exists()) {
+            // The board shows only what to do, and the log also the path.
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let restore = anyhow!("restore {}", name.to_string_lossy());
+            return Err(restore.context(format!("{} is missing", path.display())));
         }
         load_config(config.as_deref()).map(drop)
     };
