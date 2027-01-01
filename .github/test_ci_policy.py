@@ -235,12 +235,12 @@ class Reviewer(unittest.TestCase):
 class InvalidApproval(unittest.TestCase):
     """Runs the reviewer's real verification step, with stand-ins for gh and the policy."""
     FAKES = """
-        python3() { [ -z "$RESULT" ] || { echo "$RESULT"; return; }; return 1; }
+        python3() { [ -n "$RESULT" ] && echo "$RESULT"; }
         gh() {
           case "$*" in
             *dismissals*) echo "DISMISSED $*" ;;
-            *'"APPROVED"'*) echo 7 ;;
-            *'"CHANGES_REQUESTED"'*) echo 8 ;;
+            *'.user.login == "claude[bot]" and .state == "APPROVED"'*) echo 7 ;;
+            *'.user.login == "claude[bot]" and .state == "CHANGES_REQUESTED"'*) echo 8 ;;
           esac
         }
     """
@@ -259,7 +259,9 @@ class InvalidApproval(unittest.TestCase):
         self.assertEqual(self.verify("", "true"), (1, ["7"]))
         self.assertEqual(self.verify("", "false"), (1, []))
         self.assertEqual(self.verify("APPROVED", "false"), (0, []))
-        self.assertEqual(self.verify("COMMENTED", "true"), (0, ["8"]))
+        # Also when another review on the commit is valid.
+        self.assertEqual(self.verify("CHANGES_REQUESTED", "true"), (0, ["7"]))
+        self.assertEqual(self.verify("COMMENTED", "true"), (0, ["7", "8"]))
 
 
 class Requeue(unittest.TestCase):

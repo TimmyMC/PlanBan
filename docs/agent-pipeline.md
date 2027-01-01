@@ -250,7 +250,8 @@ Claude waits for passing CI and CodeQL on the selected commit. CodeQL doesn't sc
 Dependabot pushes, so there Claude waits only for CI. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. When [the owner must decide](#gates), Claude comments instead, and its earlier
-request for changes is dismissed. If the owner already approved, the reviewer skips redundant work.
+request for changes is dismissed. An approval that only the owner may give is dismissed too.
+Without a valid verdict, the review is [requested again](#resilience-to-claude-usage-limits). If the owner already approved, the reviewer skips redundant work.
 
 ### What it checks
 

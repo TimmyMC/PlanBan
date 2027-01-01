@@ -463,13 +463,9 @@ jobs:
                   -f event=DISMISS -f message="$2"
               done
           }
-          if ! result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$HUMAN"); then
-            # GitHub counts an approval that only the owner may give, and then the PR gets no new review.
-            if [ "$HUMAN" = true ]; then
-              withdraw '.state == "APPROVED"' "Only the owner may approve this change."
-            fi
-            exit 1
-          fi
+          # GitHub counts an approval that only the owner may give, and then the PR gets no new review.
+          if [ "$HUMAN" = true ]; then withdraw '.state == "APPROVED"' "Only the owner may approve this change."; fi
+          result=$(python3 .github/ci_policy.py verify "$PR" "$HEAD_SHA" "$HUMAN")
           echo "Verified Claude review: $result"
           case "$result" in
             APPROVED) add=review:passed; remove=review:changes-requested ;;
