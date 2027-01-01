@@ -232,6 +232,36 @@ class Reviewer(unittest.TestCase):
         self.assertIsNone(verdict([review], "abc", True))
 
 
+class InvalidApproval(unittest.TestCase):
+    """Runs the reviewer's real verification step, with stand-ins for gh and the policy."""
+    FAKES = """
+        python3() { [ -z "$RESULT" ] || { echo "$RESULT"; return; }; return 1; }
+        gh() {
+          case "$*" in
+            *dismissals*) echo "DISMISSED $*" ;;
+            *'"APPROVED"'*) echo 7 ;;
+            *'"CHANGES_REQUESTED"'*) echo 8 ;;
+          esac
+        }
+    """
+
+    def verify(self, result, human):
+        """Its exit code and the reviews it withdrew."""
+        workflow = (Path(__file__).parent / "workflows/agent-review.yml").read_text(encoding="utf-8")
+        step = re.search(r"- name: Verify the installed App submitted.*?\n +run: \|\n(.*?)\n\n", workflow, re.S)[1]
+        env = dict(os.environ, GH_REPO="o/r", PR="5", HEAD_SHA="abc", OWNER="o", HUMAN=human, RESULT=result)
+        ran = subprocess.run([shutil.which("bash"), "-c", textwrap.dedent(self.FAKES) + textwrap.dedent(step)], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        return ran.returncode, re.findall("^DISMISSED .*/reviews/(.)/dismissals", ran.stdout, re.M)
+
+    def test_an_approval_that_only_the_owner_may_give_is_withdrawn(self):
+        # GitHub would count it, and an approved PR gets no other review.
+        self.assertEqual(self.verify("", "true"), (1, ["7"]))
+        self.assertEqual(self.verify("", "false"), (1, []))
+        self.assertEqual(self.verify("APPROVED", "false"), (0, []))
+        self.assertEqual(self.verify("COMMENTED", "true"), (0, ["8"]))
+
+
 class Requeue(unittest.TestCase):
     BOT = "github-actions[bot]"
 
