@@ -77,8 +77,6 @@ const RELEASE: Duration = Duration::from_secs(60 * 60);
 const UNTOUCHED: Duration = Duration::from_secs(60);
 /// How long the board says that it was updated.
 const BRIEFLY: Duration = Duration::from_secs(10);
-/// Starts the message about an update that could not be installed.
-const NOT_UPDATED: &str = "could not update: ";
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -221,6 +219,7 @@ where
     let mut checks = Timer::new();
     let mut started = false;
     let mut tried = used;
+    let mut not_updated: Option<String> = None;
     match updates.as_ref().map(|u| (u.opened().how, u)) {
         Some((How::Updated, updates)) => board.updated = Some(updates.updated()),
         Some((How::Failed, updates)) => {
@@ -288,8 +287,10 @@ where
             if now >= used.max(tried) + UNTOUCHED && !busy && input.is_empty() {
                 let installed = updates.install();
                 log::outcome("installing an update", None, None, &installed);
-                let own = |notice: &mut String| notice.starts_with(NOT_UPDATED);
-                board.notice.take_if(own);
+                if installed.is_ok() {
+                    let over = not_updated.take();
+                    board.notice.take_if(|n| over.as_ref() == Some(n));
+                }
                 match installed {
                     Ok(true) => {
                         board
@@ -303,8 +304,13 @@ where
                     Ok(false) => {}
                     Err(e) => {
                         tried = now;
-                        let failed = || format!("{NOT_UPDATED}{e:#}");
-                        board.notice.get_or_insert_with(failed);
+                        // The log has the rest. A desktop shows only one line.
+                        let failed = Some(format!("could not update: {}", e.root_cause()));
+                        // The same failure must not cover newer messages.
+                        if board.notice.is_none() || not_updated != failed {
+                            board.notice.clone_from(&failed);
+                        }
+                        not_updated = failed;
                     }
                 }
             }
@@ -3575,15 +3581,26 @@ idea = { one = ["one"] }
         let git = clabby_core::runner::run_capture("git init -q", Some(&b.config.root_dir)).await;
         assert!(git.unwrap().success());
         let install = assert_fs::TempDir::new().unwrap();
-        let mut updates = update::tests::offline(install.path(), How::Normally);
+        let mut updates = update::tests::offline(install.path(), How::Updated);
         updates.build = Some(b"new".to_vec());
         let project = install.path().join("clabby.toml");
         let pinned = project.clone();
-        updates.reopens = Box::new(move || Ok(std::fs::metadata(&pinned).map(drop)?));
+        updates.reopens = Box::new(move || {
+            anyhow::ensure!(pinned.exists(), "the project is gone");
+            Ok(())
+        });
+        // An older message must not hide it.
+        let mut before = board();
+        before.notice = Some("an older message".to_owned());
+        let kept = saved_file(&b.config).with_extension("1.json");
+        save(&kept, &before.keep(Saved::default(), None)).unwrap();
         let script = async {
             b.opened().await;
+            b.screen.shows(20, &["an older message"]).await;
             skip(UNTOUCHED).await;
-            b.screen.shows(20, &[NOT_UPDATED]).await;
+            b.screen
+                .shows(20, &["could not update: the project is gone"])
+                .await;
             std::fs::write(&project, "").unwrap();
             skip(UNTOUCHED).await;
         };
@@ -3592,7 +3609,7 @@ idea = { one = ["one"] }
             .screen
             .play_installed(input, config, db, Some(updates), script);
         assert_eq!(play.await, End::Restart);
-        let kept: Kept = load_saved(&saved_file(config).with_extension("1.json"));
+        let kept: Kept = load_saved(&kept);
         assert_eq!(kept.notice, None, "that failure is over");
     }
 

@@ -186,16 +186,22 @@ test("an untouched board updates itself", async () => {
   checkBackups();
   const [pane] = open.split("\n").find((line) => line.includes("Refine a new idea")).split(":");
   await use("press", { key: "ctrl+u", pane });
+  const say = async (text) => {
+    await use("type", { text, pane });
+    await use("press", { key: "enter", pane });
+  };
+  await say("nearer");
   // It can't report its start at first, which must not undo it.
-  await use("type", { text: "late update", pane });
-  await use("press", { key: "enter", pane });
+  await say("late update");
   let shown = "";
   for (let i = 0; i < 90 && !shown.includes("Updated to"); i++) {
     await new Promise((next) => setTimeout(next, 1000));
     shown = (await use("look")).text;
   }
   assert.match(shown, /Updated to 0\.9\.0/);
-  const data = "/trial/docs/examples/jira/.clabby";
+  const project = "/trial/docs/examples/jira";
+  assert.equal(inBox("ls", "-A", `${project}/below`).trim(), "clabby.toml", "no board opened the nearer project");
+  const data = `${project}/.clabby`;
   let reported = false;
   for (let i = 0; i < 60 && !reported; i++) {
     await new Promise((next) => setTimeout(next, 1000));
@@ -209,8 +215,7 @@ test("an untouched board updates itself", async () => {
   assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
   checkBackups();
 
-  await use("type", { text: "bad update", pane });
-  await use("press", { key: "enter", pane });
+  await say("bad update");
   // The first board that nobody touches tries it, puts the working one back and notes the bad one.
   let noted = "";
   for (let i = 0; i < 90 && !noted; i++) {
@@ -220,6 +225,16 @@ test("an untouched board updates itself", async () => {
   assert.match(noted, /^[0-9a-f]{64}$/);
   assert.match(inBox("/trial/clabby-program", "--version"), /0\.9\.0/);
   checkBackups();
+
+  await say("no project");
+  await say("update");
+  for (let i = 0; i < 90 && !shown.includes("could not update"); i++) {
+    await new Promise((next) => setTimeout(next, 1000));
+    shown = (await use("look")).text;
+  }
+  assert.match(shown, /could not update/);
+  assert.equal(inBox("ls", "-A", `${project}/below`).trim(), "clabby.toml", "no board opened the nearer project");
+  await say("project");
   await use("close_pane", { pane });
 });
 

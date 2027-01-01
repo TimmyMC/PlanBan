@@ -23,7 +23,7 @@ mod workspace;
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use clap::Parser;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -52,7 +52,12 @@ fn main() -> Result<()> {
         }
     }
     let config = cli.config.clone();
-    let reopens = move || load_config(config.as_deref()).map(drop);
+    let reopens = move || {
+        if let Some(path) = &config {
+            ensure!(path.exists(), "the project is gone: {}", path.display());
+        }
+        load_config(config.as_deref()).map(drop)
+    };
     start(cli, Updates::new(opened, reopens))
 }
 

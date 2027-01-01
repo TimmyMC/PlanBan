@@ -66,6 +66,12 @@ impl Board {
         file.write_str(&nearer).unwrap();
     }
 
+    /// A project that was opened has a database.
+    fn assert_nearer_project_is_closed(&self) {
+        let data = self.0.child("jira/below/.clabby");
+        assert!(!data.exists(), "a board opened the nearer project");
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut tmux = Command::new("tmux");
         tmux.args(["-u", "-f", "/dev/null", "-S"])
@@ -262,6 +268,7 @@ fn untouched_boards_restart_into_an_update_as_they_were() {
         board.wait(&format!("the same as before:\n{before}\n"), |s| {
             shown(s) == shown(before)
         });
+        board.assert_nearer_project_is_closed();
     }
     assert_eq!(files(&install), ["clabby", "clabby.update"]);
     assert_eq!(
@@ -289,10 +296,10 @@ fn a_board_whose_project_is_gone_says_so_and_opens_no_other() {
     board.add_nearer_project();
     std::fs::remove_file(board.0.child("jira/clabby.toml")).unwrap();
     put(program.path(), &release("0.2.0 (second)"));
-    let news = "could not update: ";
+    let news = "could not update: the project is gone: ";
     let screen = board.wait_for(100, news, |screen| screen.contains(news));
     assert!(screen.contains("jira/clabby.toml"), "{screen}");
-    assert!(screen.contains("Acme / Jira"), "{screen}");
+    board.assert_nearer_project_is_closed();
 }
 
 #[test]
