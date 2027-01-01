@@ -176,6 +176,7 @@ It pretends to work on whatever you type. It also knows:
   offline     makes the issue tracker fail until you type online
   update      installs a newer version of Clabby
   bad update  installs one that does not start
+  backups     shows the two backups beside Clabby
   exit        ends${mode === "start" ? "\n  requeue     returns the issue to To Do and ends, keeping work\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
 const input = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
@@ -205,6 +206,12 @@ for await (const line of input) {
     stop(`The issue tracker is ${text}.`);
   } else if (text === "update" || text === "bad update") {
     update(text === "update");
+  } else if (text === "backups") {
+    stop([0, 99].map((n) => {
+      const name = `clabby-program.${n}.old`;
+      const file = new URL(name, import.meta.url);
+      return `${name} = ${existsSync(file) ? readFileSync(file, "utf8") : "missing"}`;
+    }).join("\n"));
   } else if (text === "ask" || text === "permission") {
     if (merged && text === "permission") say("May I run the final checks? Type finish to allow and finish.");
     else say(text === "ask" ? "Which color do you prefer?" : "May I delete the folder build/? (yes/no)");

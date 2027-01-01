@@ -7,6 +7,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+test("backups shows the actual contents and missing files beside the program", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-backups-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  writeFileSync(join(root, "clabby-program.0.old"), "my copy");
+  const output = execFileSync(process.execPath, [agent, "helper", "refine"], {
+    input: "backups\nexit\n", encoding: "utf8", env: { ...process.env, CLABBY: "" },
+  });
+  assert.match(output, /clabby-program\.0\.old = my copy/);
+  assert.match(output, /clabby-program\.99\.old = missing/);
+});
+
 test("requeue returns the issue to To Do and ends the stand-in", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "trial-requeue-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
