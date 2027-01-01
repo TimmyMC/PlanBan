@@ -14,9 +14,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { reassess } from "./reassess.mjs";
 import { APPROVAL_FIELDS, approved, autoStart } from "../docs/examples/github-live/approved.mjs";
 
-const FIELDS = `number state body createdAt author { __typename login }
+const FIELDS = `number state title body createdAt author { __typename login }
   labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
   blockedBy(first: 100) { nodes { state number url } pageInfo { hasNextPage } }
   ${APPROVAL_FIELDS}`;
@@ -25,6 +26,8 @@ const PRIORITIES = ["priority:critical", "priority:high", "priority:medium", "pr
 const args = process.argv.slice(2);
 const at = args.indexOf("--fixture"); // offline tests replace every GitHub read
 const fixture = at < 0 ? null : JSON.parse(readFileSync(args.splice(at, 2)[1], "utf8"));
+const reviewAt = args.indexOf("--reassess");
+const reviewer = reviewAt < 0 ? null : args.splice(reviewAt, 2)[1];
 
 const autoAt = args.indexOf("--auto");
 const auto = autoAt >= 0 && Boolean(args.splice(autoAt, 1));
@@ -172,9 +175,10 @@ function occupied(source, { key, branch, worktree }) {
   try {
     const files = changedFiles(worktree);
     if (source.hasOpenPull(branch)) return { key, files };
-    const listed = likelyFiles(source.issue(Number(key.replace("GH-", ""))));
+    const issue = source.issue(Number(key.replace("GH-", "")));
+    const listed = likelyFiles(issue);
     if (!listed.length) return { key, problem: `running ${key} lists no likely files.` };
-    return { key, files: [...listed, ...files] };
+    return { key, issue, changed: files, files: [...listed, ...files] };
   } catch (error) {
     return { key, problem: `cannot read the files of running ${key}: ${error.message.trim()}` };
   }
@@ -216,13 +220,21 @@ try {
     : source.ready().sort((a, b) => priority(a) - priority(b) || a.createdAt.localeCompare(b.createdAt));
   let active; // read only once an issue could start
   const result = { key: null, waiting: {} };
+  const predictions = [];
   const keys = running.map(({ key }) => short(key)).join(", ");
   const capacity = keys ? `Full capacity · ${keys}` : "Automatic starts disabled";
   for (const issue of candidates) {
     if (!issue) throw new Error(`cannot read #${target}`);
-    let reason =
-      rejection(source, trusted, admins, issue) ??
-      conflict(issue, (active ??= running.map((run) => occupied(source, run))));
+    let reason = rejection(source, trusted, admins, issue);
+    if (!reason) {
+      active ??= running.map((run) => occupied(source, run));
+      reason = conflict(issue, active);
+      // Only a prediction can be reconsidered. Check every path against actual edits.
+      if (reason && reviewer && report === "--report" && active.length === 1 && active[0].issue &&
+          !conflict(issue, [{ key: active[0].key, files: active[0].changed }])) {
+        predictions.push(issue);
+      }
+    }
     // A free slot won't clear a dependency or a conflict.
     if (report === "--full") {
       if (!reason) {
@@ -245,6 +257,7 @@ try {
     console.error(`${target ? "REJECTED" : "skipped"} #${issue.number}: ${reason}`);
     if (target) process.exitCode = 1;
   }
+  if (!result.key && predictions.length) reassess(reviewer, active[0], predictions, result);
   if (report) console.log(JSON.stringify(result));
 } catch (error) {
   console.error(error.message);
