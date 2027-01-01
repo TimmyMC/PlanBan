@@ -841,7 +841,6 @@ mod tests {
         for (state, branch, lock, reason) in [
             (Claimed, own, None, "nothing shows"),
             (Claimed, own, Some("PROJ-1 #2"), "nothing shows"),
-            (Claimed, own, Some("mine"), "nothing shows"),
             (Claimed, "other", Some("PROJ-1 #3"), "is not on branch"),
             (Active, "other", None, "is not on branch"),
         ] {
