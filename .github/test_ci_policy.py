@@ -84,7 +84,7 @@ class Reviewer(unittest.TestCase):
 
     def test_a_reviewed_pr_does_not_hold_up_the_next_until_it_changes(self):
         def by(login, commit):
-            return [dict(author={"login": login}, commit={"oid": commit})]
+            return [dict(author={"login": login}, commit={"oid": commit}, state="CHANGES_REQUESTED", body="")]
         newer = dict(self.PR, number=9)
         self.assertEqual(next_unreviewed([newer, self.PR]), 5)
         self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=by("claude", "abc"))]), 9)
@@ -93,6 +93,22 @@ class Reviewer(unittest.TestCase):
         self.assertIsNone(next_unreviewed([]))
         fork = dict(self.PR, isCrossRepository=True, labels=[{"name": "agent-review"}])
         self.assertEqual(next_unreviewed([fork, newer]), 9)
+
+    def test_only_a_verdict_stops_requests_for_a_review(self):
+        def requested(*reviews, guard="SUCCESS"):
+            reviews = [dict(author={"login": "claude"}, commit={"oid": "abc"}, state=state, body=body) for state, body in reviews]
+            # Without a name, like a commit status.
+            checks = [*self.GREEN, dict(context="other", state="SUCCESS"), dict(name="Gate integrity", conclusion=guard)]
+            return next_unreviewed([dict(self.PR, reviews=reviews, statusCheckRollup=checks)]) == 5
+        stray, asks, approved = ("COMMENTED", "Fine."), ("COMMENTED", "@TimmyMC Runs fewer sessions."), ("APPROVED", "")
+        for reviews in ([stray], [approved, ("DISMISSED", "")]):
+            self.assertTrue(requested(*reviews), reviews)
+        for reviews in ([asks], [("CHANGES_REQUESTED", "")], [approved], [asks, stray]):
+            self.assertFalse(requested(*reviews), reviews)
+        # The owner decides what the guard found, or may have found.
+        for guard in ("FAILURE", "CANCELLED", ""):
+            self.assertTrue(requested(approved, guard=guard), guard)
+            self.assertFalse(requested(asks, guard=guard), guard)
 
     def test_each_waiting_pr_is_requested_once(self):
         prs = [dict(self.PR, number=n, headRefOid=f"head{n}") for n in (3, 1, 2)]

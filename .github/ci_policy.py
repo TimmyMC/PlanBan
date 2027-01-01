@@ -50,12 +50,16 @@ def wants_trial(pr):
 
 
 def next_unreviewed(prs, tried=()):
-    """The oldest green PR that wants a review and has none from Claude on its last commit.
+    """The oldest green PR that wants a review and has no verdict from Claude on its last commit.
     Commits in `tried` are left out, so a review that keeps failing isn't requested in a loop.
     Forks are left out, because a requested run doesn't check who pushed the commit."""
     def reviewed(pr):
-        return any(r["author"]["login"] == "claude" and r["commit"]["oid"] == pr["headRefOid"]
-                   for r in pr["reviews"])
+        # Unless the guard is known to have passed, an approval may still need the owner.
+        guard = {c["conclusion"] for c in pr["statusCheckRollup"] if c.get("name") == "Gate integrity"}
+        # `gh pr list` leaves the "[bot]" out of Claude's login.
+        reviews = [dict(user={"login": r["author"]["login"] + "[bot]"}, commit_id=r["commit"]["oid"],
+                        state=r["state"], body=r["body"]) for r in pr["reviews"]]
+        return verdict(reviews, pr["headRefOid"], human=guard != {"SUCCESS"})
     return min((pr["number"] for pr in prs if wants_review(pr) and not pr["isCrossRepository"] and not reviewed(pr)
                 and pr["headRefOid"] not in tried and review_ready(pr, pr["headRefOid"])), default=None)
 

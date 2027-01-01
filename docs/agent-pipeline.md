@@ -471,7 +471,7 @@ loosening depends on Claude's review (see the residual risks).
 Triggers are **hooks** (issue/PR events), serialized through one repo-wide `agents-global`
 concurrency group so **at most one model session runs at a time** — the main lever against
 bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
-finished run requests a review for the oldest green PR without one (`agent-next.yml`). After
+finished run requests a review for the oldest green PR without a verdict (`agent-next.yml`). After
 `ATTEMPT_CAP` (3) failed reviews of the same commit it stops requesting that one and asks the owner
 once on the PR. A new commit starts the count again. A failure that used no tokens, as at the usage
 limit, doesn't count.
