@@ -306,13 +306,14 @@ fn moved(status: &str) -> Error {
 
 /// An agent must never run in a folder that is not the run's workspace.
 async fn check_workspace(config: &Config, run: &Run) -> Result<()> {
+    let leaves = format!(
+        "ends this start and leaves that folder alone. It is at {}",
+        run.worktree_path
+    );
     let (problem, effect) = match occupant(config, run).await? {
         Occupant::Workspace => return Ok(()),
         Occupant::Nothing => ("its folder is missing", "discards this start"),
-        Occupant::Other => (
-            "another worktree is in its folder",
-            "ends this start and leaves that folder alone",
-        ),
+        Occupant::Other => ("another worktree is in its folder", leaves.as_str()),
         Occupant::Unknown(why) => return Err(Error::other(why)),
     };
     Err(Error::other(format!(

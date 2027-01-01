@@ -53,6 +53,18 @@ if (name === "fetch") {
   process.exit();
 }
 
+const next = new URL("next-start", import.meta.url);
+if (name === "refresh") {
+  const fails = existsSync(next);
+  if (fails) {
+    rmSync(next);
+    // As if the operator made it by hand after the failure.
+    git("worktree", "add", "-q", "-b", ...process.argv.slice(3), "origin/trunk");
+    console.error("the stand-in was told to fail it");
+  } else git("fetch", "-q", "origin", "trunk");
+  process.exit(fails ? 1 : 0);
+}
+
 const report = (state) => process.stdout.write(`\x1b]7501;state=${state}:app=stand-in\x1b\\`);
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 const say = (text) => console.log(`\n${text}\n`);
@@ -155,6 +167,16 @@ function replace() {
   process.exit();
 }
 
+// Git runs this once it has created the workspace, while Clabby still waits for it.
+const kill = `#!/bin/sh
+rm "$0"
+p=$PPID
+while [ "$p" -gt 1 ]; do
+  case "$(cat "/proc/$p/comm")" in clabby*) kill -9 "$p"; break ;; esac
+  p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status")
+done
+`;
+
 // Put a new version in place, like another board of the same install does.
 function update(works) {
   const [program, next] = ["/trial/clabby-program", "/trial/clabby-new"];
@@ -174,6 +196,8 @@ It pretends to work on whatever you type. It also knows:
   permission  waits for a permission
   report STEP reports a step, such as fixing-checks, waiting-checks or needs-approval
   offline     makes the issue tracker fail until you type online
+  fail start  makes the next start fail, then puts the operator's own worktree on its branch and folder
+  kill start  kills Clabby during the next start, once the workspace exists
   update      installs a newer version of Clabby
   bad update  installs one that does not start
   exit        ends${mode === "start" ? "\n  requeue     returns the issue to To Do and ends, keeping work\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
@@ -203,6 +227,12 @@ for await (const line of input) {
     if (text === "offline") writeFileSync(offline, "");
     else rmSync(offline, { force: true });
     stop(`The issue tracker is ${text}.`);
+  } else if (text === "fail start") {
+    writeFileSync(next, "");
+    stop("The next start fails. Start the same issue again after that.");
+  } else if (text === "kill start") {
+    writeFileSync(git("rev-parse", "--path-format=absolute", "--git-path", "hooks/post-checkout"), kill, { mode: 0o755 });
+    stop("The next start is killed, and a board with it if it starts the issue itself. Start the same issue again after that.");
   } else if (text === "update" || text === "bad update") {
     update(text === "update");
   } else if (text === "ask" || text === "permission") {

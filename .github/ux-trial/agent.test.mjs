@@ -143,6 +143,31 @@ test("the merged agent keeps working until permission and completion", async (t)
   assert.deepEqual(JSON.parse(readFileSync(issues)), [{ key: "PROJ-61" }]);
 });
 
+test("an agent can make the next start fail or be killed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "trial-next-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, "agent.mjs");
+  copyFileSync(new URL("sample/agent.mjs", import.meta.url), agent);
+  const cwd = join(root, "repo");
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  mkdirSync(cwd);
+  git("init", "-q", "-b", "trunk");
+  git("-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "sample");
+  git("remote", "add", "origin", cwd);
+  git("fetch", "-q");
+  const child = spawn(process.execPath, [agent, "helper", "start", "PROJ-58"], { cwd, timeout: 30_000, env: { ...process.env, CLABBY: "" } });
+  const closed = once(child, "close");
+  const told = ["fail start", "kill start", "exit"];
+  for await (const chunk of child.stdout) if (`${chunk}`.endsWith("> ")) child.stdin.write(`${told.shift()}\n`);
+  assert.deepEqual(await closed, [0, null]);
+  assert.match(readFileSync(join(cwd, ".git/hooks/post-checkout"), "utf8"), /kill -9/);
+  rmSync(join(cwd, ".git/hooks/post-checkout"));
+  const refresh = () => execFileSync(process.execPath, [agent, "refresh", "work/PROJ-1", join(root, "wt")], { cwd, stdio: "pipe" });
+  assert.throws(refresh, /told to fail/);
+  assert.match(git("worktree", "list"), /\[work\/PROJ-1\]/);
+  refresh(); // only the next one fails
+});
+
 test("an agent can leave the operator's own worktree in its place", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "trial-replace-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

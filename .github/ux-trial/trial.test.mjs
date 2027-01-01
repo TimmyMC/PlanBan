@@ -74,20 +74,44 @@ test("a worktree of the operator's own in a workspace's place gets no agent and 
     }
     assert.ok(shown.includes(done), shown);
   };
+  const git = (...args) => inBox("git", "-C", "/trial/docs/examples/jira", ...args);
   await run("start PROJ-58", "Started helper on PROJ-58");
   const open = await until("the agent rests", (panes) => /PROJ-58 #\d+ \(.*done\)/.test(panes));
   const [pane] = open.split("\n").find((line) => line.includes("PROJ-58 #")).split(":");
-  await use("type", { text: "replace", pane });
-  await use("press", { key: "enter", pane });
+  const tell = async (text) => {
+    await use("type", { text, pane });
+    await use("press", { key: "enter", pane });
+    await new Promise((next) => setTimeout(next, 1000));
+  };
+  const worktrees = () => git("worktree", "list", "--porcelain");
+  await tell("fail start");
+  await run("start PROJ-68", "updating the base failed");
+  await run("start PROJ-68", "worktrees/PROJ-68-2");
+  assert.match(worktrees(), /worktrees\/PROJ-68\n.*\nbranch refs\/heads\/work\/PROJ-68\n/);
+
+  await tell("kill start");
+  await use("open", { columns: 160, rows: 45, command: "start PROJ-69" });
+  for (let i = 0; i < 30 && !worktrees().includes("locked PROJ-69 #"); i++) {
+    await new Promise((next) => setTimeout(next, 500));
+  }
+  assert.match(worktrees(), /locked PROJ-69 #/);
+  await run("start PROJ-69", "Reopened helper on PROJ-69");
+  assert.doesNotMatch(worktrees(), /locked|PROJ-69-2/);
+  for (const key of ["PROJ-68", "PROJ-69"]) {
+    const agents = await until(`${key} rests`, (panes) => new RegExp(`${key} #\\d+ \\(.*done\\)`).test(panes));
+    await use("close_pane", { pane: agents.split("\n").find((line) => line.includes(`${key} #`)).split(":")[0] });
+  }
+
+  await tell("replace");
   await until("the agent ended", (panes) => !panes.includes("PROJ-58 #"));
   await run("start PROJ-58", "another worktree is in its folder");
   await run("release PROJ-58", "may not be Clabby's, so it was left alone");
-  const git = (...args) => inBox("git", "-C", "/trial/docs/examples/jira", ...args);
   assert.match(git("worktree", "list"), /\[own-PROJ-58\]/);
   // The tests below expect the sample as new, also what Clabby remembers of it.
   git("checkout", "-q", "issues.json");
   inBox("rm", "-r", "/trial/docs/examples/jira/.clabby");
-  git("worktree", "remove", "../worktrees/PROJ-58");
+  for (const key of ["PROJ-58", "PROJ-68", "PROJ-68-2", "PROJ-69"]) git("worktree", "remove", "--force", `../worktrees/${key}`);
+  git("branch", "-D", "work/PROJ-68", "work/PROJ-68-2", "work/PROJ-69");
 });
 
 test("the box sees no secret, Docker or file of this computer", async () => {

@@ -2165,7 +2165,8 @@ launch.two = ["agent-two", "Refine {{ key }}"]
                         p.run(&["start", "PROJ-1"]).failure().stderr(
                             contains("another worktree is in its folder")
                                 .and(contains("`clabby release PROJ-1` ends this start"))
-                                .and(contains("leaves that folder alone")),
+                                .and(contains("leaves that folder alone. It is at"))
+                                .and(contains("PROJ-1\n")),
                         );
                         assert!(p.panes().is_empty());
                         let released = p.run(args).success();
