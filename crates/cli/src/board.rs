@@ -77,6 +77,8 @@ const RELEASE: Duration = Duration::from_secs(60 * 60);
 const UNTOUCHED: Duration = Duration::from_secs(60);
 /// How long the board says that it was updated.
 const BRIEFLY: Duration = Duration::from_secs(10);
+/// Starts the message about an update that could not be installed.
+const NOT_UPDATED: &str = "could not update: ";
 
 /// Fail early, before touching the project, when there is no terminal to draw on.
 pub fn require_terminal() -> Result<()> {
@@ -286,6 +288,8 @@ where
             if now >= used.max(tried) + UNTOUCHED && !busy && input.is_empty() {
                 let installed = updates.install();
                 log::outcome("installing an update", None, None, &installed);
+                let own = |notice: &mut String| notice.starts_with(NOT_UPDATED);
+                board.notice.take_if(own);
                 match installed {
                     Ok(true) => {
                         board
@@ -297,7 +301,11 @@ where
                         return Ok(End::Restart);
                     }
                     Ok(false) => {}
-                    Err(_) => tried = now,
+                    Err(e) => {
+                        tried = now;
+                        let failed = || format!("{NOT_UPDATED}{e:#}");
+                        board.notice.get_or_insert_with(failed);
+                    }
                 }
             }
             // By then, the waiting process has noted a version that did not start.
@@ -3558,6 +3566,34 @@ idea = { one = ["one"] }
             assert_eq!(play.await, End::Quit);
         }
         assert!(!kept.exists());
+    }
+
+    #[tokio::test]
+    async fn a_board_says_why_it_cannot_update_until_it_can() {
+        let (b, input) = Jumps::new().await;
+        // The error of a project without a repository would cover the message.
+        let git = clabby_core::runner::run_capture("git init -q", Some(&b.config.root_dir)).await;
+        assert!(git.unwrap().success());
+        let install = assert_fs::TempDir::new().unwrap();
+        let mut updates = update::tests::offline(install.path(), How::Normally);
+        updates.build = Some(b"new".to_vec());
+        let project = install.path().join("clabby.toml");
+        let pinned = project.clone();
+        updates.reopens = Box::new(move || Ok(std::fs::metadata(&pinned).map(drop)?));
+        let script = async {
+            b.opened().await;
+            skip(UNTOUCHED).await;
+            b.screen.shows(20, &[NOT_UPDATED]).await;
+            std::fs::write(&project, "").unwrap();
+            skip(UNTOUCHED).await;
+        };
+        let (config, db) = (&b.config, &b.db);
+        let play = b
+            .screen
+            .play_installed(input, config, db, Some(updates), script);
+        assert_eq!(play.await, End::Restart);
+        let kept: Kept = load_saved(&saved_file(config).with_extension("1.json"));
+        assert_eq!(kept.notice, None, "that failure is over");
     }
 
     #[tokio::test]

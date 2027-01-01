@@ -184,7 +184,7 @@ pub struct Updates {
     source: Source,
     opened: Opened,
     /// Fails if the project can't be opened again, which is no reason to give up a new version.
-    reopens: Box<dyn Fn() -> Result<()>>,
+    pub(crate) reopens: Box<dyn Fn() -> Result<()>>,
     /// The program's file when it was last looked at. It changes when another board of the same
     /// install, or the operator, updates it.
     seen: Option<Stamp>,
@@ -559,8 +559,11 @@ fn started_file(program: &Path, waiting: &str) -> PathBuf {
 }
 
 /// Run the board, and run it again after each update. Returns the code to exit with.
-pub fn supervise() -> Result<i32> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+/// `config` is the one that was found, if the operator named none.
+pub fn supervise(config: Option<PathBuf>) -> Result<i32> {
+    let config = config.map(|path| ["--config".into(), path.into_os_string()]);
+    let args = config.into_iter().flatten();
+    let args: Vec<_> = args.chain(std::env::args_os().skip(1)).collect();
     let code = keep_open(program()?, &args, START_LIMIT);
     let _ = disable_raw_mode();
     code

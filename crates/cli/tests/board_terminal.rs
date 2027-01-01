@@ -23,10 +23,11 @@ struct Board(TempDir);
 
 impl Board {
     fn open(size: Size) -> Self {
-        Self::of(Path::new(env!("CARGO_BIN_EXE_clabby")), size)
+        Self::of(Path::new(env!("CARGO_BIN_EXE_clabby")), "board", size)
     }
 
-    fn of(program: &Path, size: Size) -> Self {
+    /// Opened in a folder below the project.
+    fn of(program: &Path, args: &str, size: Size) -> Self {
         let tmp = TempDir::new().unwrap();
         tmp.copy_from("../../docs/examples", &["tracker.mjs", "jira/*"])
             .unwrap();
@@ -37,6 +38,8 @@ impl Board {
         issues
             .write_str(&text.replace("To Do", "In Progress"))
             .unwrap();
+        let below = project.child("below");
+        below.create_dir_all().unwrap();
         let board = Self(tmp);
         let (width, height) = (size.0.to_string(), size.1.to_string());
         board.tmux(&[
@@ -47,11 +50,20 @@ impl Board {
             "-y",
             &height,
             "-c",
-            project.path().to_str().unwrap(),
+            below.path().to_str().unwrap(),
             // Keeps the message on the screen if the board ends.
-            &format!("'{}' board; echo closed; cat", program.display()),
+            &format!("'{}' {args}; echo closed; cat", program.display()),
         ]);
         board
+    }
+
+    /// Another project, closer to the folder that the board was opened in.
+    fn add_nearer_project(&self) {
+        let text = std::fs::read_to_string(self.0.child("jira/clabby.toml")).unwrap();
+        let nearer = text.replace("Acme / Jira", "Nearer");
+        assert_ne!(nearer, text);
+        let file = self.0.child("jira/below/clabby.toml");
+        file.write_str(&nearer).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -169,7 +181,7 @@ fn opening_an_installed_board_leaves_backups_alone() {
     for name in backups {
         install.child(name).write_str(name).unwrap();
     }
-    let board = Board::of(program.path(), PHONE);
+    let board = Board::of(program.path(), "board", PHONE);
     board.ready();
     for name in backups {
         install.child(name).assert(name);
@@ -182,11 +194,14 @@ fn update(next: &[u8], news: &str) -> (TempDir, [(Board, String); 2]) {
     let install = TempDir::new().unwrap();
     let program = install.child("clabby");
     put(program.path(), &release("0.1.0 (first1)"));
-    let boards = [DESKTOP, PHONE].map(|size| Board::of(program.path(), size));
+    let boards = [("board", DESKTOP), ("--config ../clabby.toml board", PHONE)];
+    let boards = boards.map(|(args, size)| Board::of(program.path(), args, size));
     let boards = boards.map(|board| {
         let before = board.ready();
         board.tmux(&["send-keys", "Down"]);
         let selected = board.wait("another selected issue", |screen| screen != before);
+        // A restart must not find this one instead.
+        board.add_nearer_project();
         (board, selected)
     });
     // Like another board of the same install does it.
@@ -262,6 +277,22 @@ fn untouched_boards_restart_into_an_update_as_they_were() {
         board.wait("typed text", |s| s.matches("echoed").count() == 2);
     }
     assert_eq!(processes(&install), 0);
+}
+
+#[test]
+fn a_board_whose_project_is_gone_says_so_and_opens_no_other() {
+    let install = TempDir::new().unwrap();
+    let program = install.child("clabby");
+    put(program.path(), &release("0.1.0 (first1)"));
+    let board = Board::of(program.path(), "board", DESKTOP);
+    board.ready();
+    board.add_nearer_project();
+    std::fs::remove_file(board.0.child("jira/clabby.toml")).unwrap();
+    put(program.path(), &release("0.2.0 (second)"));
+    let news = "could not update: ";
+    let screen = board.wait_for(100, news, |screen| screen.contains(news));
+    assert!(screen.contains("jira/clabby.toml"), "{screen}");
+    assert!(screen.contains("Acme / Jira"), "{screen}");
 }
 
 #[test]

@@ -43,7 +43,12 @@ fn main() -> Result<()> {
     if matches!(cli.command, Command::Board) {
         board::require_terminal()?;
         if opened.is_none() && update::release().is_some() {
-            std::process::exit(update::supervise()?);
+            // Found only once, so that a restart can't open another project.
+            let found = match cli.config {
+                Some(_) => None,
+                None => Some(load_config(None)?.root_dir.join("clabby.toml")),
+            };
+            std::process::exit(update::supervise(found)?);
         }
     }
     let config = cli.config.clone();
