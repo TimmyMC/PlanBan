@@ -13,11 +13,13 @@ def label(title, names):
     existing = set(names).intersection(BUMPS)
     if len(existing) > 1:
         raise ValueError('Choose exactly one semver label')
-    if existing:
-        return existing.pop()
     match = re.match(r'^(\w+)(?:\([^)]+\))?(!?):', title)
     if match and match[2]:
+        if existing and 'semver:major' not in existing:
+            raise ValueError('Breaking PR title requires semver:major')
         return 'semver:major'
+    if existing:
+        return existing.pop()
     return 'semver:minor' if match and match[1] == 'feat' else 'semver:patch'
 
 
@@ -73,7 +75,8 @@ def check_pr(number, head):
     if chosen not in names:
         api(f'issues/{number}/labels', '-f', 'labels[]=' + chosen)
     current = api(f'pulls/{number}')
-    if current['head']['sha'] != head or [x['name'] for x in current['labels'] if x['name'] in BUMPS] != [chosen]:
+    bumps = [x['name'] for x in current['labels'] if x['name'] in BUMPS]
+    if current['title'] != pr['title'] or current['head']['sha'] != head or bumps != [chosen]:
         raise ValueError('PR changed or semver label missing')
     print(chosen)
 
