@@ -1,14 +1,18 @@
 # Versioning Clabby
 
-Check the label before merging a PR that changes the CLI or engine, including
-assets, migrations, Cargo inputs or toolchain. Choose exactly one.
+Choose the title and exactly one label from the whole change when opening a PR.
+Recheck before pushing a change in scope and before merging. If the bump changes,
+update the title and add the right label before removing the old one.
 
 - `semver:patch` for compatible fixes.
 - `semver:minor` for compatible features.
 - `semver:major` when someone who upgrades must change what they do.
 
-CI fills in a missing label from the title. A bang after the type or scope
-wins, then `feat`, then patch. Add the right label before removing a wrong one.
+For changes to the CLI or engine, including assets, migrations, Cargo inputs or
+toolchain, CI checks the label again on PR edits. A breaking title such as
+`fix!:` or `feat(cli)!:` requires `semver:major`. A patch or minor label fails
+the check. CI fills in a missing label from the title, using major for a
+breaking change, minor for other `feat` titles and patch otherwise.
 
 A change breaks compatibility if an existing command or option stops working,
 a valid `clabby.toml` changes meaning, stored data becomes unusable, or an agent

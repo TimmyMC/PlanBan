@@ -106,7 +106,10 @@ and the owner approves protected changes.
    make it pass and refactor before the next. Fix valid findings and rerun affected
    checks. Keep the three-attempt gate budget. Never publish with failing checks.
 4. **Publish.** Check for an existing PR by repository and branch first. Push
-   as Zlyzart and open one ready-for-review PR into `trunk`.
+   as Zlyzart. Before opening the PR, choose the title and [version label](releases.md)
+   from the whole change. Use `type!:` or `type(scope)!:` and `semver:major` for a breaking
+   change, `feat` and `semver:minor` for a compatible feature, and `semver:patch` otherwise.
+   Supply both title and label when opening one ready-for-review PR into `trunk`.
    Link the issue and use `Closes #N` only
    when all acceptance criteria are met. Otherwise write `Part of #N`. For each remaining
    criterion, say what will prove it and where to check. A small
@@ -128,7 +131,10 @@ and the owner approves protected changes.
    Describe the idea, when the operator would use it and the source PR, then continue.
 5. **Follow through.** Act only on feedback from write collaborators, `claude[bot]`
    and CI. A comment names what one person noticed, so find its cause and fix the same problem
-   everywhere in the change before you push. Watch `gh pr checks N --watch` and check the current
+   everywhere in the change before you push. Before each push that changes scope, recheck
+   the bump for the whole PR. If it changed, update the title and add the correct
+   `semver:*` label before removing the old one.
+   Watch `gh pr checks N --watch` and check the current
    head, review decision and threads with `gh pr view N` and GitHub. Resolve
    actionable feedback and branch failures within three attempts. Recheck
    the head after every push. If the PR was [tried](#trial), fix each finding of kind `fix` about the

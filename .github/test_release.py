@@ -1,14 +1,34 @@
 import unittest
+from unittest.mock import patch
 
-from release import label
+from release import check_pr, label
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_title_only_supplies_missing_label(self):
+    def test_title_changes_during_pr_check(self):
+        pr = dict(title='fix: update', head={'sha': 'abc'}, labels=[{'name': 'semver:patch'}])
+        edited = dict(pr, title='fix!: update')
+        with patch('release.changed', return_value=True), patch('release.api', side_effect=[pr, edited]):
+            with self.assertRaisesRegex(ValueError, 'PR changed'):
+                check_pr('405', 'abc')
+
+    def test_fix_becomes_breaking_with_the_same_patch_label(self):
+        labels = ['semver:patch']
+        self.assertEqual(label('fix: update', labels), 'semver:patch')
+        with self.assertRaisesRegex(ValueError, 'semver:major'):
+            label('fix!: update', labels)
+
+    def test_title_supplies_missing_label_and_requires_major_for_breaks(self):
         for title, expected in [('feat: board', 'minor'), ('feat(cli)!: remove', 'major'),
                                 ('fix!: break', 'major'), ('docs: feat!', 'patch')]:
             self.assertEqual(label(title, []), 'semver:' + expected)
-            self.assertEqual(label(title, ['other', 'semver:patch']), 'semver:patch')
+            if expected == 'major':
+                self.assertEqual(label(title, ['semver:major']), 'semver:major')
+                for lower in ('semver:patch', 'semver:minor'):
+                    with self.assertRaisesRegex(ValueError, 'semver:major'):
+                        label(title, ['other', lower])
+            else:
+                self.assertEqual(label(title, ['other', 'semver:patch']), 'semver:patch')
         with self.assertRaises(ValueError):
             label('feat: board', ['semver:minor', 'semver:major'])
 

@@ -6,7 +6,7 @@ name: Gate integrity
 # rerun-ci-on-approval.yml repeats a failed run once the owner approves.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
