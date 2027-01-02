@@ -43,11 +43,24 @@ fn main() -> Result<()> {
     if matches!(cli.command, Command::Board) {
         board::require_terminal()?;
         if opened.is_none() && update::release().is_some() {
-            std::process::exit(update::supervise()?);
+            // Found only once, so that a restart can't open another project.
+            let found = match cli.config {
+                Some(_) => None,
+                None => Some(load_config(None)?.root_dir.join("clabby.toml")),
+            };
+            std::process::exit(update::supervise(found)?);
         }
     }
     let config = cli.config.clone();
-    let reopens = move || load_config(config.as_deref()).map(drop);
+    let reopens = move || {
+        if let Some(path) = config.as_deref().filter(|path| !path.exists()) {
+            // The board shows only what to do, and the log also the path.
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let restore = anyhow!("restore {}", name.to_string_lossy());
+            return Err(restore.context(format!("{} is missing", path.display())));
+        }
+        load_config(config.as_deref()).map(drop)
+    };
     start(cli, Updates::new(opened, reopens))
 }
 

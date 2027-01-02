@@ -22,7 +22,7 @@ or person, so press everything, also what sounds dangerous. Use only its tools:
 - `close_pane` and `end_agent` end things from the outside.
 
 Agents are stand-ins. They pretend to work on whatever you type, and also know `ask`, `permission`,
-`exit`, `offline` and `online`, which make the issue tracker fail and recover, `update`, `bad update` and `late update`, which install a newer version of Clabby that works, does not start, or can't report its start for 20 seconds, `report STEP`, which reports a step from `report --help`, and, on a started issue, `finish`, which merges the work and keeps checking trunk, and `replace`, which puts the operator's own worktree in the workspace's place and ends.
+`exit`, `offline` and `online`, which make the issue tracker fail and recover, `update`, `bad update` and `late update`, which install a newer version of Clabby that works, does not start, or can't report its start for 20 seconds, `nearer`, which adds another project closer to the folder in which boards open, `no project`, which removes the sample project's `clabby.toml`, `project`, which undoes both, `report STEP`, which reports a step from `report --help`, and, on a started issue, `finish`, which merges the work and keeps checking trunk, and `replace`, which puts the operator's own worktree in the workspace's place and ends.
 
 When trying delivery, check each stage on both the phone (57x30) and desktop (160x45).
 Use `resize` before advancing. Compare with the attention count before starting the issue.

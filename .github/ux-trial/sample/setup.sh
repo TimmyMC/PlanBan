@@ -22,6 +22,8 @@ node -e '
   release(program, installed);'
 cat > /trial/clabby <<'END'
 #!/bin/sh
+# Opened below the project, so that a stand-in can add another one that is closer.
+[ "$PWD" != /trial/docs/examples/jira ] || cd below
 CLABBY_REX="sh /trial/rex.sh $CLABBY_REX" exec /trial/clabby-program "$@"
 END
 cat > /trial/rex.sh <<'END'
@@ -32,6 +34,7 @@ exec "$@"
 END
 chmod +x /trial/clabby
 cd /trial/docs/examples/jira
+mkdir below
 cat /trial/.github/ux-trial/sample/start.toml >> clabby.toml
 # The tracker also reports issues without a place on the board.
 sed -i 's|^fetch = .*|fetch = "node /trial/agent.mjs fetch"|; s|^items .*|items = "issues"\nothers = "others"|' clabby.toml
@@ -60,7 +63,7 @@ node -e '
   fs.writeFileSync("issues.json", JSON.stringify(issues, null, 2));'
 git config --global user.name trial
 git config --global user.email trial@example.test
-printf '.clabby/\n' > .gitignore
+printf '.clabby/\nbelow/\n' > .gitignore
 git init -q -b trunk
 git add -A
 git commit -qm sample

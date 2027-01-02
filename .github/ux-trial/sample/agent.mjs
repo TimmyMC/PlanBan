@@ -171,6 +171,23 @@ function blockReport() {
   spawn("sh", ["-c", script, "/trial/clabby-program"], { detached: true, stdio: "ignore" }).unref();
 }
 
+// Boards open in the folder `below`, so this project is closer to them than their own.
+const config = new URL("docs/examples/jira/clabby.toml", import.meta.url);
+const gone = new URL("clabby.toml.gone", import.meta.url);
+const nearer = new URL("docs/examples/jira/below/clabby.toml", import.meta.url);
+function project(text) {
+  if (text === "nearer") {
+    writeFileSync(nearer, readFileSync(config, "utf8").replace("Acme / Jira", "Nearer"));
+    return stop("A board that opens now shows the project Nearer.");
+  }
+  if (text === "no project" && existsSync(config)) renameSync(config, gone);
+  if (text === "project") {
+    rmSync(nearer, { force: true });
+    if (existsSync(gone)) renameSync(gone, config);
+  }
+  stop(text === "project" ? "Only the sample project is there." : "The sample project's clabby.toml is gone.");
+}
+
 // Put a new version in place, like another board of the same install does.
 function update(works) {
   const [program, next] = ["/trial/clabby-program", "/trial/clabby-new"];
@@ -193,6 +210,9 @@ It pretends to work on whatever you type. It also knows:
   update      installs a newer version of Clabby
   bad update  installs one that does not start
   late update installs one that can't report its start for 20 seconds
+  nearer      adds another project, closer to the folder in which boards open
+  no project  removes the sample project's clabby.toml
+  project     undoes both
   backups     shows the two backups beside Clabby
   exit        ends${mode === "start" ? "\n  requeue     returns the issue to To Do and ends, keeping work\n  finish      commits, pushes and merges the work\n  replace     puts the operator's own worktree in the workspace's place, then ends" : ""}
 `);
@@ -224,6 +244,8 @@ for await (const line of input) {
   } else if (["update", "bad update", "late update"].includes(text)) {
     if (text === "late update") blockReport();
     update(text !== "bad update");
+  } else if (["nearer", "no project", "project"].includes(text)) {
+    project(text);
   } else if (text === "backups") {
     stop([0, 99].map((n) => {
       const name = `clabby-program.${n}.old`;
