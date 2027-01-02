@@ -256,7 +256,8 @@ Claude waits for passing CI and CodeQL on the selected commit. CodeQL doesn't sc
 Dependabot pushes, so there Claude waits only for CI. A valid
 ordinary verdict is an approval or a request for changes from `claude[bot]`
 on that commit. When [the owner must decide](#gates), Claude comments instead, and its earlier
-request for changes is dismissed. If the owner already approved, the reviewer skips redundant work.
+request for changes is dismissed. An approval that only the owner may give is dismissed too.
+Without a valid verdict, the review is [requested again](#resilience-to-claude-usage-limits). If the owner already approved, the reviewer skips redundant work.
 
 ### What it checks
 
@@ -477,7 +478,7 @@ loosening depends on Claude's review (see the residual risks).
 Triggers are **hooks** (issue/PR events), serialized through one repo-wide `agents-global`
 concurrency group so **at most one model session runs at a time** — the main lever against
 bursting the usage limit. GitHub keeps one waiting run per group and cancels the others, so each
-finished run requests a review for the oldest green PR without one (`agent-next.yml`). After
+finished run requests a review for the oldest green PR without a verdict (`agent-next.yml`). After
 `ATTEMPT_CAP` (3) failed reviews of the same commit it stops requesting that one and asks the owner
 once on the PR. A new commit starts the count again. A failure that used no tokens, as at the usage
 limit, doesn't count.

@@ -84,7 +84,7 @@ class Reviewer(unittest.TestCase):
 
     def test_a_reviewed_pr_does_not_hold_up_the_next_until_it_changes(self):
         def by(login, commit):
-            return [dict(author={"login": login}, commit={"oid": commit})]
+            return [dict(author={"login": login}, commit={"oid": commit}, state="CHANGES_REQUESTED", body="")]
         newer = dict(self.PR, number=9)
         self.assertEqual(next_unreviewed([newer, self.PR]), 5)
         self.assertEqual(next_unreviewed([newer, dict(self.PR, reviews=by("claude", "abc"))]), 9)
@@ -93,6 +93,22 @@ class Reviewer(unittest.TestCase):
         self.assertIsNone(next_unreviewed([]))
         fork = dict(self.PR, isCrossRepository=True, labels=[{"name": "agent-review"}])
         self.assertEqual(next_unreviewed([fork, newer]), 9)
+
+    def test_only_a_verdict_stops_requests_for_a_review(self):
+        def requested(*reviews, guard="SUCCESS"):
+            reviews = [dict(author={"login": "claude"}, commit={"oid": "abc"}, state=state, body=body) for state, body in reviews]
+            # Without a name, like a commit status.
+            checks = [*self.GREEN, dict(context="other", state="SUCCESS"), dict(name="Gate integrity", conclusion=guard)]
+            return next_unreviewed([dict(self.PR, reviews=reviews, statusCheckRollup=checks)]) == 5
+        stray, asks, approved = ("COMMENTED", "Fine."), ("COMMENTED", "@TimmyMC Runs fewer sessions."), ("APPROVED", "")
+        for reviews in ([stray], [approved, ("DISMISSED", "")]):
+            self.assertTrue(requested(*reviews), reviews)
+        for reviews in ([asks], [("CHANGES_REQUESTED", "")], [approved], [asks, stray]):
+            self.assertFalse(requested(*reviews), reviews)
+        # The owner decides what the guard found, or may have found.
+        for guard in ("FAILURE", "CANCELLED", ""):
+            self.assertTrue(requested(approved, guard=guard), guard)
+            self.assertFalse(requested(asks, guard=guard), guard)
 
     def test_each_waiting_pr_is_requested_once(self):
         prs = [dict(self.PR, number=n, headRefOid=f"head{n}") for n in (3, 1, 2)]
@@ -214,6 +230,38 @@ class Reviewer(unittest.TestCase):
                 self.assertIsNone(verdict(reviews, "abc", human))
         # What the gate guard found is the owner's to approve, whatever Claude says.
         self.assertIsNone(verdict([review], "abc", True))
+
+
+class InvalidApproval(unittest.TestCase):
+    """Runs the reviewer's real verification step, with stand-ins for gh and the policy."""
+    FAKES = """
+        python3() { [ -n "$RESULT" ] && echo "$RESULT"; }
+        gh() {
+          case "$*" in
+            *dismissals*) echo "DISMISSED $*" ;;
+            *'.user.login == "claude[bot]" and .state == "APPROVED"'*) echo 7 ;;
+            *'.user.login == "claude[bot]" and .state == "CHANGES_REQUESTED"'*) echo 8 ;;
+          esac
+        }
+    """
+
+    def verify(self, result, human):
+        """Its exit code and the reviews it withdrew."""
+        workflow = (Path(__file__).parent / "workflows/agent-review.yml").read_text(encoding="utf-8")
+        step = re.search(r"- name: Verify the installed App submitted.*?\n +run: \|\n(.*?)\n\n", workflow, re.S)[1]
+        env = dict(os.environ, GH_REPO="o/r", PR="5", HEAD_SHA="abc", OWNER="o", HUMAN=human, RESULT=result)
+        ran = subprocess.run([shutil.which("bash"), "-c", textwrap.dedent(self.FAKES) + textwrap.dedent(step)], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        return ran.returncode, re.findall("^DISMISSED .*/reviews/(.)/dismissals", ran.stdout, re.M)
+
+    def test_an_approval_that_only_the_owner_may_give_is_withdrawn(self):
+        # GitHub would count it, and an approved PR gets no other review.
+        self.assertEqual(self.verify("", "true"), (1, ["7"]))
+        self.assertEqual(self.verify("", "false"), (1, []))
+        self.assertEqual(self.verify("APPROVED", "false"), (0, []))
+        # Also when another review on the commit is valid.
+        self.assertEqual(self.verify("CHANGES_REQUESTED", "true"), (0, ["7"]))
+        self.assertEqual(self.verify("COMMENTED", "true"), (0, ["7", "8"]))
 
 
 class Requeue(unittest.TestCase):
